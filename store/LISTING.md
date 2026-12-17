@@ -1,0 +1,134 @@
+# Heartmap App Store listing
+
+Draft for App Store Connect (app record: bundle `info.tonysapps.heartmap`). Character counts are App Store limits.
+Screenshots: `node store/shots.mjs` against `wrangler dev`, or the **Heartmap store screenshots** workflow (needs the
+internet for the map). Output: `store/out/iphone-69` (1320×2868) and `store/out/ipad-13` (2064×2752).
+
+## App information
+
+| Field | Value |
+| --- | --- |
+| Name (30) | **Heartmap: Our Story** (19) |
+| Subtitle (30) | **Map your time together** (22) |
+| Primary category | Lifestyle |
+| Secondary category | Travel |
+| Content rights | No third-party content (map tiles are OpenStreetMap data, credited in the app) |
+| Privacy policy URL | https://heartmap.tonysapps.info/privacy/ |
+| Support URL | https://heartmap.tonysapps.info/support/ |
+| Marketing URL | https://heartmap.tonysapps.info |
+| Price | Free, no in-app purchases |
+| Copyright | 2026 Tony's Apps |
+
+## Promotional text (170)
+
+A shared diary of every date, trip and anniversary, on a calendar, a gallery and a map. For couples, long distance,
+circles of up to 8, or just you. Free, no ads.
+
+(162. Can be changed any time without a new build.)
+
+## Keywords (100)
+
+```
+couple,relationship,anniversary,date night,memories,journal,diary,countdown,long distance,poly,love
+```
+
+(99. Words already in the name and subtitle, like heart, map, story, time, together, are indexed anyway, so they're
+left out. No spaces after commas.)
+
+## Description (4000)
+
+Heartmap is a shared log of your time together: where you went, when, and what it was like. Every date, trip and
+milestone lands on a calendar, in a gallery, and as a pin on a map of every place you've been.
+
+YOUR STORY, TOGETHER
+• Log a moment in seconds: a title, the place, the day, who was there, a sticker, photos and a note.
+• Each of you uses your own phone. Changes show up on the other phone within a second.
+• Comment on each other's moments, and see who changed what.
+
+EVERY PLACE YOU'VE BEEN
+• A map with a pin for every moment, with filters for favorites, trips and this year.
+• Replay a year: fly pin to pin through everything you did, then save a picture of your year to share.
+
+COUNT DOWN TO THE NEXT ONE
+• Home shows the next time you're together, upcoming anniversaries and "on this day" memories.
+• Gentle 8 am reminders for plans and anniversaries.
+• Send a tap: a heart, a "miss you" or a "goodnight", straight to their phone.
+
+CLOSE, EVEN WHEN APART
+• Long distance mode shows both clocks, how far apart you are, the next visit and a good time to call.
+
+FOR RELATIONSHIPS OF ANY SHAPE
+• Just the two of you, a circle of up to 8 (partners, a polycule, close friends), or just you as a journal.
+• In a circle, a moment can be for everyone or only for who was there.
+• Profiles let more than one of you write from the same phone.
+
+PRIVATE BY DESIGN
+• No ads, no tracking, no analytics, no passwords and no email address.
+• Only people you invite, and let in, can see your space.
+• Hide moments and photos when you're showing your phone to someone else.
+• Lock the app with a passcode.
+• Export everything at any time. Heartmap is open source.
+
+MAKE IT YOURS
+• 13 themes, from soft Blush and Lavender to Neon, Spellbook and Gala.
+• Bring old memories in: turn notes, texts or a spreadsheet into moments with the import template.
+
+Heartmap is free.
+
+## What's New (version 1.1)
+
+First release on the App Store. Log dates, trips and milestones together, see them on a calendar, a gallery and a
+map, and replay your year.
+
+## App Review information
+
+- Sign-in required: **No**. Notes for the reviewer:
+  > No account or password is needed. Open the app, choose "Just us two", enter any two names and tap "Start our
+  > story". To see it with data, choose "Just me" and use Us → Import with any JSON from
+  > https://heartmap.tonysapps.info/import-template.md. Invites need a second device: open the invite link there and tap
+  > "Let in" on the first device when the numbers match.
+- Contact: Tony's name, phone and email (fill in App Store Connect; not stored here).
+
+## Age rating answers
+
+Every content question (violence, sexual content or nudity, profanity, horror, alcohol/tobacco/drugs, gambling,
+contests, medical, mature or suggestive themes): **None**.
+
+| Question | Answer | Why |
+| --- | --- | --- |
+| Unrestricted web access | No | Links open outside the app |
+| User-generated content | Yes | Moments, photos and comments, shared only inside a private, invite-only space |
+| Messaging and chat | Yes | Comments and taps between people in the same space |
+| Advertising | No | |
+| Age assurance / parental controls | No | |
+
+Expect 13+ from these answers (the policy says Heartmap is not for children under 13). App Store Connect computes it.
+
+## App privacy ("nutrition label")
+
+Tracking: **No**. Data used to track you: **none**.
+
+Data linked to you, all for **App Functionality** only:
+
+| Apple data type | Collected | What it is in Heartmap |
+| --- | --- | --- |
+| Contact Info → Name | Yes | Display names for you and your people |
+| Location → Precise Location | Yes | Pins on moments you log (and home cities for long distance), only when you add them |
+| User Content → Photos or Videos | Yes | Photos added to moments |
+| User Content → Other User Content | Yes | Moment titles, notes, comments, edit history |
+| Identifiers → User ID | Yes | Random account ID per person |
+
+Not collected: email, phone, address, contacts, health, financial, browsing or search history, purchases, device ID,
+advertising data, usage data, diagnostics (no analytics or crash reporting; Cloudflare's short-lived server logs are
+operational, described in the privacy policy), sensitive info.
+
+## Before submitting (found while preparing this)
+
+1. **In-app account deletion** (App Review Guideline 5.1.1(v)): apps that create accounts must let people delete them
+   in the app. Heartmap has Sign out and Leave, and the privacy policy offers deletion through the contact form, but
+   review usually wants a "Delete my data" button. Needs a small feature.
+2. **iPad**: the app targets iPad (`TARGETED_DEVICE_FAMILY = "1,2"`), so 13" iPad screenshots are required. The layout
+   is a phone-width column on iPad. Alternative: ship iPhone-only (family `1`); it still runs on iPad in compatibility
+   mode and needs no iPad screenshots.
+3. **Privacy manifest**: there's no `PrivacyInfo.xcprivacy` in `native/ios/App/App`. Capacitor's own pods ship theirs;
+   add one for the app if App Store Connect warns about required-reason APIs.

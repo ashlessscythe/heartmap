@@ -1,0 +1,14 @@
+@font-face { font-family: Fredoka; font-weight: 600; src: url(/fonts/fredoka-latin-600-normal.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: Nunito; font-weight: 400; src: url(/fonts/nunito-latin-400-normal.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: Nunito; font-weight: 700; src: url(/fonts/nunito-latin-700-normal.woff2) format('woff2'); font-display: swap; }
+:root { color-scheme: light; }
+body { margin: 0; background: #FFF7F4; color: #3A2E39; font: 17px/1.6 Nunito, system-ui, sans-serif; }
+main { max-width: 680px; margin: 0 auto; padding: 32px 20px 64px; }
+.brand { font-family: Fredoka, system-ui, sans-serif; font-weight: 600; font-size: 22px; color: #E0607E; text-decoration: none; }
+h1, h2, h3 { font-family: Fredoka, system-ui, sans-serif; font-weight: 600; line-height: 1.2; }
+h1 { font-size: 34px; margin: 24px 0 8px; }
+h2 { font-size: 23px; margin: 36px 0 8px; }
+h3 { font-size: 18px; margin: 22px 0 4px; }
+a { color: #C2405F; }
+.muted { color: #7A6B76; }
+footer { margin-top: 48px; font-size: 15px; color: #7A6B76; }
