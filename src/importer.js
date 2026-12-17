@@ -90,6 +90,7 @@ export function checkFile(data) {
       // Milestones repeat each year unless the file says "yearly": false.
       yearly: kind === 'milestone' && m.yearly !== false,
       private: m.private === true,
+      discreet: m.hide_when_presenting === true,
     });
   });
   return { people, moments, errors, warnings };
@@ -164,6 +165,7 @@ export function toExport({ space, people, moments, photos, comments = [] }) {
       if (m.favorite) o.favorite = true;
       if (m.kind === 'milestone' && !m.yearly) o.yearly = false;
       if (m.private) o.private = true;
+      if (m.discreet) o.hide_when_presenting = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
       const cs = comments.filter((c) => c.moment_id === m.id);
       if (cs.length) o.comments = cs.map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body }));

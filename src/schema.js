@@ -51,6 +51,13 @@ CREATE INDEX IF NOT EXISTS code_misses_ip ON code_misses(ip, at);
 -- Votes to remove someone who joined a circle. A vote counts for 7 days.
 CREATE TABLE IF NOT EXISTS removal_votes (space_id TEXT NOT NULL, target TEXT NOT NULL, voter TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (space_id, target, voter));
+-- A device asking to sign in (with a sign-in link) or to join (with an invite). Nothing is shared until someone
+-- already in the space approves it. secret_hash is what the waiting device polls with; check is a 4-digit number
+-- both screens show, so the approver can tell it's the right device.
+CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, person_id TEXT NOT NULL, kind TEXT NOT NULL,
+  account_id TEXT NOT NULL, secret_hash TEXT NOT NULL, label TEXT, check_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  decided_by TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS join_requests_space ON join_requests(space_id, status);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -75,4 +82,7 @@ export const MIGRATIONS = [
   'ALTER TABLE people ADD COLUMN gone INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE spaces ADD COLUMN remove_rule TEXT NOT NULL DEFAULT 'majority'",
   'ALTER TABLE spaces ADD COLUMN created_by TEXT',
+  // Presentation mode: moments and photos anyone in the space marked to keep out of view when showing others.
+  'ALTER TABLE moments ADD COLUMN discreet INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE photos ADD COLUMN discreet INTEGER NOT NULL DEFAULT 0',
 ];

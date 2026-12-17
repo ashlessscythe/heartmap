@@ -11,8 +11,10 @@ export { SpaceHub };
 
 const MAX_PEOPLE = 8;
 const LINK_TTL = 10 * 60e3;
-const INVITE_TTL = 14 * 86400e3;
-const REJOIN_TTL = 86400e3;
+// Invites and sign-in links only ask to get in: someone already in the space approves the device (REQUEST_TTL to do it).
+const INVITE_TTL = 2 * 86400e3;
+const REJOIN_TTL = 15 * 60e3;
+const REQUEST_TTL = 60 * 60e3;
 const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
@@ -67,7 +69,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '7';
+const SCHEMA_VERSION = '8';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -375,17 +377,17 @@ function cleanMoment(b, people) {
     kind, title, starts_at: starts, ends_at: ends, lat, lng,
     place_name: cleanText(b.place_name, LIMITS.place), note: cleanText(b.note, LIMITS.note),
     sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
-    yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private ? 1 : 0,
+    yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private ? 1 : 0, discreet: b.discreet ? 1 : 0,
   };
 }
 
-const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private'];
+const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'discreet'];
 const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
 /** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
 export function diffMoment(old, m) {
   const out = {};
   for (const f of EDIT_FIELDS) {
-    const flag = f === 'favorite' || f === 'yearly' || f === 'private';
+    const flag = f === 'favorite' || f === 'yearly' || f === 'private' || f === 'discreet';
     const a = flag ? !!old[f] : old[f] ?? null, b = flag ? !!m[f] : m[f] ?? null;
     if (a !== b) out[f] = [clip(a), clip(b)];
   }
@@ -414,12 +416,12 @@ async function saveMoment(env, space, me, mid, b, actor = me) {
   const now = Date.now();
   await env.DB.batch([
     logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', changes || {}, now, rev),
-    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, written_by, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, written_by, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
         lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
-        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, existing?.written_by || actor.id, rev, now),
+        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, discreet = excluded.discreet, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, existing?.written_by || actor.id, rev, now),
     q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
     ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
     // Who can see it may have changed: send its photos and comments again so phones add or drop them.
@@ -478,12 +480,14 @@ async function syncSince(env, space, since, me) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
   const s = await first(env, 'SELECT id, name, shape, long_distance, remove_rule, rev, created_at FROM spaces WHERE id = ?', space);
-  const [creator, removals] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid)]);
+  const [creator, removals, requests] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid),
+    all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", created_at, expires_at FROM join_requests
+      WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
   const [people, moments, photos, edits, comments] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
-    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
-    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.rev, p.deleted, ${VISIBLE} AS vis
+    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.discreet, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
     all(env, `SELECT e.id, e.moment_id, e.person_id, e.action, e.changes, e.at, e.rev FROM moment_edits e JOIN moments m ON m.id = e.moment_id
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
@@ -497,8 +501,9 @@ async function syncSince(env, space, since, me) {
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at },
     removals,
     people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted })),
-    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
-    photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, deleted: !!p.deleted })),
+    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, deleted: !!p.deleted })),
+    requests,
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
     comments: hidden(comments).map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
   };
@@ -533,9 +538,9 @@ async function importFile(env, space, me, accountId, data, dry) {
   for (const m of plan.add) {
     const mid = uid();
     if (m.files.length) added.push({ id: mid, files: m.files });
-    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, written_by, import_batch, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
-    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private ? 1 : 0, me.id, batch, rev, now));
+    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, written_by, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
+    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private ? 1 : 0, m.discreet ? 1 : 0, me.id, batch, rev, now));
     for (const p of m.withIds) stmts.push(q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p));
     for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
   }
@@ -591,6 +596,25 @@ async function geo(url, env) {
   }).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
 }
 
+// ---------- asking to get in ----------
+
+/** Records a device asking to join or sign back in as person `p`, and asks everyone already in the space. */
+async function askToJoin(env, ctx, space, p, kind, accountId, label) {
+  const id = uid(), secret = randomToken(), check = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
+  const now = Date.now();
+  await run(env, `INSERT INTO join_requests (id, space_id, person_id, kind, account_id, secret_hash, label, check_code, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, now, now + REQUEST_TTL);
+  const rev = await bump(env, space);
+  poke(env, ctx, space, { type: 'changed', rev });
+  const to = (await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', space)).map((r) => r.account_id);
+  await notify(env, to, {
+    space_id: space, kind: 'request',
+    title: kind === 'invite' ? `${p.display_name} wants to join` : `A new device wants to sign in as ${p.display_name}`,
+    body: `Open Heartmap to approve it. Their screen shows ${check}.`,
+  }, fetch, ctx);
+  return { request: id, secret, check, expires_at: now + REQUEST_TTL };
+}
+
 // ---------- routes ----------
 
 async function api(request, env, ctx, url) {
@@ -612,12 +636,22 @@ async function api(request, env, ctx, url) {
   }
   // A sign-in link for someone who already joined and then signed out (or lost their phone): made by anyone in
   // the space, it works once and signs this device in as that person's own account.
+  // Using a sign-in link only asks to get in: see join_requests. The device polls /api/requests/<id> with its secret.
   if (seg[0] === 'invites' && seg[1] && seg[2] === 'rejoin' && method === 'POST') {
     const b = await body(request);
     const c = await takeCode(env, 'rejoin', seg[1], { ip: clientIp(request) });
-    const p = await first(env, 'SELECT account_id FROM people WHERE id = ? AND deleted = 0', c.person_id);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0 AND gone = 0', c.person_id);
     if (!p?.account_id) fail(404, 'That link has already been used.');
-    return json({ account: p.account_id, token: await newDevice(env, p.account_id, b.label) }, 201);
+    return json(await askToJoin(env, ctx, c.space_id, p, 'rejoin', p.account_id, b.label), 202);
+  }
+  if (seg[0] === 'requests' && seg[1] && seg.length === 2 && method === 'GET') {
+    const r = await first(env, 'SELECT * FROM join_requests WHERE id = ?', seg[1]);
+    if (!r || r.secret_hash !== await sha256(url.searchParams.get('s') || '')) fail(404, 'No such request.');
+    if (r.status === 'pending' && r.expires_at < Date.now()) return json({ status: 'expired' });
+    if (r.status !== 'approved') return json({ status: r.status });
+    await run(env, "UPDATE join_requests SET status = 'done' WHERE id = ?", r.id);
+    if (r.kind === 'rejoin') return json({ status: 'approved', account: r.account_id, token: await newDevice(env, r.account_id, r.label) });
+    return json({ status: 'approved', space: r.space_id, me: r.person_id });
   }
   if (seg[0] === 'invites' && seg[1] && seg.length === 2 && method === 'GET') {
     const r = await takeCode(env, 'rejoin', seg[1], { consume: false }).catch(() => null);
@@ -681,12 +715,9 @@ async function api(request, env, ctx, url) {
     if (!p || p.account_id || p.gone) fail(404, 'That invite has already been used.');
     if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
     await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
-    const rev = await bump(env, c.space_id);
-    await run(env, 'UPDATE people SET account_id = ?, timezone = COALESCE(?, timezone), rev = ?, updated_at = ? WHERE id = ?',
-      me.accountId, validTimezone(b.timezone) ? b.timezone : null, rev, Date.now(), p.id);
-    poke(env, ctx, c.space_id, { type: 'changed', rev });
-    await notify(env, [c.account_id], { space_id: c.space_id, kind: 'joined', title: `${p.display_name} joined Heartmap`, body: 'Your space is shared now.' }, fetch, ctx);
-    return json({ space: c.space_id, me: p.id });
+    if (validTimezone(b.timezone)) await run(env, 'UPDATE people SET timezone = ? WHERE id = ?', b.timezone, p.id);
+    const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
+    return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label), 202);
   }
 
   if (path === '/api/spaces' && method === 'POST') {
@@ -838,6 +869,42 @@ async function api(request, env, ctx, url) {
     await run(env, 'DELETE FROM codes WHERE kind = ? AND person_id = ?', kind, p.id);
     const code = await newCode(env, kind, { account_id: me.accountId, space_id: space, person_id: p.id }, ttl);
     return json({ code, expires_at: Date.now() + ttl, rejoin: kind === 'rejoin' });
+  }
+  if (rest[0] === 'requests' && rest[1] && method === 'POST') {
+    const b = await body(request);
+    const r = await first(env, "SELECT * FROM join_requests WHERE id = ? AND space_id = ? AND status = 'pending'", rest[1], space);
+    if (!r || r.expires_at < Date.now()) fail(404, 'That request has expired. Ask them to get a new link.');
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', r.person_id, space);
+    if (!b.approve || !p) {
+      await run(env, "UPDATE join_requests SET status = 'denied', decided_by = ? WHERE id = ?", person.id, r.id);
+      return changed(await bump(env, space));
+    }
+    if (r.kind === 'invite') {
+      if (p.account_id) fail(409, `${p.display_name} has already joined.`);
+      if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', space, r.account_id)) fail(409, 'That device is already in this space.');
+    } else if (p.account_id !== r.account_id) fail(409, `${p.display_name} isn't in this space any more.`);
+    const rev = await bump(env, space);
+    await env.DB.batch([
+      q(env, "UPDATE join_requests SET status = 'approved', decided_by = ? WHERE id = ?", person.id, r.id),
+      ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id)] : []),
+    ]);
+    if (r.kind === 'invite') {
+      const others = (await otherAccounts(env, space, r.account_id)).filter((a) => a !== me.accountId);
+      await notify(env, others, { space_id: space, kind: 'joined', title: `${p.display_name} joined Heartmap`, body: `${person.display_name} let them in.` }, fetch, ctx);
+    }
+    return changed(rev);
+  }
+  // Hide (or show) photos when presenting. Anyone who can see a photo can mark it, for everyone in the space.
+  if (rest[0] === 'photos' && rest[1] === 'discreet' && method === 'POST') {
+    const b = await body(request);
+    const ids = (Array.isArray(b.ids) ? b.ids : []).filter((id) => ID.test(id)).slice(0, 500);
+    if (!ids.length) fail(400, 'Pick some photos.');
+    const rows = await all(env, `SELECT p.id FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.deleted = 0
+      AND p.id IN (${ids.map(() => '?').join(',')}) AND ${VISIBLE}`, space, ...ids, person.id, person.id);
+    if (!rows.length) return json({ rev: null });
+    const rev = await bump(env, space);
+    await run(env, `UPDATE photos SET discreet = ?, rev = ?, updated_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, b.discreet ? 1 : 0, rev, Date.now(), ...rows.map((r) => r.id));
+    return changed(rev);
   }
   if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request), actor));
   if (rest[0] === 'moments' && rest[1] && method === 'DELETE') {

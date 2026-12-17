@@ -26,7 +26,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
 
 // ---------- routing ----------
 
@@ -39,6 +39,7 @@ const go = (hash) => { if (location.hash !== hash) location.hash = hash; else ro
 async function route() {
   const r = parse();
   if (r.name === 'join' && r.arg) return joinScreen(r.arg);
+  if (S.pending() && (!S.state.spaceId || S.pending().kind === 'rejoin')) return waitScreen();
   if (!S.state.spaceId) return setupScreen();
   tabs.hidden = false;
   if (r.name === 'replay') {
@@ -68,6 +69,7 @@ function renderTab() {
   app.innerHTML = views[tab]();
   if (tab === 'map') showMap(app, mapOpts());
   if (tab !== 'map' && tab !== 'us' && tab !== 'search') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
+  if (S.presenting()) app.insertAdjacentHTML('afterbegin', `<div class="presenting" role="status">${icon('eye', 16)} Presenting<button class="btn quiet" data-act="present-exit">Stop</button></div>`);
   hydratePhotos(app);
   document.title = `${TABS[tab] || 'Search'} · Heartmap`;
 }
@@ -77,9 +79,10 @@ function renderSheet() {
   if (!r) return;
   if (r.name === 'moment') {
     const m = S.state.moments[r.arg];
-    if (!m || m.deleted) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    if (!S.isShown(m)) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
   } else {
+    if (r.arg && !S.isShown(S.state.moments[r.arg])) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
     sheet.innerHTML = `<div class="inner">${viewForm()}</div>`;
   }
@@ -247,7 +250,7 @@ function viewHome() {
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
+    ${S.requests().map(requestCard).join('')}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -452,7 +455,7 @@ function viewGallery() {
     }
     body = [...months].map(([k, list]) => `<div style="display:flex;flex-direction:column;gap:8px">
       <h3>${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)} <span class="small muted">· ${plural(list.length, 'photo')}</span></h3>
-      <div class="grid">${list.map(({ p, m }) => `<button data-act="photo" data-id="${esc(p.id)}" aria-label="${esc(m.title)}">${photoImg(p, 't', '')}</button>`).join('')}</div></div>`).join('');
+      <div class="grid">${list.map(({ p, m }) => gridPhoto(p, m)).join('')}</div></div>`).join('');
   } else {
     const groups = new Map();
     for (const p of photos) { if (!groups.has(p.moment_id)) groups.set(p.moment_id, []); groups.get(p.moment_id).push(p); }
@@ -466,8 +469,23 @@ function viewGallery() {
         <span class="dot" style="background:${KINDS[m.kind].color}"></span></a>`).join('')}</div>`;
   }
   const ry = replayYears()[0];
+  if (ui.select) {
+    const n = ui.select.size;
+    return `<section class="page"><header class="top"><h2>${n ? plural(n, 'photo') : 'Pick photos'}</h2><span class="grow"></span>
+      <button class="btn quiet" data-act="select-done" style="min-height:36px">Done</button></header>
+      <p class="small muted">Tap photos to pick them, then hide them when presenting or show them again.</p>${body}
+      <div class="selbar"><button class="btn dark grow" data-act="select-hide" ${n ? '' : 'disabled'}>${icon('eyeoff', 18)} Hide when presenting</button>
+        <button class="btn ghost" data-act="select-show" ${n ? '' : 'disabled'}>${icon('eye', 18)} Show</button></div></section>`;
+  }
   return `<section class="page"><header class="top"><h2>Gallery</h2><span class="small muted grow">${plural(photos.length, 'photo')}</span>
-    ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:36px">Replay ${ry}</a>` : ''}</header>${seg}${body}</section>`;
+    ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:36px">Replay ${ry}</a>` : ''}
+    ${S.presenting() ? '' : `<button class="icon-btn" data-act="select-start" aria-label="Pick photos to hide when presenting">${icon('eyeoff', 20)}</button>
+    <button class="btn quiet" data-act="present" style="min-height:36px">${icon('eye', 18)} Present</button>`}</header>${seg}${body}</section>`;
+}
+function gridPhoto(p, m) {
+  const sel = ui.select?.has(p.id);
+  return `<button data-act="photo" data-id="${esc(p.id)}" aria-label="${esc(m.title)}" ${ui.select ? `aria-pressed="${!!sel}"` : ''} class="${sel ? 'sel' : ''}">${photoImg(p, 't', '')}
+    ${(p.discreet || m.discreet) && !S.presenting() ? `<span class="badge" title="Hidden when presenting">${icon('eyeoff', 14)}</span>` : ''}</button>`;
 }
 
 function openViewer(list, i) {
@@ -478,6 +496,7 @@ function openViewer(list, i) {
   const show = async () => {
     const p = list[i], m = S.state.moments[p.moment_id];
     v.innerHTML = `<img alt="${esc(m?.title || '')}"><button class="icon-btn" aria-label="Close">${icon('close', 20)}</button>
+      ${S.presenting() ? '' : `<button class="btn quiet hide-btn" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>`}
       <a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>`;
     $('img', v).src = await S.photoUrl(p, 't');
     S.photoUrl(p, 'f').then((u) => { if (u && list[i] === p) $('img', v).src = u; });
@@ -493,7 +512,10 @@ function openViewer(list, i) {
   v.addEventListener('pointerup', (e) => {
     const dx = x0 == null ? 0 : e.clientX - x0;
     if (Math.abs(dx) > 50) { i = Math.max(0, Math.min(list.length - 1, i + (dx < 0 ? 1 : -1))); show(); }
-    else if (e.target.closest('button') || e.target === v) close();
+    else if (e.target.closest('[data-hide]')) {
+      const b = e.target.closest('[data-hide]'), p = list[i];
+      S.markDiscreet([p.id], b.dataset.hide === '1').then(() => { toast(b.dataset.hide === '1' ? 'Hidden when presenting' : 'Shown when presenting'); show(); }).catch((err) => toast(err.message));
+    } else if (e.target.closest('button') || e.target === v) close();
   });
   v.addEventListener('click', (e) => { if (e.target.closest('a')) close(); });
   addEventListener('keydown', key);
@@ -555,7 +577,9 @@ function viewUs() {
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     <div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>
       <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
-    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div></div>
+    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div>
+      <div class="row" style="margin-top:6px"><span class="grow small"><b>Presentation mode</b><br><span class="muted">Showing someone your photos? Moments and photos marked “hide when presenting” stay out of view until you stop.</span></span>
+        ${S.presenting() ? '<button class="btn ghost" data-act="present-exit">Stop</button>' : `<button class="btn ghost" data-act="present">${icon('eye', 18)} Present</button>`}</div></div>
     ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
       ${ui.codes[p.id] ? `<p class="code" aria-label="Invite code">${esc(fmtCode(ui.codes[p.id]))}</p>
@@ -719,7 +743,7 @@ function editedLine(m) {
   if (!last) return '';
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
-const FIELD = { private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+const FIELD = { discreet: 'hide when presenting', private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
@@ -765,7 +789,7 @@ function newForm(m) {
   pendingKind = pendingDay = null;
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', sticker: m.sticker,
-    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
+    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     files: [], removed: [], kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false, yearly: true,
@@ -791,6 +815,7 @@ function viewForm() {
       ${f.kind === 'trip' ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
         : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
     ${f.kind === 'milestone' ? `<label class="switch"><span>Repeats every year<small class="d" style="display:block;font-weight:600">Counts down on Home and reminds you both on the day</small></span><input type="checkbox" name="yearly" ${f.yearly ? 'checked' : ''}></label>` : ''}
+    <label class="switch"><span>Hide when presenting<small class="d" style="display:block;font-weight:600">It and its photos stay out of view in presentation mode, for everyone in ${esc(S.state.space?.name || 'your space')}</small></span><input type="checkbox" name="discreet" ${f.discreet ? 'checked' : ''}></label>
     ${S.isCircle() ? `<label class="switch"><span>Only who was there can see it<small class="d" style="display:block;font-weight:600">Otherwise everyone in ${esc(S.state.space?.name || 'the circle')} sees it</small></span><input type="checkbox" name="private" ${f.private ? 'checked' : ''}></label>` : ''}
     ${S.people().length > 1 ? `<fieldset class="f"><legend>Who was there?</legend><div class="chips">${S.people().map((p) =>
       `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
@@ -834,8 +859,24 @@ function readForm() {
   f.note = d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
   if ($('input[name=private]', form)) f.private = d.has('private');
+  if ($('input[name=discreet]', form)) f.discreet = d.has('discreet');
 }
 const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
+
+// Long-press a photo in Gallery to start picking photos to hide when presenting.
+(() => {
+  let t = null;
+  const stop = () => clearTimeout(t);
+  app.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.grid [data-act="photo"]');
+    if (!b || tab !== 'gallery' || ui.select || S.presenting()) return;
+    t = setTimeout(() => { ui.select = new Set([b.dataset.id]); ui.gallery = 'month'; suppressClick = true; renderTab(); buzz(20); }, 500);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointermove']) app.addEventListener(ev, (e) => { if (ev !== 'pointermove' || Math.abs(e.movementX) + Math.abs(e.movementY) > 6) stop(); });
+  app.addEventListener('contextmenu', (e) => { if (e.target.closest('.grid')) e.preventDefault(); });
+})();
+let suppressClick = false;
+app.addEventListener('click', (e) => { if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
 
 // The place suggestions close when you tap anywhere else.
 document.addEventListener('pointerdown', (e) => {
@@ -872,7 +913,7 @@ async function saveForm() {
   const id = await S.saveMoment({
     id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: f.kind !== 'trip' && f.time ? `${f.day}T${f.time}` : f.day,
     ends_at: f.kind === 'trip' && f.end ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
-    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: S.isCircle() && !!f.private,
+    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: S.isCircle() && !!f.private, discreet: !!f.discreet,
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
   const files = f.files;
@@ -958,6 +999,51 @@ async function joinScreen(code) {
   }
 }
 
+// ---------- waiting for someone to let this device in ----------
+
+let waitTimer = null;
+function waitScreen() {
+  const p = S.pending();
+  if (!p) { clearTimeout(waitTimer); return route(); }
+  tabs.hidden = true; closeSheet(); hideMap();
+  app.innerHTML = `<section class="setup">
+    <h1 class="wordmark" style="font-size:34px">heartmap</h1>
+    <h1>Almost in</h1>
+    <p class="muted">Someone already in your space has to let this device in. Heartmap has asked them; if they don't see it, ask them to open Heartmap.</p>
+    <div class="card lav" style="text-align:center"><p class="small">They'll see this number. Make sure it matches.</p><p class="code" aria-label="Check number">${esc(p.check)}</p></div>
+    <p class="err" role="alert"></p>
+    <p class="small muted" id="wait-status">Waiting for approval…</p>
+    <button class="btn quiet" data-act="wait-cancel">Cancel</button>
+  </section>`;
+  clearTimeout(waitTimer);
+  const tick = async () => {
+    if (!S.pending()) return;
+    try {
+      const st = await S.checkPending();
+      if (st === 'approved') { history.replaceState(null, '', '#/home'); route(); toast(p.kind === 'rejoin' ? 'Welcome back ♥' : 'You\'re in ♥'); return; }
+      if (st !== 'pending') {
+        app.innerHTML = `<section class="setup"><h1>${st === 'denied' ? 'Not approved' : 'That request expired'}</h1>
+          <p class="muted">${st === 'denied' ? 'Someone in the space said no.' : 'Nobody approved it within an hour.'} Ask for a new link to try again.</p>
+          <a class="btn ghost" href="#/home">Go to Heartmap</a></section>`;
+        return;
+      }
+    } catch (e) { const el = $('.err', app); if (el) el.textContent = e.message; }
+    waitTimer = setTimeout(tick, 3000);
+  };
+  waitTimer = setTimeout(tick, 1500);
+}
+function requestCard(r) {
+  const p = S.state.people[r.person];
+  if (!p) return '';
+  const who = r.person === S.state.meId ? 'you' : esc(p.display_name);
+  return `<div class="card pink request" data-request="${esc(r.id)}"><p class="eyebrow">${r.kind === 'invite' ? 'Wants to join' : 'New device'}</p>
+    <h3>${r.kind === 'invite' ? `${esc(p.display_name)} wants to join` : `A device wants to sign in as ${who}`}</h3>
+    <p class="small">${esc(r.label || 'A device')} · ${esc(timeAgo(r.created_at))}. Only let it in if ${r.person === S.state.meId ? 'this is you' : `${esc(p.display_name)} asked for this`} and their screen shows <b>${esc(r.check)}</b>.</p>
+    <div class="row"><button class="btn primary grow" data-act="req-approve" data-id="${esc(r.id)}">Let in</button>
+      <button class="btn ghost" data-act="req-deny" data-id="${esc(r.id)}">Not them</button></div></div>`;
+}
+const timeAgo = (t) => { const m = Math.round((Date.now() - t) / 60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+
 const fmtCode = (c) => c.match(/.{1,4}/g).join('-');
 function inviteLink(code) { return `${globalThis.HeartmapNative?.web || location.origin}/#/join/${code}`; }
 async function shareInvite(code, rejoin = false) {
@@ -1004,6 +1090,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'gallery': ui.gallery = el.dataset.g; renderTab(); break;
     case 'photo': {
+      if (ui.select) { ui.select.has(el.dataset.id) ? ui.select.delete(el.dataset.id) : ui.select.add(el.dataset.id); renderTab(); break; }
       const scope = el.dataset.scope === 'moment' ? S.photosOf(S.state.photos[el.dataset.id].moment_id) : [...$$('[data-act="photo"] img', app)].map((i) => S.state.photos[i.dataset.photo]);
       openViewer(scope, Math.max(0, scope.findIndex((p) => p.id === el.dataset.id)));
       break;
@@ -1042,6 +1129,23 @@ document.addEventListener('click', async (e) => {
       if (!confirm('Delete this moment and its photos for both of you?')) return;
       await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
     case 'theme': applyTheme(el.dataset.t); renderTab(); break;
+    case 'select-start': ui.select = new Set(); ui.gallery = 'month'; renderTab(); break;
+    case 'select-done': ui.select = null; renderTab(); break;
+    case 'select-hide': case 'select-show': {
+      const ids = [...ui.select];
+      try { await S.markDiscreet(ids, act === 'select-hide'); toast(act === 'select-hide' ? `${plural(ids.length, 'photo')} hidden when presenting` : `${plural(ids.length, 'photo')} shown when presenting`); ui.select = null; renderTab(); }
+      catch (err) { toast(err.message); }
+      break;
+    }
+    case 'present': S.setPresenting(true); ui.select = null; toast(lockOn() ? 'Presenting. Leaving asks for your passcode.' : 'Presenting. Hidden moments and photos are out of view.', 3500); break;
+    case 'present-exit': {
+      if (lockOn() && !(await lockScreen({ cancelable: true, title: 'Passcode to stop presenting' }))) break;
+      S.setPresenting(false); toast('Everything is back'); break;
+    }
+    case 'req-approve': case 'req-deny':
+      try { await S.answerRequest(el.dataset.id, act === 'req-approve'); toast(act === 'req-approve' ? 'Let in ♥' : 'Turned away'); } catch (err) { toast(err.message); }
+      break;
+    case 'wait-cancel': S.dropPending(); clearTimeout(waitTimer); history.replaceState(null, '', '#/home'); route(); break;
     case 'comment-edit': ui.editComment = el.dataset.id; renderSheet(); $('form[data-form="comment"][data-id] textarea', sheet)?.focus(); break;
     case 'comment-cancel': ui.editComment = null; renderSheet(); break;
     case 'comment-delete': if (confirm('Delete this comment?')) await S.deleteComment(el.dataset.id); break;
@@ -1076,13 +1180,13 @@ document.addEventListener('click', async (e) => {
     case 'rejoin': {
       if (S.state.token && !confirm('This device is signed in to Heartmap already. Sign in as the person this link is for instead?')) break;
       el.disabled = true;
-      try { await S.rejoin(el.dataset.code); history.replaceState(null, '', '#/home'); route(); toast('Welcome back ♥'); }
+      try { await S.rejoin(el.dataset.code); history.replaceState(null, '', '#/home'); waitScreen(); }
       catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
       break;
     }
     case 'accept': {
       el.disabled = true;
-      try { await S.acceptInvite(el.dataset.code); history.replaceState(null, '', '#/home'); route(); toast('You\'re in ♥'); }
+      try { await S.acceptInvite(el.dataset.code); history.replaceState(null, '', '#/home'); waitScreen(); }
       catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
       break;
     }

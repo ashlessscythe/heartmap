@@ -73,11 +73,17 @@ export function setActing(id) {
 /** The other person, in a space of two; null in a circle. */
 export const partner = () => (others().length === 1 ? others()[0] : null);
 export const isCircle = () => others().length > 1;
-export const moments = () => Object.values(state.moments).filter((m) => !m.deleted);
-export const photosOf = (mid) => Object.values(state.photos).filter((p) => !p.deleted && p.moment_id === mid);
+// Presentation mode (this device only): moments and photos marked "hide when presenting" disappear everywhere.
+export const presenting = () => localStorage.getItem('heartmap-present') === '1';
+export function setPresenting(on) { if (on) localStorage.setItem('heartmap-present', '1'); else localStorage.removeItem('heartmap-present'); emit('change'); }
+const shown = (m) => m && !m.deleted && !(m.discreet && presenting());
+const photoShown = (p) => !p.deleted && !(p.discreet && presenting()) && shown(state.moments[p.moment_id]);
+export const moments = () => Object.values(state.moments).filter(shown);
+export const isShown = shown;
+export const photosOf = (mid) => Object.values(state.photos).filter((p) => p.moment_id === mid && photoShown(p));
 export const editsOf = (mid) => Object.values(state.edits || {}).filter((e) => e.moment_id === mid).sort((a, b) => a.at - b.at);
 export const commentsOf = (mid) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.moment_id === mid).sort((a, b) => a.created_at - b.created_at);
-export const allPhotos = () => Object.values(state.photos).filter((p) => !p.deleted && state.moments[p.moment_id] && !state.moments[p.moment_id].deleted);
+export const allPhotos = () => Object.values(state.photos).filter(photoShown);
 
 // ---------- API ----------
 
@@ -152,18 +158,48 @@ export async function createSpace({ myName, names, local = [] }) {
   await loadMe();
   return r;
 }
-/** A sign-back-in link: this device becomes a device of that person's own account. */
+/** A sign-back-in link asks to sign this device in as that person. Someone in the space approves it first. */
 export async function rejoin(code) {
   const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/rejoin`, { label: deviceLabel() });
-  Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {} });
-  await useAccount(r);
-  await loadMe();
+  return savePending({ ...r, kind: 'rejoin' });
 }
+// A request waiting for approval survives a reload: it lives in localStorage until it's settled.
+const PENDING = 'heartmap-pending';
+function savePending(p) { localStorage.setItem(PENDING, JSON.stringify(p)); return p; }
+export function pending() { try { const p = JSON.parse(localStorage.getItem(PENDING)); return p && p.expires_at > Date.now() ? p : null; } catch { return null; } }
+export const dropPending = () => localStorage.removeItem(PENDING);
+/** Asks once whether the request was approved. Returns 'pending', 'approved' (and signs in), 'denied' or 'expired'. */
+export async function checkPending() {
+  const p = pending();
+  if (!p) return 'expired';
+  const r = await api('GET', `/api/requests/${p.request}?s=${encodeURIComponent(p.secret)}`);
+  if (r.status === 'pending') return 'pending';
+  dropPending();
+  if (r.status !== 'approved') return r.status === 'done' ? 'expired' : r.status;
+  if (p.kind === 'rejoin') {
+    Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {} });
+    await useAccount(r);
+  }
+  await loadMe();
+  return 'approved';
+}
+export async function answerRequest(id, approve) {
+  await api('POST', `/api/spaces/${state.spaceId}/requests/${id}`, { approve });
+  await sync();
+}
+/** Marks photos to hide (or show) when presenting, for everyone in the space. */
+export async function markDiscreet(ids, on) {
+  await api('POST', `/api/spaces/${state.spaceId}/photos/discreet`, { ids, discreet: on });
+  for (const id of ids) if (state.photos[id]) state.photos[id].discreet = on;
+  emit('change');
+  sync();
+}
+export const requests = () => (state.requests || []).filter((r) => r.expires_at > Date.now());
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
 export async function acceptInvite(code) {
   await newAccount();
-  await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone() });
-  await loadMe();
+  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel() });
+  return savePending({ ...r, kind: 'invite' });
 }
 
 // ---------- sync ----------
@@ -182,6 +218,7 @@ export function sync() {
       state.edits ??= {}; state.comments ??= {};
       state.space = r.space;
       state.removals = r.removals || [];
+      state.requests = r.requests || [];
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
@@ -267,7 +304,7 @@ export async function saveMoment(m) {
   const body = {
     kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
     starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
-    favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private,
+    favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private, discreet: !!m.discreet,
   };
   const old = state.moments[id];
   state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || actingId(), deleted: false, pending: true };

@@ -30,11 +30,22 @@ const code = (await A.textContent('.code')).replace(/-/g, '');
 ok(/^[A-Z0-9]{12}$/.test(code), 'invite code shown after setup');
 await shot(A, '02-invite');
 
+// A device that used an invite or sign-in link waits until someone in the space lets it in (matching number).
+async function letIn(joiner, approver) {
+  await joiner.waitForSelector('text=Almost in');
+  const check = (await joiner.locator('.code').textContent()).trim();
+  await approver.goto(`${BASE}/#/home`);
+  await approver.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
+  await approver.click(`.request:has-text("${check}") [data-act="req-approve"]`);
+  await joiner.waitForSelector('.wordmark >> visible=true', { timeout: 15000 });
+  await joiner.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
+}
+
 await B.goto(`${BASE}/#/join/${code}`);
 await B.getByText('Yael invited you').waitFor();
 await shot(B, '03-join');
 await B.click('text=Join as Riley');
-await B.waitForSelector('.wordmark');
+await letIn(B, A);
 await B.getByText('Recent moments').waitFor();
 ok(true, 'partner joined and sees Home');
 
@@ -54,6 +65,21 @@ await A.click('text=Save to our story');
 await A.waitForSelector('.hero img[src^="blob:"]', { timeout: 10000 });
 await shot(A, '05-moment');
 ok(true, 'moment saved with photo');
+
+// Hide that photo when presenting: pick it in Gallery, hide it, present, and it's gone until you stop
+await A.goto(`${BASE}/#/gallery`);
+await A.waitForSelector('.grid [data-act="photo"]');
+await A.click('[data-act="select-start"]');
+await A.click('.grid [data-act="photo"]');
+await A.click('[data-act="select-hide"]');
+await A.waitForSelector('.grid .badge');
+await A.click('[data-act="present"]');
+await A.waitForSelector('.presenting');
+ok(await A.locator('.grid [data-act="photo"]').count() === 0, 'a photo marked "hide when presenting" disappears from Gallery while presenting');
+await A.click('.presenting [data-act="present-exit"]');
+await A.waitForSelector('.grid [data-act="photo"]');
+await B.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
+ok(await B.evaluate(async () => { const S = await import('/js/store.js'); return S.allPhotos().some((p) => p.discreet); }), 'the mark is shared: Riley\'s phone has it too');
 
 // Plan for tomorrow
 const t = new Date(Date.now() + 2 * 86400e3);
@@ -243,7 +269,7 @@ await A.click('[data-act="rejoin-link"]');
 const back = (await A.textContent('.code')).replace(/-/g, '');
 await B.goto(`${BASE}/#/join/${back}`);
 await B.click('text=Sign in as Riley');
-await B.waitForSelector('.wordmark');
+await letIn(B, A);
 await B.waitForSelector('text=Moved in together', { timeout: 10000 });
 ok(true, 'a partner who signed out gets back in with a sign-in link');
 
@@ -276,7 +302,7 @@ ok(await D.locator('h3:has-text("Invite")').count() === 3, 'a circle has an invi
 const benCode = (await D.locator('.card:has(h3:has-text("Invite Ben")) .code').textContent()).replace(/-/g, '');
 await E.goto(`${BASE}/#/join/${benCode}`);
 await E.click('text=Join as Ben');
-await E.waitForSelector('.wordmark');
+await letIn(E, D);
 await D.goto(`${BASE}/#/home`);
 await D.waitForSelector('#tap-to');
 ok(true, 'circle Home lets you pick who a tap goes to');

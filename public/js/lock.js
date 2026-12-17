@@ -27,8 +27,9 @@ export const clearLock = () => localStorage.removeItem(KEY);
 let shown = false, hiddenAt = 0, misses = 0, waitUntil = 0;
 
 /** Shows the lock screen if a passcode is set; resolves once it's unlocked. */
-export function lockScreen({ onForgot } = {}) {
-  if (!lockOn() || shown) return Promise.resolve();
+export function lockScreen({ onForgot, cancelable = false, title = '' } = {}) {
+  if (!lockOn()) return Promise.resolve(true);
+  if (shown) return Promise.resolve(false);
   shown = true;
   return new Promise((done) => {
     const el = document.createElement('div');
@@ -36,12 +37,12 @@ export function lockScreen({ onForgot } = {}) {
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-label', 'Heartmap is locked');
     el.innerHTML = `<form class="lock-box">
-        <h1 class="wordmark" style="font-size:34px">heartmap</h1>
+        <h1 class="wordmark" style="font-size:34px">heartmap</h1>${title ? `<p style="text-align:center;font-weight:700">${title}</p>` : ''}
         <label class="f" style="text-align:center">Passcode<input type="password" name="code" inputmode="numeric" autocomplete="current-password" maxlength="32" required
           style="font-size:26px;letter-spacing:0.3em;text-align:center"></label>
         <p class="err" role="alert"></p>
         <button class="btn primary block">Unlock</button>
-        <button type="button" class="btn quiet" data-forgot>Forgot it?</button>
+        ${cancelable ? '<button type="button" class="btn quiet" data-cancel>Cancel</button>' : '<button type="button" class="btn quiet" data-forgot>Forgot it?</button>'}
       </form>`;
     document.body.append(el);
     document.body.style.overflow = 'hidden';
@@ -51,7 +52,7 @@ export function lockScreen({ onForgot } = {}) {
       e.preventDefault();
       if (Date.now() < waitUntil) { err.textContent = `Too many tries. Wait ${Math.ceil((waitUntil - Date.now()) / 1000)} seconds.`; return; }
       if (await checkLock(input.value)) {
-        misses = 0; shown = false; el.remove(); document.body.style.overflow = ''; done();
+        misses = 0; shown = false; el.remove(); document.body.style.overflow = ''; done(true);
       } else {
         misses++;
         if (misses % 5 === 0) waitUntil = Date.now() + 30e3 * (misses / 5);
@@ -59,7 +60,9 @@ export function lockScreen({ onForgot } = {}) {
         el.querySelector('.lock-box').animate([{ transform: 'translateX(-8px)' }, { transform: 'translateX(8px)' }, { transform: 'none' }], { duration: 240 });
       }
     });
-    el.querySelector('[data-forgot]').onclick = () => onForgot?.();
+    const f = el.querySelector('[data-forgot]'), c = el.querySelector('[data-cancel]');
+    if (f) f.onclick = () => onForgot?.();
+    if (c) c.onclick = () => { shown = false; el.remove(); document.body.style.overflow = ''; done(false); };
   });
 }
 

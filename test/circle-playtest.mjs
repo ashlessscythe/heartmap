@@ -26,6 +26,16 @@ async function never(p, text, ms = 2500) {
   await p.waitForTimeout(ms);
   return (await p.locator(`text=${text}`).count()) === 0;
 }
+// A device that used an invite or sign-in link waits until someone in the space lets it in (matching number).
+async function letIn(joiner, approver, { deny = false } = {}) {
+  await joiner.waitForSelector('text=Almost in');
+  const check = (await joiner.locator('.code').textContent()).trim();
+  await approver.goto(`${BASE}/#/home`);
+  await sync(approver);
+  await approver.click(`.request:has-text("${check}") [data-act="${deny ? 'req-deny' : 'req-approve'}"]`);
+  if (deny) return joiner.waitForSelector('text=Not approved', { timeout: 15000 });
+  await joiner.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
+}
 const sync = (p) => p.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
 
 const [ana, ben, cy, dee] = await Promise.all(['Ana', 'Ben', 'Cy', 'Dee'].map(newPhone));
@@ -47,13 +57,20 @@ ok(new Set(Object.values(codes)).size === 4 && Object.values(codes).every((c) =>
 await shot(ana, 'c01-invites');
 
 // 2. Ben, Cy and Dee join from their own browsers; Eli never does
-for (const [p, n] of [[ben, 'Ben'], [cy, 'Cy'], [dee, 'Dee']]) {
+// Someone with Eli's link who isn't Eli: Ana turns them away, and they get nothing
+const fake = await newPhone('Not Eli');
+await fake.goto(`${BASE}/#/join/${codes.Eli}`);
+await fake.click('text=Join as Eli');
+await letIn(fake, ana, { deny: true });
+ok(await fake.locator('#tabs:not([hidden])').count() === 0, 'a device using an invite gets nothing until someone lets it in; turned away, it stays out');
+await fake.context().close();
+for (const [p, n, by] of [[ben, 'Ben', ana], [cy, 'Cy', ben], [dee, 'Dee', ana]]) {
   await p.goto(`${BASE}/#/join/${codes[n]}`);
   await p.waitForSelector(`text=Join as ${n}`);
   await p.click(`text=Join as ${n}`);
-  await p.waitForSelector('.wordmark');
+  await letIn(p, by);
 }
-ok(true, 'Ben, Cy and Dee each joined with their own invite');
+ok(true, 'Ben, Cy and Dee each joined with their own invite, once someone already in let them in (Ben let Cy in)');
 // A used invite can't be used again
 const reuse = await newPhone('Stranger');
 await reuse.goto(`${BASE}/#/join/${codes.Ben}`);
@@ -190,7 +207,7 @@ const back = (await cy.locator('.code').first().textContent()).replace(/-/g, '')
 const dee2 = await newPhone('Dee (new phone)');
 await dee2.goto(`${BASE}/#/join/${back}`);
 await dee2.click('text=Sign in as Dee');
-await dee2.waitForSelector('.wordmark');
+await letIn(dee2, cy);
 await sees(dee2, 'Game night at Dee');
 ok(await never(dee2, 'Our anniversary dinner', 1500), 'Dee is back in as Dee, with the shared moments and still not the private one');
 await shot(dee2, 'c04-dee-back');
@@ -232,6 +249,39 @@ await cy.waitForSelector("text=Who's in your story?");
 await home(ana); await sync(ana);
 ok(await ana.locator('#tap-to').count() === 0, 'Cy leaves; Ana and Ben are a pair now');
 await shot(ana, 'c06-after');
+
+// 14. Presentation mode: a moment marked "hide when presenting" disappears until Ana stops (with her passcode)
+await home(ana);
+await ana.click('.fab');
+await ana.fill('#f-title', 'Secret spa day');
+await ana.check('input[name=discreet]');
+await ana.click('text=Save to our story');
+await home(ana); await sees(ana, 'Secret spa day');
+await ana.evaluate(async () => { const L = await import('/js/lock.js'); await L.setLock('2468'); });
+await ana.goto(`${BASE}/#/us`);
+await ana.click('[data-act="present"]');
+await home(ana);
+await sees(ana, 'Game night at Dee');
+ok(await ana.locator('text=Secret spa day').count() === 0 && await ana.locator('.presenting').count() === 1, 'presenting: the hidden moment is gone from Home and a Presenting pill shows');
+const spa = await ana.evaluate(async () => { const S = await import('/js/store.js'); return Object.values(S.state.moments).find((m) => m.title === 'Secret spa day').id; });
+await ana.goto(`${BASE}/#/moment/${spa}`);
+await ana.waitForTimeout(500);
+ok(await ana.locator('#sheet:not([hidden]) >> text=Secret spa day').count() === 0, 'its direct link doesn\'t open while presenting');
+await ana.goto(`${BASE}/#/search`);
+await ana.fill('#search-q', 'spa');
+await ana.waitForTimeout(400);
+ok(await ana.locator('a.item:has-text("Secret spa day")').count() === 0, 'search doesn\'t find it');
+await ana.click('.presenting [data-act="present-exit"]');
+await ana.waitForSelector('.lock input');
+await ana.click('.lock [data-cancel]');
+ok(await ana.locator('.presenting').count() === 1, 'cancelling the passcode keeps presenting');
+await ana.click('.presenting [data-act="present-exit"]');
+await ana.fill('.lock input', '2468');
+await ana.click('.lock >> text=Unlock');
+await home(ana);
+await sees(ana, 'Secret spa day');
+ok(await ana.locator('.presenting').count() === 0, 'with the passcode, presenting stops and everything is back');
+await ana.evaluate(async () => { const L = await import('/js/lock.js'); L.clearLock(); });
 
 ok(errors.length === 0, 'no page errors' + (errors.length ? ':\n' + errors.join('\n') : ''));
 await browser.close();

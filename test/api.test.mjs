@@ -62,6 +62,17 @@ function client(env) {
   return c;
 }
 
+/** Joins with an invite: the new device asks, `approver` (someone in the space) approves, the device polls. */
+async function join(cl, code, approver, space, data = {}) {
+  const r = await cl.post(`/api/invites/${code}/accept`, data);
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.equal((await cl.get(`/api/requests/${r.body.request}?s=${r.body.secret}`)).body.status, 'pending');
+  assert.equal((await approver.post(`/api/spaces/${space}/requests/${r.body.request}`, { approve: true })).status, 200);
+  const done = await cl.get(`/api/requests/${r.body.request}?s=${r.body.secret}`);
+  assert.equal(done.body.status, 'approved');
+  return { status: 200, body: done.body };
+}
+
 async function couple(env = fresh()) {
   const a = client(env), b = client(env);
   await a.signUp();
@@ -71,7 +82,7 @@ async function couple(env = fresh()) {
   await b.signUp();
   const peek = await b.get(`/api/invites/${s.body.invite.toLowerCase()}`);
   assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael' });
-  const j = await b.post(`/api/invites/${s.body.invite}/accept`, { timezone: 'Europe/Berlin' });
+  const j = await join(b, s.body.invite, a, s.body.space, { timezone: 'Europe/Berlin' });
   assert.equal(j.status, 200);
   return { env, a, b, space: s.body.space, yael: s.body.me, riley: j.body.me };
 }
@@ -116,9 +127,18 @@ test('sign back in: a partner who signed out gets back in with a link from the o
   const peek = await client(env).get(`/api/invites/${inv.body.code}`);
   assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael', rejoin: true });
   const fresh2 = client(env);
-  const r = await fresh2.post(`/api/invites/${inv.body.code}/rejoin`, { label: 'New phone' });
-  assert.equal(r.status, 201);
+  const ask = await fresh2.post(`/api/invites/${inv.body.code}/rejoin`, { label: 'New phone' });
+  assert.equal(ask.status, 202);
+  assert.match(ask.body.check, /^\d{4}$/);
+  // Nothing until someone approves; the request shows up for them with the same check number
+  assert.equal((await fresh2.get(`/api/requests/${ask.body.request}?s=${ask.body.secret}`)).body.status, 'pending');
+  assert.equal((await fresh2.get(`/api/requests/${ask.body.request}?s=wrong`)).status, 404);
+  const pend = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.requests;
+  assert.deepEqual(pend.map((x) => [x.person, x.kind, x.label, x.check]), [[riley, 'rejoin', 'New phone', ask.body.check]]);
+  await a.post(`/api/spaces/${space}/requests/${ask.body.request}`, { approve: true });
+  const r = await fresh2.get(`/api/requests/${ask.body.request}?s=${ask.body.secret}`);
   assert.equal(r.body.account, rileyAccount);
+  assert.equal((await fresh2.get(`/api/requests/${ask.body.request}?s=${ask.body.secret}`)).body.status, 'done', 'the token is handed out once');
   fresh2.token = r.body.token;
   const me = await fresh2.get('/api/me');
   assert.equal(me.body.spaces[0].me, riley);
@@ -417,7 +437,7 @@ test('circle: a space for several people, one invite each; a private moment is o
   const space = s.body.space;
   for (const [cl, inv] of [[b, s.body.invites[0]], [c, s.body.invites[1]]]) {
     await cl.signUp();
-    assert.equal((await cl.post(`/api/invites/${inv.code}/accept`, {})).status, 200);
+    assert.equal((await join(cl, inv.code, a, space)).status, 200);
   }
   const [ana, ben, cy] = [s.body.me, s.body.invites[0].person, s.body.invites[1].person];
   // Ana and Ben only
@@ -513,7 +533,7 @@ async function circleOf(n) {
   const ids = [s.body.me];
   for (const [i, inv] of s.body.invites.entries()) {
     await cls[i + 1].signUp();
-    assert.equal((await cls[i + 1].post(`/api/invites/${inv.code}/accept`, {})).status, 200);
+    assert.equal((await join(cls[i + 1], inv.code, cls[0], s.body.space)).status, 200);
     ids.push(inv.person);
   }
   return { env, cls, ids, space: s.body.space, url: (p) => `/api/spaces/${s.body.space}${p}` };
@@ -590,4 +610,50 @@ test('the iPhone app origin may call the API; other sites get no CORS headers', 
   assert.equal(r.headers.get('access-control-allow-origin'), 'capacitor://localhost');
   const other = await worker.fetch(new Request('https://heartmap.test/api/me', { headers: { origin: 'https://evil.example' } }), env, ctx);
   assert.equal(other.headers.get('access-control-allow-origin'), null);
+});
+
+test('asking to get in: a denied or expired request gets nothing; an invite joins only after approval', async () => {
+  const env = fresh();
+  const [a, b, c] = [client(env), client(env), client(env)];
+  await a.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Ana', timezone: 'UTC' }, others: [{ name: 'Ben' }, { name: 'Cy' }] });
+  const space = s.body.space;
+  await b.signUp();
+  const ask = await b.post(`/api/invites/${s.body.invites[0].code}/accept`, {});
+  assert.equal(ask.status, 202);
+  assert.equal((await b.get(`/api/spaces/${space}/sync?since=0`)).status, 403, 'not in until approved');
+  assert.equal((await b.post(`/api/invites/${s.body.invites[0].code}/accept`, {})).status, 404, 'the invite is used up');
+  assert.ok((await a.get('/api/notices')).body.some((n) => n.title === 'Ben wants to join' && n.body.includes(ask.body.check)));
+  await a.post(`/api/spaces/${space}/requests/${ask.body.request}`, { approve: false });
+  assert.equal((await b.get(`/api/requests/${ask.body.request}?s=${ask.body.secret}`)).body.status, 'denied');
+  assert.equal((await b.get(`/api/spaces/${space}/sync?since=0`)).status, 403);
+  assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.people.find((p) => p.display_name === 'Ben').joined, false);
+  // Expired
+  await c.signUp();
+  const ask2 = await c.post(`/api/invites/${s.body.invites[1].code}/accept`, {});
+  env.DB.raw.prepare('UPDATE join_requests SET expires_at = 0').run();
+  assert.equal((await c.get(`/api/requests/${ask2.body.request}?s=${ask2.body.secret}`)).body.status, 'expired');
+  assert.equal((await a.post(`/api/spaces/${space}/requests/${ask2.body.request}`, { approve: true })).status, 404);
+  assert.deepEqual((await a.get(`/api/spaces/${space}/sync?since=0`)).body.requests, []);
+});
+
+test('presentation mode: moments and photos can be marked to hide; anyone in the space can mark them', async () => {
+  const { a, b, space } = await couple();
+  const mid = 'mmmmmmmm-0400';
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Spicy', starts_at: '2026-02-14', discreet: true });
+  let m = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.find((x) => x.id === mid);
+  assert.equal(m.discreet, true);
+  const f = new FormData();
+  f.set('id', 'pppppppp-0400'); f.set('moment_id', mid);
+  f.set('full', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), 'f.jpg');
+  f.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+  assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, f)).status, 200);
+  assert.equal((await b.post(`/api/spaces/${space}/photos/discreet`, { ids: ['pppppppp-0400'], discreet: true })).status, 200);
+  const p = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.photos.find((x) => x.id === 'pppppppp-0400');
+  assert.equal(p.discreet, true);
+  const edits = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.edits;
+  assert.ok(edits.some((e) => e.action === 'created'));
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Spicy', starts_at: '2026-02-14', discreet: false });
+  m = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.find((x) => x.id === mid);
+  assert.equal(m.discreet, false);
 });

@@ -271,3 +271,14 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 /* app lock */
 .lock { position: fixed; inset: 0; z-index: 100; background: var(--cream); display: grid; place-items: center; padding: 24px; }
 .lock-box { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 14px; text-align: center; align-items: stretch; }
+
+/* presentation mode and hiding photos */
+.presenting { position: sticky; top: calc(6px + var(--safe-t)); z-index: 20; align-self: center; display: flex; align-items: center; gap: 8px; margin: 0 auto 4px;
+  padding: 4px 6px 4px 14px; border-radius: 999px; background: var(--ink); color: var(--cream); font-weight: 800; font-size: 14px; width: fit-content; }
+.presenting .btn { min-height: 32px; color: var(--cream); }
+.grid button { position: relative; }
+.grid button.sel { outline: 4px solid var(--rose); outline-offset: -4px; }
+.grid button.sel img { opacity: 0.75; }
+.grid .badge { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: rgba(30, 20, 28, 0.7); color: #fff; }
+.selbar { position: sticky; bottom: calc(76px + var(--safe-b)); display: flex; gap: 8px; padding: 8px; border-radius: 22px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15); }
+.viewer .hide-btn { position: absolute; top: calc(14px + var(--safe-t)); left: 14px; color: var(--cream); min-height: 40px; }
