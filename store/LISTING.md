@@ -100,9 +100,10 @@ contests, medical, mature or suggestive themes): **None**.
 | User-generated content | Yes | Moments, photos and comments, shared only inside a private, invite-only space |
 | Messaging and chat | Yes | Comments and taps between people in the same space |
 | Advertising | No | |
+| Dating and relationships | No | No matching with strangers and no AI companion; spaces are invite-only for people who already know each other |
 | Age assurance / parental controls | No | |
 
-Expect 13+ from these answers (the policy says Heartmap is not for children under 13). App Store Connect computes it.
+App Store Connect calculates **4+** from these answers. That's fine to keep: the privacy policy saying Heartmap isn't meant for children under 13 doesn't conflict with a 4+ content rating.
 
 ## App privacy ("nutrition label")
 
