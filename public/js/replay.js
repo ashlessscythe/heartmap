@@ -202,6 +202,8 @@ const loadImg = (src) => new Promise((res) => { const i = new Image(); i.onload 
 export async function yearPicture(st) {
   const css = getComputedStyle(document.documentElement);
   const v = (n, f) => css.getPropertyValue(n).trim() || f;
+  const head = `${v('--head-weight', '600')} SIZEpx ${v('--font-head', 'Fredoka, sans-serif')}`, body = v('--font-body', 'Nunito, sans-serif');
+  const hf = (px) => head.replace('SIZE', px);
   const W = 1080, H = 1350;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
@@ -209,17 +211,17 @@ export async function yearPicture(st) {
   g.fillStyle = v('--cream', '#FFF7F4'); g.fillRect(0, 0, W, H);
   await document.fonts?.ready;
   g.fillStyle = v('--rose', '#E0607E');
-  g.font = '600 44px Fredoka, sans-serif';
+  g.font = hf(44);
   g.fillText(S.state.space?.name || 'Us', 80, 130);
   g.fillStyle = v('--ink', '#3A2E39');
-  g.font = '600 150px Fredoka, sans-serif';
+  g.font = hf(150);
   g.fillText(`Our ${st.year}`, 72, 280);
   const s = st.stats;
   const nums = [[s.moments, 'moments'], [s.places, 'places'], [s.trips, s.trips === 1 ? 'trip' : 'trips'], s.km >= 1 ? [fmtDistance(s.km), 'between pins'] : [s.days, 'days together']];
   nums.forEach(([n, label], i) => {
     const x = 80 + (i % 2) * 470, y = 400 + Math.floor(i / 2) * 150;
-    g.fillStyle = v('--ink', '#3A2E39'); g.font = '600 80px Fredoka, sans-serif'; g.fillText(String(n), x, y);
-    g.fillStyle = v('--muted', '#6F616D'); g.font = '700 34px Nunito, sans-serif'; g.fillText(label, x, y + 48);
+    g.fillStyle = v('--ink', '#3A2E39'); g.font = hf(80); g.fillText(String(n), x, y);
+    g.fillStyle = v('--muted', '#6F616D'); g.font = `700 34px ${body}`; g.fillText(label, x, y + 48);
   });
   const photos = st.list.flatMap((m) => S.photosOf(m.id).filter((p) => !p.url).slice(0, 1)).slice(-6);
   const imgs = (await Promise.all(photos.map(async (p) => loadImg(await S.photoUrl(p, 't'))))).filter(Boolean);
@@ -234,10 +236,10 @@ export async function yearPicture(st) {
   });
   if (!imgs.length) {
     g.fillStyle = v('--pink', '#FBE3E8'); g.beginPath(); g.arc(W / 2, 980, 170, 0, Math.PI * 2); g.fill();
-    g.fillStyle = v('--rose', '#E0607E'); g.font = '600 160px Fredoka, sans-serif'; g.textAlign = 'center'; g.fillText('♥', W / 2, 1035); g.textAlign = 'left';
+    g.fillStyle = v('--rose', '#E0607E'); g.font = hf(160); g.textAlign = 'center'; g.fillText('♥', W / 2, 1035); g.textAlign = 'left';
   }
   g.fillStyle = v('--rose', '#E0607E');
-  g.font = '600 40px Fredoka, sans-serif';
+  g.font = hf(40);
   g.fillText('heartmap', 80, H - 60);
   return new Promise((res) => c.toBlob(res, 'image/png'));
 }

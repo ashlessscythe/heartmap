@@ -1,9 +1,9 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v10';
+const VERSION = 'heartmap-v11';
 const SHELL = [
-  '/', '/index.html', '/style.css', '/manifest.json', '/icon.svg', '/icon-192.png',
+  '/', '/index.html', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
   '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js',
   '/fonts/nunito-latin-400-normal.woff2', '/fonts/nunito-latin-600-normal.woff2', '/fonts/nunito-latin-700-normal.woff2',
   '/fonts/nunito-latin-800-normal.woff2', '/fonts/fredoka-latin-500-normal.woff2', '/fonts/fredoka-latin-600-normal.woff2',
@@ -22,11 +22,12 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   // App shell: network first so updates land at once, the cached copy when offline.
+  // Theme fonts are kept once used, so a theme picked online still has its fonts offline.
   e.respondWith((async () => {
     const cache = await caches.open(VERSION);
     try {
       const res = await fetch(e.request);
-      if (res.ok && (SHELL.includes(url.pathname) || e.request.mode === 'navigate')) cache.put(e.request.mode === 'navigate' ? '/' : e.request, res.clone());
+      if (res.ok && (SHELL.includes(url.pathname) || url.pathname.startsWith('/fonts/') || e.request.mode === 'navigate')) cache.put(e.request.mode === 'navigate' ? '/' : e.request, res.clone());
       return res;
     } catch {
       return (await cache.match(e.request.mode === 'navigate' ? '/' : e.request)) || Response.error();

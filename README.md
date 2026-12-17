@@ -39,7 +39,7 @@ solo profiles can switch on later without a migration.
 - **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
-- **Themes**: Blush, Lavender, Mint and Night, chosen per device.
+- **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device. Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
 - **Sign back in**: in Us, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).

@@ -1,0 +1,177 @@
+/* Heartmap themes. Each one sets colours, fonts and a few touches of its own on <html data-theme="...">.
+   Blush is the default in style.css. Fonts are bundled in /fonts (SIL Open Font License, see the OFL-*.txt files there);
+   a theme's fonts only download when that theme (or its swatch in the picker) is shown.
+   Every theme is checked for readable text by test/themes.test.mjs: keep the pairs it checks at 4.5:1 or better. */
+
+@font-face { font-family: Comfortaa; font-weight: 700; font-display: swap; src: url(/fonts/comfortaa-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Baloo 2'; font-weight: 700; font-display: swap; src: url(/fonts/baloo-2-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Tilt Neon'; font-weight: 400; font-display: swap; src: url(/fonts/tilt-neon-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Outfit; font-weight: 400; font-display: swap; src: url(/fonts/outfit-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Outfit; font-weight: 600; font-display: swap; src: url(/fonts/outfit-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: Outfit; font-weight: 700; font-display: swap; src: url(/fonts/outfit-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: Outfit; font-weight: 800; font-display: swap; src: url(/fonts/outfit-latin-800-normal.woff2) format('woff2'); }
+@font-face { font-family: VT323; font-weight: 400; font-display: swap; src: url(/fonts/vt323-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-weight: 600; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-weight: 700 800; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Press Start 2P'; font-weight: 400; font-display: swap; src: url(/fonts/press-start-2p-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Chakra Petch'; font-weight: 400; font-display: swap; src: url(/fonts/chakra-petch-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Chakra Petch'; font-weight: 600; font-display: swap; src: url(/fonts/chakra-petch-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Chakra Petch'; font-weight: 700 800; font-display: swap; src: url(/fonts/chakra-petch-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Dancing Script'; font-weight: 700; font-display: swap; src: url(/fonts/dancing-script-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: Quicksand; font-weight: 400; font-display: swap; src: url(/fonts/quicksand-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Quicksand; font-weight: 600; font-display: swap; src: url(/fonts/quicksand-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: Quicksand; font-weight: 700 800; font-display: swap; src: url(/fonts/quicksand-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: Sniglet; font-weight: 800; font-display: swap; src: url(/fonts/sniglet-latin-800-normal.woff2) format('woff2'); }
+@font-face { font-family: Bangers; font-weight: 400; font-display: swap; src: url(/fonts/bangers-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Comic Neue'; font-weight: 400 600; font-display: swap; src: url(/fonts/comic-neue-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Comic Neue'; font-weight: 700 800; font-display: swap; src: url(/fonts/comic-neue-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Uncial Antiqua'; font-weight: 400; font-display: swap; src: url(/fonts/uncial-antiqua-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'EB Garamond'; font-weight: 400; font-display: swap; src: url(/fonts/eb-garamond-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'EB Garamond'; font-weight: 600; font-display: swap; src: url(/fonts/eb-garamond-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'EB Garamond'; font-weight: 700; font-display: swap; src: url(/fonts/eb-garamond-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'EB Garamond'; font-weight: 800; font-display: swap; src: url(/fonts/eb-garamond-latin-800-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IM Fell English'; font-weight: 400; font-display: swap; src: url(/fonts/im-fell-english-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Cinzel; font-weight: 600; font-display: swap; src: url(/fonts/cinzel-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-weight: 400 500; font-display: swap; src: url(/fonts/cormorant-garamond-latin-500-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-weight: 600; font-display: swap; src: url(/fonts/cormorant-garamond-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Cormorant Garamond'; font-weight: 700 800; font-display: swap; src: url(/fonts/cormorant-garamond-latin-700-normal.woff2) format('woff2'); }
+
+/* ---------- Lavender: soft and dreamy ---------- */
+[data-theme="lavender"] { --cream: #F7F4FF; --blush: #EFEAFB; --rose: #7B68D9; --rose-deep: #5E4BC2; --rose-ink: #4A3AA0; --pink: #E6E0FA; --pink-2: #CFC5F5;
+  --font-head: Comfortaa, Nunito, sans-serif; --head-weight: 700; }
+
+/* ---------- Mint: fresh and round ---------- */
+[data-theme="mint"] { --cream: #F3FAF6; --blush: #E6F3EC; --rose: #2F9488; --rose-deep: #237A70; --rose-ink: #1C5F57; --pink: #D7F0EC; --pink-2: #B4E2DA; --mint: #E3F3EA;
+  --on-rose: #FFFFFF; --font-head: 'Baloo 2', Nunito, sans-serif; --head-weight: 700; }
+
+/* ---------- Night: the cosy dark one ---------- */
+[data-theme="night"] { --cream: #1F1A22; --blush: #262029; --rose: #E0607E; --rose-deep: #F08AA2; --rose-ink: #F5A3B8; --pink: #4A2A36; --pink-2: #6B3A4B;
+  --ink: #F3E9EE; --muted: #B9A9B5; --line: #43384A; --white: #2B2430; --lav: #3A3352; --lav-ink: #C9BDF7; --mint: #22302A;
+  --danger: #FF9C94; --danger-line: #6B3A3A; --shadow: 0 2px 10px rgba(0, 0, 0, 0.3); color-scheme: dark; }
+[data-theme="night"] .map-card { background: var(--white); }
+
+/* ---------- Neon: a glowing sign at midnight ---------- */
+[data-theme="neon"] { --cream: #0B0A1A; --blush: #12102A; --rose: #FF3EA5; --rose-deep: #FF7AC2; --rose-ink: #FF9BD2; --pink: #3A1640; --pink-2: #6A2A70;
+  --ink: #F5F3FF; --muted: #B8B3D9; --line: #2E2A55; --white: #15132B; --lav: #1C1C40; --lav-ink: #7CF4FF; --mint: #0F2A2E;
+  --on-rose: #0B0A1A; --danger: #FF8A8A; --danger-line: #5A2030;
+  --font-head: 'Tilt Neon', Outfit, sans-serif; --font-body: Outfit, system-ui, sans-serif; --head-weight: 400; --radius: 22px;
+  --shadow: 0 0 0 1px rgba(124, 244, 255, 0.28), 0 0 18px rgba(124, 244, 255, 0.12); color-scheme: dark; }
+[data-theme="neon"] :is(h1, h2, .big, .wordmark) { color: #FFE3F3; text-shadow: 0 0 6px #FF3EA5, 0 0 18px rgba(255, 62, 165, 0.7); }
+[data-theme="neon"] h3 { color: #CFFBFF; text-shadow: 0 0 8px rgba(124, 244, 255, 0.65); }
+[data-theme="neon"] .btn.primary, [data-theme="neon"] .fab { box-shadow: 0 0 14px rgba(255, 62, 165, 0.75), 0 0 32px rgba(255, 62, 165, 0.35); }
+[data-theme="neon"] .tabs { box-shadow: 0 -1px 0 rgba(124, 244, 255, 0.35), 0 -6px 24px rgba(124, 244, 255, 0.12); }
+[data-theme="neon"] .tabs a[aria-current="page"] { box-shadow: inset 0 0 0 1px #FF3EA5, 0 0 12px rgba(255, 62, 165, 0.5); }
+[data-theme="neon"] .map-card { background: var(--white); }
+
+/* ---------- Mainframe: green code on a black terminal ---------- */
+[data-theme="mainframe"] { --cream: #040805; --blush: #07100A; --rose: #39FF6A; --rose-deep: #7DFF9C; --rose-ink: #A6FFBC; --pink: #10301A; --pink-2: #1F5A30;
+  --ink: #C4FFD2; --muted: #74BC88; --line: #1C3A24; --white: #0A140D; --lav: #0E1F13; --lav-ink: #8DFFB0; --mint: #0E1F13;
+  --on-rose: #031006; --danger: #FF8A7A; --danger-line: #4A2020;
+  --font-head: VT323, 'IBM Plex Mono', monospace; --font-body: 'IBM Plex Mono', ui-monospace, monospace; --head-weight: 400; --head-adjust: 0.62; --head-case: uppercase; --head-track: 0.04em;
+  --radius: 6px; --shadow: 0 0 0 1px #1C3A24; color-scheme: dark; }
+[data-theme="mainframe"] body { font-size: 15px; }
+[data-theme="mainframe"] :is(h1, h2, h3, .big, .wordmark) { text-shadow: 0 0 8px rgba(57, 255, 106, 0.55); }
+[data-theme="mainframe"] h2::before, [data-theme="mainframe"] .wordmark::before { content: '> '; color: var(--rose); }
+[data-theme="mainframe"] h1.wordmark::after { content: '_'; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+[data-theme="mainframe"] body::after { content: ''; position: fixed; inset: 0; z-index: 200; pointer-events: none;
+  background: repeating-linear-gradient(to bottom, rgba(57, 255, 106, 0.035) 0 1px, transparent 1px 3px); }
+[data-theme="mainframe"] :is(.btn, .chip, .seg, .seg button, .item, input, textarea, select, .icon-btn, .tabs a, .stickers button, .photos .ph, .photos .add, .album, .album .cover, .memory .thumb, .shape, .code, .results, .writer, .cal button, .grid) { border-radius: 4px; }
+[data-theme="mainframe"] .map-card { background: var(--white); border-radius: 6px; }
+
+/* ---------- Arcade: pixel type, chunky shadows ---------- */
+[data-theme="arcade"] { --cream: #1A1033; --blush: #211640; --rose: #FFD23F; --rose-deep: #FFE27A; --rose-ink: #FFE27A; --pink: #3B2A6B; --pink-2: #57409A;
+  --ink: #FFFFFF; --muted: #C9C0EC; --line: #4A3A80; --white: #261A4A; --lav: #2E2160; --lav-ink: #7DF7B8; --mint: #1D3A3A;
+  --on-rose: #1A1033; --danger: #FF8FA3; --danger-line: #6B2A4A;
+  --font-head: 'Press Start 2P', 'Chakra Petch', monospace; --font-body: 'Chakra Petch', system-ui, sans-serif; --head-weight: 400; --head-adjust: 0.46; --head-track: 0.02em;
+  --radius: 4px; --shadow: 4px 4px 0 #0A0618; color-scheme: dark; }
+[data-theme="arcade"] h1, [data-theme="arcade"] h2, [data-theme="arcade"] h3 { line-height: 1.4; }
+[data-theme="arcade"] :is(h1, h2, .big, .wordmark) { color: var(--rose); text-shadow: 3px 3px 0 #E0367A; }
+[data-theme="arcade"] :is(.btn, .chip, .seg, .seg button, .item, input, textarea, select, .icon-btn, .tabs a, .stickers button, .photos .ph, .photos .add, .album, .album .cover, .memory .thumb, .shape, .code, .results, .writer, .cal button, .grid, .fab, .banner, .map-card) { border-radius: 4px; }
+[data-theme="arcade"] .btn:not(.quiet), [data-theme="arcade"] .fab { box-shadow: 4px 4px 0 #0A0618; }
+[data-theme="arcade"] .btn:not(.quiet):active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 #0A0618; }
+[data-theme="arcade"] .btn.primary, [data-theme="arcade"] .fab { border: 3px solid #0A0618; }
+[data-theme="arcade"] .tabs { box-shadow: 0 -4px 0 #0A0618; }
+[data-theme="arcade"] .map-card { background: var(--white); }
+
+/* ---------- Princess: pink, gold and a little sparkle ---------- */
+[data-theme="princess"] { --cream: #FFF2F8; --blush: #FFE8F3; --rose: #C2397F; --rose-deep: #A82A6B; --rose-ink: #8E1F5B; --pink: #FFDDEE; --pink-2: #F4B1D3;
+  --ink: #4A2340; --muted: #7D5770; --line: #EBC9DB; --white: #FFFFFF; --lav: #F1E4FF; --lav-ink: #6A40B0; --mint: #FFF6E0;
+  --font-head: 'Dancing Script', cursive; --font-body: Quicksand, system-ui, sans-serif; --head-weight: 700; --head-adjust: 0.5;
+  --shadow: 0 0 0 1.5px #E6C766, 0 4px 14px rgba(194, 57, 127, 0.12); }
+[data-theme="princess"] body { background-image: radial-gradient(circle at 20% 20%, rgba(230, 199, 102, 0.35) 1.5px, transparent 2px), radial-gradient(circle at 70% 60%, rgba(194, 57, 127, 0.18) 1.5px, transparent 2px);
+  background-size: 46px 46px, 64px 64px; background-attachment: fixed; }
+[data-theme="princess"] :is(h1, h2, .big, .wordmark) { color: var(--rose-ink); }
+[data-theme="princess"] h3::after { content: ' ✦'; color: #C9A227; font-size: 0.7em; }
+[data-theme="princess"] .btn.primary, [data-theme="princess"] .fab { background: linear-gradient(135deg, #D24A92, #A82A6B); box-shadow: 0 0 0 2px #E6C766, 0 6px 18px rgba(194, 57, 127, 0.35); }
+[data-theme="princess"] .chip[aria-pressed="true"] { border-color: #C9A227; }
+
+/* ---------- Rainbow: pastel candy colours ---------- */
+[data-theme="rainbow"] { --cream: #FFF9FD; --blush: #FDF0FA; --rose: #8A4FE0; --rose-deep: #7339C6; --rose-ink: #5E2BA3; --pink: #FCE4F6; --pink-2: #F3BCE6;
+  --ink: #3B2E5A; --muted: #6A6190; --line: #EADFF3; --white: #FFFFFF; --lav: #E6F2FF; --lav-ink: #2C63A8; --mint: #E4FAEF;
+  --font-head: Sniglet, Nunito, sans-serif; --head-weight: 800; --radius: 30px;
+  --rainbow: linear-gradient(90deg, #FF8FB1, #FFB86B, #FFE36E, #8EE3A1, #7CC8FF, #B69CFF); }
+[data-theme="rainbow"] .card:not(.pink):not(.lav) { border: 3px solid transparent; background: linear-gradient(var(--white), var(--white)) padding-box, var(--rainbow) border-box; }
+[data-theme="rainbow"] .btn.primary, [data-theme="rainbow"] .fab { background: linear-gradient(135deg, #A266F0, #7339C6); }
+[data-theme="rainbow"] .tabs { border-top: 4px solid transparent; border-image: var(--rainbow) 1; }
+[data-theme="rainbow"] .tabs a[aria-current="page"] { background: linear-gradient(135deg, #FFE1EE, #E6DDFF); }
+[data-theme="rainbow"] :is(h1, h2, .wordmark) { color: var(--rose-deep); }
+
+/* ---------- Field trip: school-bus yellow, chalk and crayons ---------- */
+[data-theme="fieldtrip"] { --cream: #FFF6D6; --blush: #FFEFB8; --rose: #FFC21A; --rose-deep: #8A5A00; --rose-ink: #6B4500; --pink: #FFE48A; --pink-2: #F5C842;
+  --ink: #1E1E1E; --muted: #5A5240; --line: #1E1E1E; --white: #FFFFFF; --lav: #DDEEFF; --lav-ink: #1F5FA8; --mint: #E3F5D8;
+  --on-rose: #1E1E1E; --font-head: Bangers, 'Comic Neue', sans-serif; --font-body: 'Comic Neue', 'Comic Sans MS', system-ui, sans-serif; --head-weight: 400; --head-track: 0.04em;
+  --radius: 18px; --shadow: 3px 3px 0 #1E1E1E; }
+[data-theme="fieldtrip"] body { font-weight: 700; }
+[data-theme="fieldtrip"] h1, [data-theme="fieldtrip"] h2 { font-size-adjust: 0.55; }
+[data-theme="fieldtrip"] .card:not(.pink):not(.lav), [data-theme="fieldtrip"] .map-card { border: 2.5px solid #1E1E1E; }
+[data-theme="fieldtrip"] .btn.primary, [data-theme="fieldtrip"] .fab { border: 2.5px solid #1E1E1E; box-shadow: 3px 3px 0 #1E1E1E; }
+[data-theme="fieldtrip"] .tabs { border-top: 8px solid transparent; border-image: repeating-linear-gradient(90deg, #1E1E1E 0 18px, #FFC21A 18px 36px) 8; box-shadow: none; }
+[data-theme="fieldtrip"] .tabs a[aria-current="page"] { background: #FFC21A; color: #1E1E1E; }
+[data-theme="fieldtrip"] .chip[aria-pressed="true"] { border-color: #1E1E1E; }
+
+/* ---------- Spellbook: candlelit castle library ---------- */
+[data-theme="spellbook"] { --cream: #1B1216; --blush: #22171C; --rose: #9E2A3A; --rose-deep: #E6BE64; --rose-ink: #EDCB80; --pink: #3D1F27; --pink-2: #6A3341;
+  --ink: #F3E6CF; --muted: #C7B395; --line: #4A3138; --white: #2A1C22; --lav: #241F30; --lav-ink: #CBB8FF; --mint: #1E2A22;
+  --on-rose: #FFF1D6; --danger: #FF9C8A; --danger-line: #6B2A2A;
+  --font-head: 'Uncial Antiqua', 'EB Garamond', serif; --font-body: 'EB Garamond', Georgia, serif; --head-weight: 400; --radius: 14px;
+  --shadow: 0 0 0 1px rgba(230, 190, 100, 0.3), 0 6px 18px rgba(0, 0, 0, 0.4); color-scheme: dark; }
+[data-theme="spellbook"] body { font-size: 17px; background-image: radial-gradient(ellipse at 50% -10%, rgba(230, 190, 100, 0.14), transparent 60%); background-attachment: fixed; }
+[data-theme="spellbook"] :is(h1, h2, h3, .big, .wordmark) { color: #E6BE64; }
+[data-theme="spellbook"] .btn.primary, [data-theme="spellbook"] .fab { box-shadow: 0 0 0 2px #E6BE64; }
+[data-theme="spellbook"] .map-card { background: var(--white); }
+
+/* ---------- Apothecary: parchment, ink and pressed herbs ---------- */
+[data-theme="apothecary"] { --cream: #F2E8D5; --blush: #EADFC8; --rose: #2F5D50; --rose-deep: #24493F; --rose-ink: #7A2E2E; --pink: #E1E6D3; --pink-2: #B9C9AE;
+  --ink: #2E2A22; --muted: #5E5442; --line: #CDBB94; --white: #FAF4E6; --lav: #EDE3CF; --lav-ink: #5B4A2E; --mint: #E3E9D6;
+  --on-rose: #FAF4E6; --font-head: 'IM Fell English', 'EB Garamond', serif; --font-body: 'EB Garamond', Georgia, serif; --head-weight: 400; --radius: 10px;
+  --shadow: 0 0 0 1px #CDBB94, 0 2px 6px rgba(70, 50, 20, 0.1); }
+[data-theme="apothecary"] body { font-size: 17px; }
+[data-theme="apothecary"] .card:not(.pink):not(.lav) { outline: 1px dashed rgba(122, 46, 46, 0.35); outline-offset: -6px; }
+[data-theme="apothecary"] h3::before { content: '❦ '; color: var(--rose-ink); }
+[data-theme="apothecary"] .eyebrow { font-variant: small-caps; text-transform: none; letter-spacing: 0.08em; font-size: 14px; }
+
+/* ---------- Gala: black tie, ivory and gold ---------- */
+[data-theme="gala"] { --cream: #FBF8F1; --blush: #F5F0E4; --rose: #17151C; --rose-deep: #7D5F14; --rose-ink: #6E5310; --pink: #F1E9D6; --pink-2: #DCC895;
+  --ink: #17151C; --muted: #5D5862; --line: #E2D6B8; --white: #FFFFFF; --lav: #F0EDF5; --lav-ink: #4A3F6B; --mint: #EEF2EA;
+  --on-rose: #F3E3B5; --font-head: Cinzel, 'Cormorant Garamond', serif; --font-body: 'Cormorant Garamond', Georgia, serif; --head-weight: 600; --head-track: 0.06em;
+  --radius: 6px; --shadow: 0 0 0 1px #D9C38A, 0 6px 20px rgba(23, 21, 28, 0.06); }
+[data-theme="gala"] body { font-size: 18px; font-weight: 500; }
+[data-theme="gala"] :is(.btn, .chip, .seg, .seg button, .item, input, textarea, select, .tabs a, .stickers button, .photos .ph, .photos .add, .album, .album .cover, .memory .thumb, .shape, .code, .results, .writer, .cal button, .grid, .banner, .map-card) { border-radius: 4px; }
+[data-theme="gala"] .card:not(.pink):not(.lav) { border-top: 3px double #C9A84E; }
+[data-theme="gala"] .btn.primary, [data-theme="gala"] .fab { box-shadow: inset 0 0 0 1px #C9A84E; }
+[data-theme="gala"] .tabs a[aria-current="page"] { background: var(--ink); color: #F3E3B5; }
+
+/* ---------- picker ---------- */
+.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.theme-sw { display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 10px; min-height: 84px; padding: 10px 9px; border-radius: 18px;
+  border: 2px solid var(--line); text-align: left; }
+.theme-sw b { font-size: 15px; font-weight: 400; line-height: 1.1; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.theme-sw i { display: block; width: 28px; height: 10px; border-radius: 5px; }
+.theme-sw[aria-pressed="true"] { outline: 3px solid var(--rose); outline-offset: 2px; }
+.theme-sw[data-t="arcade"] b { font-size: 10px; line-height: 1.6; }
+.theme-sw[data-t="princess"] b, .theme-sw[data-t="spellbook"] b { font-size: 18px; }
+.theme-sw[data-t="mainframe"] b { font-size: 19px; }
+.theme-sw[data-t="rainbow"] b, .theme-sw[data-t="gala"] b, .theme-sw[data-t="lavender"] b { font-size: 13px; }
+.theme-sw[data-t="fieldtrip"] b { letter-spacing: 0.04em; }

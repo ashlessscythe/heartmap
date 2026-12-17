@@ -13,7 +13,16 @@ import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock } from './
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
-const THEMES = { blush: ['Blush', '#E0607E', '#FFF7F4'], lavender: ['Lavender', '#7B68D9', '#F7F4FF'], mint: ['Mint', '#2F9488', '#F3FAF6'], night: ['Night', '#F08AA2', '#1F1A22'] };
+// [label, accent, background, text, heading font]. Colours and fonts must match themes.css (test/themes.test.mjs checks).
+const THEMES = {
+  blush: ['Blush', '#E0607E', '#FFF7F4', '#3A2E39', 'Fredoka'], lavender: ['Lavender', '#7B68D9', '#F7F4FF', '#3A2E39', 'Comfortaa'],
+  mint: ['Mint', '#2F9488', '#F3FAF6', '#3A2E39', "'Baloo 2'"], night: ['Night', '#E0607E', '#1F1A22', '#F3E9EE', 'Fredoka'],
+  neon: ['Neon', '#FF3EA5', '#0B0A1A', '#F5F3FF', "'Tilt Neon'"], mainframe: ['Mainframe', '#39FF6A', '#040805', '#C4FFD2', 'VT323'],
+  arcade: ['Arcade', '#FFD23F', '#1A1033', '#FFFFFF', "'Press Start 2P'"], princess: ['Princess', '#C2397F', '#FFF2F8', '#4A2340', "'Dancing Script'"],
+  rainbow: ['Rainbow', '#8A4FE0', '#FFF9FD', '#3B2E5A', 'Sniglet'], fieldtrip: ['Field trip', '#FFC21A', '#FFF6D6', '#1E1E1E', 'Bangers'],
+  spellbook: ['Spellbook', '#9E2A3A', '#1B1216', '#F3E6CF', "'Uncial Antiqua'"], apothecary: ['Apothecary', '#2F5D50', '#F2E8D5', '#2E2A22', "'IM Fell English'"],
+  gala: ['Gala', '#17151C', '#FBF8F1', '#17151C', 'Cinzel'],
+};
 function applyTheme(t) {
   if (!THEMES[t]) t = 'blush';
   document.documentElement.dataset.theme = t;
@@ -576,8 +585,8 @@ function viewUs() {
       <button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button></div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     <div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>
-      <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
-    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div>
+      <div class="themes" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg, ink, head]]) =>
+    `<button class="theme-sw" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}" style="background:${bg};color:${ink}"><b style="font-family:${head}">${label}</b><i style="background:${accent}"></i></button>`).join('')}</div>
       <div class="row" style="margin-top:6px"><span class="grow small"><b>Presentation mode</b><br><span class="muted">Showing someone your photos? Moments and photos marked “hide when presenting” stay out of view until you stop.</span></span>
         ${S.presenting() ? '<button class="btn ghost" data-act="present-exit">Stop</button>' : `<button class="btn ghost" data-act="present">${icon('eye', 18)} Present</button>`}</div></div>
     ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
