@@ -61,6 +61,7 @@ solo profiles can switch on later without a migration.
 npx wrangler dev                      # http://127.0.0.1:8787
 node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
+node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 ```
 
 ## Not in the MVP yet

@@ -1,0 +1,197 @@
+// Circle playtest: five people, each in their own browser, against `npx wrangler dev`. Ana starts a circle with
+// Ben, Cy, Dee and Eli; three join; then private moments, comments, edits, taps to one or all, changing who can see a
+// moment, removing someone who never joined, and a sign-in link after someone signs out.
+// Run: node test/circle-playtest.mjs [base-url] [screenshot-dir]
+import { createRequire } from 'node:module';
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+
+const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+const OUT = process.argv[3] || '/tmp';
+const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
+const browser = await chromium.launch();
+const phone = { ...devices['iPhone 13'], deviceScaleFactor: 1 };
+const errors = [];
+async function newPhone(name) {
+  const p = await (await browser.newContext(phone)).newPage();
+  p.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+  p.on('console', (m) => { if (m.type() === 'error' && !/tiles\.openfreemap|Failed to load resource|ERR_|net::/.test(m.text())) errors.push(`${name} console: ${m.text()}`); });
+  p.on('dialog', (d) => d.accept());
+  return p;
+}
+const shot = (p, name) => p.screenshot({ path: `${OUT}/${name}.png` });
+const home = async (p) => { await p.goto(`${BASE}/#/home`); await p.waitForSelector('.wordmark'); };
+const sees = (p, text, timeout = 10000) => p.waitForSelector(`text=${text}`, { timeout });
+async function never(p, text, ms = 2500) {
+  await p.waitForTimeout(ms);
+  return (await p.locator(`text=${text}`).count()) === 0;
+}
+const sync = (p) => p.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
+
+const [ana, ben, cy, dee] = await Promise.all(['Ana', 'Ben', 'Cy', 'Dee'].map(newPhone));
+
+// 1. Ana starts a circle of five
+await ana.goto(BASE);
+await ana.click('[data-act="shape"][data-shape="circle"]');
+await ana.fill('input[name=me]', 'Ana');
+await ana.click('[data-act="circle-more"]');
+await ana.click('[data-act="circle-more"]');
+const names = ['Ben', 'Cy', 'Dee', 'Eli'];
+for (const [i, n] of names.entries()) await ana.locator('input[name=other]').nth(i).fill(n);
+await ana.click('text=Start our story');
+await ana.waitForSelector('h3:has-text("Invite Eli")');
+ok(await ana.locator('h3:has-text("Invite")').count() === 4, 'a circle of five: Ana sees an invite for each of the other four');
+const code = async (n) => (await ana.locator(`.card:has(h3:has-text("Invite ${n}")) .code`).textContent()).replace(/-/g, '');
+const codes = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await code(n)])));
+ok(new Set(Object.values(codes)).size === 4 && Object.values(codes).every((c) => /^[A-Z0-9]{12}$/.test(c)), 'each invite is its own 12-letter code');
+await shot(ana, 'c01-invites');
+
+// 2. Ben, Cy and Dee join from their own browsers; Eli never does
+for (const [p, n] of [[ben, 'Ben'], [cy, 'Cy'], [dee, 'Dee']]) {
+  await p.goto(`${BASE}/#/join/${codes[n]}`);
+  await p.waitForSelector(`text=Join as ${n}`);
+  await p.click(`text=Join as ${n}`);
+  await p.waitForSelector('.wordmark');
+}
+ok(true, 'Ben, Cy and Dee each joined with their own invite');
+// A used invite can't be used again
+const reuse = await newPhone('Stranger');
+await reuse.goto(`${BASE}/#/join/${codes.Ben}`);
+await reuse.waitForSelector("text=That invite didn't work");
+ok(true, 'a used invite does not work a second time');
+await reuse.context().close();
+await ana.goto(`${BASE}/#/us`);
+await sees(ana, 'Not joined yet');
+await sync(ana);
+ok(await ana.locator('.item .d').filter({ hasText: /^Joined/ }).count() === 3, 'Ana sees Ben, Cy and Dee as joined and Eli as not yet');
+
+// 3. A moment for everyone; it reaches all three live
+await home(ana);
+await ana.click('.fab');
+await ana.fill('#f-title', 'Game night');
+await ana.click('text=Save to our story');
+await ana.waitForSelector('h2:has-text("Game night")');
+for (const [p, n] of [[ben, 'Ben'], [cy, 'Cy'], [dee, 'Dee']]) { await home(p); await sees(p, 'Game night'); }
+ok(true, 'a moment for everyone reaches Ben, Cy and Dee');
+
+// 4. Only who was there: Ana and Ben
+await home(ana);
+await ana.click('.fab');
+await ana.fill('#f-title', 'Our anniversary dinner');
+for (const n of ['Cy', 'Dee', 'Eli']) await ana.click(`[data-act="with"]:has-text("${n}")`);
+await ana.check('input[name=private]');
+await ana.click('text=Save to our story');
+await sees(ana, 'Only Ana, Ben can see this');
+const privateId = decodeURIComponent(new URL(ana.url()).hash.split('/')[2]);
+await home(ben); await sees(ben, 'Our anniversary dinner');
+ok(true, 'Ben, who was there, sees the private moment');
+for (const p of [cy, dee]) { await home(p); await sync(p); }
+ok(await never(cy, 'Our anniversary dinner') && await never(dee, 'Our anniversary dinner', 200), 'Cy and Dee never get it');
+await cy.goto(`${BASE}/#/moment/${privateId}`);
+await cy.waitForTimeout(800);
+ok(await cy.locator('h2:has-text("Our anniversary dinner")').count() === 0, 'Cy can\'t open it by its link either');
+const cyState = await cy.evaluate(async (id) => { const S = await import('/js/store.js'); return S.state.moments[id] || null; }, privateId);
+ok(!cyState || cyState.deleted, 'nothing about it is stored on Cy\'s phone');
+await shot(ben, 'c02-private-for-ben');
+
+// 5. Comments: Ben on the private one (Ana sees it, no one else); Cy on Game night (everyone sees it)
+await ben.click('a.item:has-text("Our anniversary dinner")');
+await ben.fill('textarea[name=body]', 'Best night of the year');
+await ben.click('button:has-text("Comment")');
+await ben.waitForSelector('.comment:has-text("Best night of the year")');
+await home(cy);
+await cy.click('a.item:has-text("Game night")');
+await cy.fill('textarea[name=body]', 'I call the blue pieces');
+await cy.click('button:has-text("Comment")');
+await cy.waitForSelector('.comment:has-text("I call the blue pieces")');
+await ana.goto(`${BASE}/#/moment/${privateId}`);
+await ana.waitForSelector('.comment:has-text("Best night of the year")', { timeout: 10000 });
+for (const p of [ana, ben, dee]) {
+  await home(p);
+  await p.click('a.item:has-text("Game night")');
+  await p.waitForSelector('.comment:has-text("I call the blue pieces")', { timeout: 10000 });
+}
+ok(true, 'a comment on a private moment reaches who can see it; a comment on a shared one reaches everyone');
+const notices = async (p) => p.evaluate(async () => { const S = await import('/js/store.js'); return (await S.api('GET', '/api/notices')).map((n) => n.title); });
+const cyNotices = await notices(cy), deeNotices = await notices(dee), anaNotices = await notices(ana);
+ok(!cyNotices.concat(deeNotices).some((t) => /Our anniversary dinner/.test(t)), 'Cy and Dee get no notification about the private moment');
+ok(anaNotices.some((t) => t === 'Ben commented on Our anniversary dinner'), 'Ana is notified of Ben\'s comment');
+
+// 6. Dee edits Game night; Ana sees "Edited by Dee" and the history
+await home(dee);
+await dee.click('a.item:has-text("Game night")');
+await dee.click('a[aria-label="Edit"]');
+await dee.fill('#f-title', 'Game night at Dee\'s');
+await dee.click('text=Save changes');
+await dee.waitForSelector('h2:has-text("Game night at Dee")');
+await home(ana);
+await ana.click('a.item:has-text("Game night at Dee")');
+await ana.waitForSelector('text=Edited by Dee');
+await ana.click('.history summary');
+await ana.waitForSelector('.history:has-text("Dee")');
+ok(true, 'Dee\'s edit shows as "Edited by Dee" with history on Ana\'s phone');
+
+// 7. Taps: to Cy only, then to everyone
+for (const p of [ana, ben, cy, dee]) await home(p);
+await ana.waitForTimeout(1500); // live sockets open
+const cyId = await ana.evaluate(async () => { const S = await import('/js/store.js'); return S.others().find((p) => p.display_name === 'Cy').id; });
+await ana.selectOption('#tap-to', cyId);
+await ana.click('[data-act="tap"]:has-text("Send a tap")');
+await cy.waitForSelector('.tap-burst:has-text("Ana is thinking of you")', { timeout: 8000 });
+const leaked = await Promise.all([ben, dee].map((p) => p.locator('.tap-burst').count()));
+ok(leaked.every((n) => n === 0), 'a tap to Cy reaches Cy and nobody else');
+await ana.waitForTimeout(2000);
+await ana.selectOption('#tap-to', '');
+await ana.click('[data-act="tap"][data-say="hug"]');
+for (const p of [ben, cy, dee]) await p.waitForSelector('.tap-burst:has-text("Ana sends a big hug")', { timeout: 8000 });
+ok(true, 'a quick send to everyone reaches Ben, Cy and Dee');
+await shot(dee, 'c03-tap-everyone');
+
+// 8. Changing who can see it: add Cy to the private moment, then take Cy off again
+await ana.goto(`${BASE}/#/log/${privateId}`);
+await ana.click('[data-act="with"]:has-text("Cy")');
+await ana.click('text=Save changes');
+await sees(ana, 'Only Ana, Ben, Cy can see this');
+await home(cy); await sync(cy);
+await sees(cy, 'Our anniversary dinner');
+await cy.click('a.item:has-text("Our anniversary dinner")');
+await cy.waitForSelector('.comment:has-text("Best night of the year")', { timeout: 10000 });
+ok(true, 'once Cy is added, Cy gets the moment and its earlier comment');
+ok(await never(dee, 'Our anniversary dinner', 500), 'Dee still does not');
+await ana.goto(`${BASE}/#/log/${privateId}`);
+await ana.click('[data-act="with"]:has-text("Cy")');
+await ana.click('text=Save changes');
+await sees(ana, 'Only Ana, Ben can see this');
+await home(cy); await sync(cy);
+ok(await never(cy, 'Our anniversary dinner'), 'taken off again, it disappears from Cy\'s phone');
+
+// 9. Eli never joined: Ana removes Eli; joined people can't be removed
+await ana.goto(`${BASE}/#/us`);
+await ana.click('[data-act="person"]:has-text("Ben")');
+ok(await ana.locator('[data-act="remove-person"]').count() === 0, 'there is no Remove for someone who joined');
+await ana.click('[data-act="person-cancel"]');
+await ana.click('[data-act="person"]:has-text("Eli")');
+await ana.click('[data-act="remove-person"]');
+await ana.waitForSelector('h3:has-text("Invite Eli")', { state: 'detached' });
+const eli = await newPhone('Eli');
+await eli.goto(`${BASE}/#/join/${codes.Eli}`);
+await eli.waitForSelector("text=That invite didn't work");
+ok(true, 'Eli is removed and Eli\'s invite stops working');
+await eli.context().close();
+
+// 10. Dee signs out; Cy (not the one who started the circle) sends Dee a sign-in link
+await dee.goto(`${BASE}/#/us`);
+await dee.click('[data-act="signout"]');
+await dee.waitForSelector("text=Who's in your story?");
+await cy.goto(`${BASE}/#/us`);
+await cy.click('[data-act="rejoin-link"]:has-text("Dee")');
+const back = (await cy.locator('.code').first().textContent()).replace(/-/g, '');
+const dee2 = await newPhone('Dee (new phone)');
+await dee2.goto(`${BASE}/#/join/${back}`);
+await dee2.click('text=Sign in as Dee');
+await dee2.waitForSelector('.wordmark');
+await sees(dee2, 'Game night at Dee');
+ok(await never(dee2, 'Our anniversary dinner', 1500), 'Dee is back in as Dee, with the shared moments and still not the private one');
+await shot(dee2, 'c04-dee-back');
+
+ok(errors.length === 0, 'no page errors' + (errors.length ? ':\n' + errors.join('\n') : ''));
+await browser.close();
