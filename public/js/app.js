@@ -553,6 +553,9 @@ function viewUs() {
     ${S.people().length < 8 ? `<div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
       <button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button></div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
+    <div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>
+      <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
+    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div></div>
     ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
       ${ui.codes[p.id] ? `<p class="code" aria-label="Invite code">${esc(fmtCode(ui.codes[p.id]))}</p>
@@ -590,9 +593,6 @@ function viewUs() {
       <div id="lock-form"></div>
       <div class="chips">${lockOn() ? '<button class="btn ghost" data-act="lock-change">Change passcode</button><button class="btn ghost" data-act="lock-off">Turn off</button>'
         : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
-    <div class="card"><h3>Look</h3><p class="small muted">Just for this device.</p>
-      <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
-    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div></div>
     <div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
