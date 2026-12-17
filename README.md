@@ -9,7 +9,11 @@ solo profiles can switch on later without a migration.
 - License: MIT (see `LICENSE`). Self-contained so it can move to its own repo.
 
 ## What works
-- **Setup and pairing**: "Who's in your story?" (two-person shape), then an invite link/code (`#/join/<code>`, 14 days).
+- **Circles**: "A circle" at setup (or adding a third person in Us) holds up to 8 people, a color each, with an
+  invite per person. A moment can be "only who was there": others never get it in sync (it goes out as deleted if it
+  was made private), nor its photos, comments, pushes or reminders, and it's left out of their export. Taps go to
+  everyone or one person. People who haven't joined can be removed.
+- **Setup and pairing**: "Who's in your story?" (just us two, or a circle), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.
 - **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
@@ -55,4 +59,4 @@ node test/playtest.mjs                # two-phone Playwright playtest against wr
 ```
 
 ## Not in the MVP yet
-Capacitor iPhone shell, Sign in with Apple and APNs; circle and solo shapes; touch together; a donation link.
+Capacitor iPhone shell, Sign in with Apple and APNs; profiles on one phone (solo, headmates); touch together; a donation link.

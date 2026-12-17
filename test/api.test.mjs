@@ -405,3 +405,68 @@ test('codes: no biased letters, invites are long, and wrong guesses are limited 
   assert.equal((await guesser.post('/api/link/claim', { code: link })).status, 429, 'even the right code, once the limit is hit');
   assert.equal((await guesser.get('/api/invites/ABCDABCDABCD')).status, 429);
 });
+
+test('circle: a space for several people, one invite each; a private moment is only for who was there', async () => {
+  const env = fresh();
+  const [a, b, c] = [client(env), client(env), client(env)];
+  await a.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Ana', timezone: 'UTC' }, others: [{ name: 'Ben' }, { name: 'Cy' }] });
+  assert.equal(s.status, 201);
+  assert.equal(s.body.shape, 'circle');
+  assert.deepEqual(s.body.invites.map((i) => i.name), ['Ben', 'Cy']);
+  const space = s.body.space;
+  for (const [cl, inv] of [[b, s.body.invites[0]], [c, s.body.invites[1]]]) {
+    await cl.signUp();
+    assert.equal((await cl.post(`/api/invites/${inv.code}/accept`, {})).status, 200);
+  }
+  const [ana, ben, cy] = [s.body.me, s.body.invites[0].person, s.body.invites[1].person];
+  // Ana and Ben only
+  const mid = 'mmmmmmmm-0200';
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Just us', starts_at: '2026-01-02', with: [ana, ben], private: true });
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0201`, { kind: 'date', title: 'All of us', starts_at: '2026-01-03', with: [ana, ben, cy] });
+  const titles = async (cl) => (await cl.get(`/api/spaces/${space}/sync?since=0`)).body.moments.filter((m) => !m.deleted).map((m) => m.title).sort();
+  assert.deepEqual(await titles(b), ['All of us', 'Just us']);
+  assert.deepEqual(await titles(c), ['All of us']);
+  // Cy can't reach it by id either
+  assert.equal((await c.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Mine now', starts_at: '2026-01-02' })).status, 404);
+  assert.equal((await c.put(`/api/spaces/${space}/comments/cccccccc-0001`, { moment_id: mid, body: 'hi' })).status, 404);
+  assert.equal((await c.del(`/api/spaces/${space}/moments/${mid}`)).status, 200);
+  assert.deepEqual(await titles(b), ['All of us', 'Just us'], 'a delete from someone who cannot see it does nothing');
+  // A comment from Ben notifies Ana only
+  await b.put(`/api/spaces/${space}/comments/cccccccc-0002`, { moment_id: mid, body: 'best day' });
+  assert.equal((await a.get('/api/notices')).body.filter((n) => n.kind === 'comment').length, 1);
+  assert.equal((await c.get('/api/notices')).body.filter((n) => n.kind === 'comment').length, 0);
+  // Cy keeps a rev; when the moment opens up, Cy gets it and its comment; when it closes again, they're gone
+  const r0 = (await c.get(`/api/spaces/${space}/sync?since=0`)).body.rev;
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Just us', starts_at: '2026-01-02', with: [ana, ben], private: false });
+  const open = (await c.get(`/api/spaces/${space}/sync?since=${r0}`)).body;
+  assert.equal(open.moments.find((m) => m.id === mid).title, 'Just us');
+  assert.equal(open.comments.find((x) => x.moment_id === mid).body, 'best day');
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Just us', starts_at: '2026-01-02', with: [ana, ben], private: true });
+  const shut = (await c.get(`/api/spaces/${space}/sync?since=${open.rev}`)).body;
+  assert.equal(shut.moments.find((m) => m.id === mid).deleted, true);
+  assert.equal(shut.moments.find((m) => m.id === mid).title, undefined, 'nothing about it leaks');
+  assert.equal(shut.comments.find((x) => x.moment_id === mid).deleted, true);
+  // Export has only what you can see
+  const ex = (await c.get(`/api/spaces/${space}/export`)).body;
+  assert.deepEqual(ex.moments.map((m) => m.title), ['All of us']);
+  // A tap to one person reaches only them
+  await a.post(`/api/spaces/${space}/tap`, { to: cy });
+  assert.equal((await c.get('/api/notices')).body.filter((n) => n.kind === 'tap').length, 1);
+  assert.equal((await b.get('/api/notices')).body.filter((n) => n.kind === 'tap').length, 0);
+  assert.ok(env.HUB.pokes.some((p) => p.type === 'tap' && p.only));
+});
+
+test('people: adding a third makes it a circle; someone who has not joined can be removed', async () => {
+  const { a, space, riley } = await couple();
+  await a.req('PATCH', `/api/spaces/${space}`, { long_distance: true });
+  const add = await a.post(`/api/spaces/${space}/people`, { name: 'Sam' });
+  assert.equal(add.status, 201);
+  let s = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.equal(s.space.shape, 'circle');
+  assert.equal(s.space.long_distance, false, 'long distance is for two');
+  assert.equal((await a.del(`/api/spaces/${space}/people/${riley}`)).status, 409);
+  assert.equal((await a.del(`/api/spaces/${space}/people/${add.body.id}`)).status, 200);
+  s = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.deepEqual(s.people.map((p) => p.display_name).sort(), ['Riley', 'Yael']);
+});

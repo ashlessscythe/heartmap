@@ -62,4 +62,6 @@ export const MIGRATIONS = [
   'ALTER TABLE people ADD COLUMN home_lng REAL',
   // A milestone that comes round every year (an anniversary): counts down on Home and gets a reminder on the day.
   'ALTER TABLE moments ADD COLUMN yearly INTEGER NOT NULL DEFAULT 0',
+  // Circles: a private moment is seen only by who was there (and whoever wrote it).
+  'ALTER TABLE moments ADD COLUMN private INTEGER NOT NULL DEFAULT 0',
 ];

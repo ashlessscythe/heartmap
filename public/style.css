@@ -167,7 +167,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--rose); outline: 
 .hero { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; border-radius: 24px; }
 .hero button { flex: 0 0 86%; aspect-ratio: 4 / 3; border: none; padding: 0; border-radius: 24px; overflow: hidden; scroll-snap-align: start; background: var(--lav); }
 .hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.kind-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 800; padding: 4px 10px; border-radius: 12px; align-self: flex-start; }
+.kind-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 800; padding: 4px 10px; border-radius: 12px; align-self: flex-start; color: #3A2E39; }
 .facts { display: flex; flex-direction: column; gap: 10px; }
 .facts .row { align-items: flex-start; }
 .facts svg { flex-shrink: 0; color: var(--muted); margin-top: 1px; }
@@ -253,3 +253,7 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .replay-dot.now { width: 22px; height: 22px; animation: pop 0.5s ease-out; }
 @keyframes pop { from { transform: scale(0.2); } to { transform: scale(1); } }
 .card.replay-promo { flex-direction: row; align-items: center; gap: 12px; color: var(--rose-ink); }
+
+/* circles */
+.tap-to { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; color: var(--muted); }
+.tap-to select { width: auto; min-height: 36px; padding: 4px 10px; }

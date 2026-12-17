@@ -25,7 +25,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { shape: 'two', circleSize: 2, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
 
 // ---------- routing ----------
 
@@ -199,12 +199,14 @@ function viewHome() {
       <p class="eyebrow" style="color:var(--lav-ink)">${anniv.a.days === 0 ? 'Today ♥' : 'Anniversary'}</p>
       <p class="big" style="font-size:32px">${anniv.a.days === 0 ? `${esc(yearsLabel(anniv.a.years))}!` : anniv.a.days === 1 ? 'Tomorrow' : `${anniv.a.days} days`}</p>
       <p>${esc(yearsLabel(anniv.a.years))} since ${esc(anniv.m.title)} · ${esc(fmtDay(anniv.a.day, { weekday: true }))}</p></a>` : '';
-  const invite = partner && !partner.joined
-    ? `<div class="banner">${avatar(partner)}<p>${esc(partner.display_name)} hasn't joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
+  const waiting = S.others().filter((p) => !p.joined);
+  const invite = waiting.length
+    ? `<div class="banner">${waiting.slice(0, 3).map((p) => avatar(p)).join('')}<p>${esc(waiting.length === 1 ? `${waiting[0].display_name} hasn't` : `${plural(waiting.length, 'person', 'people')} haven't`)} joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
-    ${invite}${S.state.space?.long_distance ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
+    ${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
+    ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     <button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>
     <div class="card"><h3>Recent moments</h3>
@@ -253,12 +255,15 @@ function apartCard() {
 }
 
 async function sendTap(say) {
-  const p = S.partner();
+  const to = S.isCircle() ? ($('#tap-to')?.value || null) : null;
+  ui.tapTo = to;
+  const p = to ? S.state.people[to] : S.partner();
   if (!S.state.online) return toast('You are offline. Taps need a connection.');
   buzz([20, 40, 20]);
   try {
-    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`, say ? { say } : undefined);
-    toast(r.to ? `Sent to ${p?.display_name || 'your person'} ♥` : `${p?.display_name || 'They'} will feel it once they join.`);
+    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`, say || to ? { say, to: to || undefined } : undefined);
+    const who = p?.display_name || (S.isCircle() ? 'everyone' : 'your person');
+    toast(r.to ? `Sent to ${who} ♥` : p ? `${p.display_name} will feel it once they join.` : 'They will feel it once they join.');
   } catch (e) { toast(e.message); }
 }
 function receiveTap(msg) {
@@ -454,17 +459,18 @@ function viewUs() {
       ${ppl.map((p) => `<button class="item" data-act="person" data-id="${esc(p.id)}">${avatar(p, 'lg')}
         <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
     </div><div id="person-edit"></div>
+    ${S.people().length < 8 ? `<button class="btn quiet" data-act="add-person" style="align-self:flex-start;min-height:40px">${icon('plus', 18)} Add someone</button>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
-    ${partner && !partner.joined ? `<div class="card pink"><h3>Invite ${esc(partner.display_name)}</h3>
-      <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared.</p>
-      ${ui.invite ? `<p class="code" aria-label="Invite code">${esc(fmtCode(ui.invite))}</p>
-        <button class="btn primary" data-act="share-invite">Share invite link</button>`
-        : `<button class="btn primary" data-act="invite" data-id="${esc(partner.id)}">Get an invite link</button>`}</div>` : ''}
-    ${partner?.joined ? `<div class="card"><h3>Help ${esc(partner.display_name)} sign back in</h3>
-      <p class="small muted">If ${esc(partner.display_name)} signed out or has a new phone, send them this link. It signs them back in as themselves, works once, for a day.</p>
-      ${ui.rejoin ? `<p class="code" aria-label="Sign-in code">${esc(fmtCode(ui.rejoin))}</p>
-        <button class="btn primary" data-act="share-rejoin">Share sign-in link</button>`
-        : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(partner.id)}">Get a sign-in link</button>`}</div>` : ''}
+    ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
+      <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
+      ${ui.codes[p.id] ? `<p class="code" aria-label="Invite code">${esc(fmtCode(ui.codes[p.id]))}</p>
+        <button class="btn primary" data-act="share-invite" data-id="${esc(p.id)}">Share invite link</button>`
+        : `<button class="btn primary" data-act="invite" data-id="${esc(p.id)}">Get an invite link</button>`}</div>`).join('')}
+    ${S.others().some((p) => p.joined) ? `<div class="card"><h3>Help someone sign back in</h3>
+      <p class="small muted">If someone signed out or has a new phone, send them a sign-in link. It signs them back in as themselves, works once, for a day.</p>
+      ${S.others().filter((p) => p.joined).map((p) => ui.signin[p.id]
+        ? `<div class="row">${avatar(p)}<p class="code grow" style="font-size:20px" aria-label="Sign-in code for ${esc(p.display_name)}">${esc(fmtCode(ui.signin[p.id]))}</p><button class="btn primary" data-act="share-rejoin" data-id="${esc(p.id)}">Share</button></div>`
+        : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(p.id)}">${avatar(p)} Sign-in link for ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
     <div class="card"><h3>Notifications</h3>
       ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
@@ -503,6 +509,7 @@ function personForm(p) {
     <label class="f">Time zone<select name="timezone">${zoneOptions(p.timezone)}</select></label>
     <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
     <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
+    ${!p.joined && p.id !== S.state.meId && S.people().length > 2 ? `<button type="button" class="btn danger" data-act="remove-person" data-id="${esc(p.id)}">Remove ${esc(p.display_name)}</button>` : ''}
   </form>`;
 }
 
@@ -586,13 +593,14 @@ function viewMoment(m) {
       <div class="row"><button class="icon-btn" data-act="fav" data-id="${esc(m.id)}" aria-pressed="${!!m.favorite}" aria-label="${m.favorite ? 'Remove from favorites' : 'Add to favorites'}" style="color:${m.favorite ? '#E9A23B' : 'var(--muted)'}">${icon('star', 20, m.favorite ? 'fill="currentColor"' : '')}</button>
       <a class="icon-btn" href="#/log/${esc(m.id)}" aria-label="Edit">${icon('edit', 18)}</a></div></header>
     ${photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment">${photoImg(p, 'f', m.title)}</button>`).join('')}</div>` : ''}
-    <span class="kind-tag" style="background:${k.soft};color:var(--ink)"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
+    <span class="kind-tag" style="background:${k.soft};color:#3A2E39"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
     <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
     <div class="facts">
       <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}</span></div>
       ${m.kind === 'milestone' && m.yearly && nextAnniversary(m) ? `<div class="row">${icon('heart', 20)}<span>Every year · ${esc(yearsLabel(nextAnniversary(m).years))} ${nextAnniversary(m).days === 0 ? 'today' : `on ${esc(fmtDay(nextAnniversary(m).day))}`}</span></div>` : ''}
       ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
+      ${m.private && S.isCircle() ? `<div class="row">${icon('lock', 20)}<span>Only ${esc(ppl.map((p) => p.display_name).join(', ') || 'who was there')} can see this</span></div>` : ''}
     </div>
     ${editedLine(m)}
     ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
@@ -611,7 +619,7 @@ function editedLine(m) {
   if (!last) return '';
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
-const FIELD = { yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+const FIELD = { private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
@@ -657,7 +665,7 @@ function newForm(m) {
   pendingKind = pendingDay = null;
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', sticker: m.sticker,
-    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
+    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     files: [], removed: [], kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false, yearly: true,
@@ -683,6 +691,7 @@ function viewForm() {
       ${f.kind === 'trip' ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
         : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
     ${f.kind === 'milestone' ? `<label class="switch"><span>Repeats every year<small class="d" style="display:block;font-weight:600">Counts down on Home and reminds you both on the day</small></span><input type="checkbox" name="yearly" ${f.yearly ? 'checked' : ''}></label>` : ''}
+    ${S.isCircle() ? `<label class="switch"><span>Only who was there can see it<small class="d" style="display:block;font-weight:600">Otherwise everyone in ${esc(S.state.space?.name || 'the circle')} sees it</small></span><input type="checkbox" name="private" ${f.private ? 'checked' : ''}></label>` : ''}
     ${S.people().length > 1 ? `<fieldset class="f"><legend>Who was there?</legend><div class="chips">${S.people().map((p) =>
       `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
     <fieldset class="f"><legend>Pick a sticker</legend><div class="stickers">${Object.keys(STICKERS).map((s) =>
@@ -724,6 +733,7 @@ function readForm() {
   if (d.has('end')) f.end = d.get('end') || '';
   f.note = d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
+  if ($('input[name=private]', form)) f.private = d.has('private');
 }
 const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
 
@@ -750,11 +760,12 @@ async function saveForm() {
   if (!f.title.trim()) { err.textContent = 'Give it a title.'; $('#f-title', sheet).focus(); return; }
   if (!f.day) { err.textContent = 'Pick a day.'; return; }
   if (f.kind === 'trip' && f.end && f.end < f.day) { err.textContent = 'The trip has to end on or after it starts.'; return; }
+  if (S.isCircle() && f.private && f.with.length < 2) { err.textContent = 'Pick who was there: only they will see it.'; return; }
   const old = f.forId ? S.state.moments[f.forId] : null;
   const id = await S.saveMoment({
     id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: f.kind !== 'trip' && f.time ? `${f.day}T${f.time}` : f.day,
     ends_at: f.kind === 'trip' && f.end ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
-    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly,
+    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: S.isCircle() && !!f.private,
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
   const files = f.files;
@@ -776,12 +787,15 @@ function setupScreen(step = 'start') {
       <h1>Who's in your story?</h1>
       <p class="muted">Keep a shared log of your time together: where you went, when, and what it was like. As a calendar, a gallery and a map of every place you've been.</p>
       <div class="list" style="gap:10px" role="group" aria-label="Shape">
-        <button class="shape" aria-pressed="true"><span class="avatars"><span class="avatar" style="background:#F29A5B">A</span><span class="avatar" style="background:#F2A3B5">B</span></span><span><b>Just us two</b><br><span class="small muted">You and your person, each on your own phone</span></span></button>
-        <button class="shape" disabled><span class="avatars"><span class="avatar" style="background:#8E7CE0">+</span></span><span><b>More of us, or just me</b><br><span class="small muted">Circles, long distance and solo come later</span></span></button>
+        <button class="shape" data-act="shape" data-shape="two" aria-pressed="${ui.shape !== 'circle'}"><span class="avatars"><span class="avatar" style="background:#F29A5B">A</span><span class="avatar" style="background:#F2A3B5">B</span></span><span><b>Just us two</b><br><span class="small muted">You and your person, each on your own phone</span></span></button>
+        <button class="shape" data-act="shape" data-shape="circle" aria-pressed="${ui.shape === 'circle'}"><span class="avatars"><span class="avatar" style="background:#8E7CE0">A</span><span class="avatar" style="background:#3FA39A">B</span><span class="avatar" style="background:#E9A23B">C</span></span><span><b>A circle</b><br><span class="small muted">Up to 8 of you: partners, a polycule, close friends. Each moment can be for everyone or only who was there</span></span></button>
       </div>
       <form data-form="create">
         <label class="f">Your name<input type="text" name="me" maxlength="40" autocomplete="given-name" required></label>
-        <label class="f">Their name<input type="text" name="partner" maxlength="40" required></label>
+        ${ui.shape === 'circle'
+    ? `${Array.from({ length: ui.circleSize }, (_, i) => `<label class="f">Person ${i + 2}<input type="text" name="other" maxlength="40" ${i < 2 ? 'required' : ''}></label>`).join('')}
+          ${ui.circleSize < 7 ? '<button type="button" class="btn quiet" data-act="circle-more" style="align-self:flex-start">+ Add another</button>' : ''}`
+    : '<label class="f">Their name<input type="text" name="other" maxlength="40" required></label>'}
         <p class="err" role="alert"></p>
         <button class="btn primary block">Start our story</button>
       </form>
@@ -920,6 +934,14 @@ document.addEventListener('click', async (e) => {
     case 'comment-cancel': ui.editComment = null; renderSheet(); break;
     case 'comment-delete': if (confirm('Delete this comment?')) await S.deleteComment(el.dataset.id); break;
     case 'have-invite': setupScreen('invite'); break;
+    case 'shape': { const keep = [...$$('input', app)].map((i) => [i.name, i.value]); ui.shape = el.dataset.shape; setupScreen(); for (const [n, v] of keep) if (n === 'me') $('input[name=me]', app).value = v; break; }
+    case 'circle-more': {
+      const vals = $$('input[name=other]', app).map((i) => i.value), me = $('input[name=me]', app).value;
+      ui.circleSize = Math.min(7, ui.circleSize + 1); setupScreen();
+      $('input[name=me]', app).value = me; $$('input[name=other]', app).forEach((i, k) => { i.value = vals[k] || ''; });
+      $$('input[name=other]', app).at(-1).focus();
+      break;
+    }
     case 'have-link': setupScreen('device'); break;
     case 'setup-back': setupScreen(); break;
     case 'rejoin': {
@@ -935,10 +957,24 @@ document.addEventListener('click', async (e) => {
       catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
       break;
     }
-    case 'invite': try { ui.invite = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); } break;
-    case 'share-invite': shareInvite(ui.invite); break;
-    case 'rejoin-link': try { ui.rejoin = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); } break;
-    case 'share-rejoin': shareInvite(ui.rejoin, true); break;
+    case 'invite': case 'rejoin-link':
+      try { ui[act === 'invite' ? 'codes' : 'signin'][el.dataset.id] = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); }
+      break;
+    case 'share-invite': shareInvite(ui.codes[el.dataset.id]); break;
+    case 'share-rejoin': shareInvite(ui.signin[el.dataset.id], true); break;
+    case 'add-person': {
+      const name = prompt('Their name')?.trim();
+      if (!name) break;
+      try { const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/people`, { name }); await S.sync(); ui.codes[r.id] = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: r.id })).code; renderTab(); toast(`Now invite ${name} ♥`); }
+      catch (err) { toast(err.message); }
+      break;
+    }
+    case 'remove-person': {
+      const p = S.state.people[el.dataset.id];
+      if (!confirm(`Remove ${p.display_name}? They haven't joined, so nothing of theirs is lost.`)) break;
+      try { await S.api('DELETE', `/api/spaces/${S.state.spaceId}/people/${p.id}`); await S.sync(); renderTab(); } catch (err) { toast(err.message); }
+      break;
+    }
     case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
     case 'devices': {
       try {
@@ -1037,12 +1073,14 @@ document.addEventListener('submit', async (e) => {
     if (btn) btn.disabled = true;
     if (kind === 'moment') await saveForm();
     if (kind === 'create') {
-      const myName = String(d.get('me') || '').trim(), partnerName = String(d.get('partner') || '').trim();
-      if (!myName || !partnerName) throw new Error('Both names, please.');
-      const r = await S.createSpace({ myName, partnerName });
-      ui.invite = r.invite;
+      const myName = String(d.get('me') || '').trim();
+      const names = d.getAll('other').map((x) => String(x).trim()).filter(Boolean);
+      if (!myName || !names.length) throw new Error(ui.shape === 'circle' ? 'Your name and at least two more, please.' : 'Both names, please.');
+      if (ui.shape === 'circle' && names.length < 2) throw new Error('A circle needs at least two more people. For two, pick “Just us two”.');
+      const r = await S.createSpace({ myName, names });
+      for (const i of r.invites || []) ui.codes[i.person] = i.code;
       location.hash = '#/us';
-      setTimeout(() => toast(`Now invite ${partnerName} ♥`, 3500), 300);
+      setTimeout(() => toast(names.length === 1 ? `Now invite ${names[0]} ♥` : 'Now send each of them their invite ♥', 3500), 300);
     }
     if (kind === 'invite') {
       const code = String(d.get('code') || '').replace(/[^A-Za-z0-9]/g, '');

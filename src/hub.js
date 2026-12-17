@@ -22,6 +22,7 @@ export class SpaceHub {
       for (const ws of this.state.getWebSockets()) {
         const who = ws.deserializeAttachment() || {};
         if (msg.except && who.account === msg.except) continue;
+        if (msg.only && who.account !== msg.only) continue;
         try { ws.send(text); sent++; } catch { /* closed */ }
       }
       return Response.json({ sent });

@@ -55,7 +55,10 @@ function persist() {
 
 export const people = () => Object.values(state.people).filter((p) => !p.deleted);
 export const me = () => state.people[state.meId];
-export const partner = () => people().find((p) => p.id !== state.meId);
+export const others = () => people().filter((p) => p.id !== state.meId);
+/** The other person, in a space of two; null in a circle. */
+export const partner = () => (others().length === 1 ? others()[0] : null);
+export const isCircle = () => others().length > 1;
 export const moments = () => Object.values(state.moments).filter((m) => !m.deleted);
 export const photosOf = (mid) => Object.values(state.photos).filter((p) => !p.deleted && p.moment_id === mid);
 export const editsOf = (mid) => Object.values(state.edits || {}).filter((e) => e.moment_id === mid).sort((a, b) => a.at - b.at);
@@ -124,9 +127,9 @@ export async function loadMe() {
   return r;
 }
 
-export async function createSpace({ myName, partnerName }) {
+export async function createSpace({ myName, names }) {
   await newAccount();
-  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, partner: partnerName ? { name: partnerName } : null });
+  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, others: names.map((name) => ({ name })) });
   await loadMe();
   return r;
 }
@@ -242,7 +245,7 @@ export async function saveMoment(m) {
   const body = {
     kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
     starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
-    favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly,
+    favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private,
   };
   const old = state.moments[id];
   state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || state.meId, deleted: false, pending: true };

@@ -89,6 +89,7 @@ export function checkFile(data) {
       note: (str(m.note) || '').slice(0, LIMITS.note) || null, sticker, favorite: m.favorite === true, photos: photos.slice(0, 20), files: [...new Set(files)].slice(0, 20),
       // Milestones repeat each year unless the file says "yearly": false.
       yearly: kind === 'milestone' && m.yearly !== false,
+      private: m.private === true,
     });
   });
   return { people, moments, errors, warnings };
@@ -162,6 +163,7 @@ export function toExport({ space, people, moments, photos, comments = [] }) {
       if (m.sticker) o.sticker = m.sticker;
       if (m.favorite) o.favorite = true;
       if (m.kind === 'milestone' && !m.yearly) o.yearly = false;
+      if (m.private) o.private = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
       const cs = comments.filter((c) => c.moment_id === m.id);
       if (cs.length) o.comments = cs.map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body }));
