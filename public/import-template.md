@@ -6,6 +6,7 @@ How to use it:
 1. Copy everything below the line "Prompt" into ChatGPT, Claude, Gemini or any LLM.
 2. Under it, paste your old notes: texts, a notes app dump, a spreadsheet, or a photo of a paper journal.
 3. Save what it returns as a `.json` file and open it in Heartmap (Us, then Import). You will see a preview before anything is saved, and you can undo the whole import in one tap.
+4. Photos: if the notes name photo files (like `IMG_0412.jpg`), pick the `.json` and those photos together when you import, or put them all in one `.zip`. They're matched by file name.
 
 ## Prompt
 
@@ -21,6 +22,7 @@ Rules:
 - "place" is the name of the place as people would search for it, with the city: "Civic Park ice rink, Denver". Leave it out if unknown. Do not invent coordinates; leave "lat" and "lng" out unless the notes give them.
 - "with" lists the names of the people who were there, spelled the same way every time. Use the same names in "people".
 - "note" is one or two sentences in the writer's own words, if there is something worth keeping.
+- "photos" lists photo file names only when the notes name them (like IMG_0412.jpg), or https links to photos online.
 - Leave any field you are not sure about out. Never guess.
 
 My notes:
@@ -49,7 +51,7 @@ My notes:
       "sticker": "heart",               optional: heart, star, laugh, cozy, spicy, sparkle, flower or coffee
       "favorite": true,                 optional
       "yearly": false,                  optional, milestones only: they repeat every year (an anniversary) unless this is false
-      "photos": ["https://..."]         optional, links to photos online
+      "photos": ["IMG_0412.jpg"]        optional: file names of photos you'll import with this file, or https links
     }
   ]
 }

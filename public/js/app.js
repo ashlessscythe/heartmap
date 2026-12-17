@@ -8,6 +8,8 @@ import {
   distanceKm, fmtDistance, clockIn, zoneGap, callWindow,
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
+import { readZip } from './unzip.js';
+import { startReplay, stopReplay, replayYears } from './replay.js';
 
 const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
 const THEMES = { blush: ['Blush', '#E0607E', '#FFF7F4'], lavender: ['Lavender', '#7B68D9', '#F7F4FF'], mint: ['Mint', '#2F9488', '#F3FAF6'], night: ['Night', '#F08AA2', '#1F1A22'] };
@@ -38,6 +40,13 @@ async function route() {
   if (r.name === 'join' && r.arg) return joinScreen(r.arg);
   if (!S.state.spaceId) return setupScreen();
   tabs.hidden = false;
+  if (r.name === 'replay') {
+    if (!app.querySelector('.page, .mapwrap')) renderTab();
+    const year = /^\d{4}$/.test(r.arg) ? r.arg : replayYears()[0];
+    if (!year) { history.replaceState(null, '', `#/${tab}`); return route(); }
+    return startReplay(year, () => (history.length > 1 ? history.back() : go(`#/${tab}`)));
+  }
+  stopReplay();
   if (r.name === 'moment' || r.name === 'log') {
     if (!app.querySelector('.page, .mapwrap')) renderTab();
     sheetRoute = r;
@@ -195,7 +204,7 @@ function viewHome() {
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
-    ${invite}${S.state.space?.long_distance ? apartCard() : ''}${nextCard}${annivCard}${memoryCard}
+    ${invite}${S.state.space?.long_distance ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
     <button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>
     <div class="card"><h3>Recent moments</h3>
@@ -204,6 +213,18 @@ function viewHome() {
            <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div>`}
     </div>
   </section>`;
+}
+
+/** In December and January, the year just gone (or going) as a replay. */
+function replayCard() {
+  const now = new Date(), mo = now.getMonth();
+  if (mo !== 11 && mo !== 0) return '';
+  const year = String(mo === 11 ? now.getFullYear() : now.getFullYear() - 1);
+  const n = S.moments().filter((m) => dayOf(m).startsWith(year) && m.kind !== 'plan' && dayOf(m) <= today()).length;
+  if (n < 3) return '';
+  return `<a class="card replay-promo" href="#/replay/${year}" style="text-decoration:none;color:inherit">
+    <span class="grow"><span class="eyebrow">Your year</span><span style="display:block;font-weight:800;font-size:18px">Replay ${year}</span>
+    <span class="small muted">${plural(n, 'moment')} on the map, in order</span></span>${icon('map', 28)}</a>`;
 }
 
 const QUICK = [['miss', 'Miss you'], ['hug', 'Big hug'], ['morning', 'Good morning'], ['night', 'Goodnight']];
@@ -384,7 +405,9 @@ function viewGallery() {
         <span class="grow"><b>${esc(m.title)}</b><br><span class="small muted">${esc(fmtWhen(m))} · ${plural(list.length, 'photo')}</span></span>
         <span class="dot" style="background:${KINDS[m.kind].color}"></span></a>`).join('')}</div>`;
   }
-  return `<section class="page"><header class="top"><h2>Gallery</h2><span class="small muted">${plural(photos.length, 'photo')}</span></header>${seg}${body}</section>`;
+  const ry = replayYears()[0];
+  return `<section class="page"><header class="top"><h2>Gallery</h2><span class="small muted grow">${plural(photos.length, 'photo')}</span>
+    ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:36px">Replay ${ry}</a>` : ''}</header>${seg}${body}</section>`;
 }
 
 function openViewer(list, i) {
@@ -434,9 +457,14 @@ function viewUs() {
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     ${partner && !partner.joined ? `<div class="card pink"><h3>Invite ${esc(partner.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared.</p>
-      ${ui.invite ? `<p class="code" aria-label="Invite code">${esc(ui.invite.slice(0, 4))}-${esc(ui.invite.slice(4))}</p>
+      ${ui.invite ? `<p class="code" aria-label="Invite code">${esc(fmtCode(ui.invite))}</p>
         <button class="btn primary" data-act="share-invite">Share invite link</button>`
         : `<button class="btn primary" data-act="invite" data-id="${esc(partner.id)}">Get an invite link</button>`}</div>` : ''}
+    ${partner?.joined ? `<div class="card"><h3>Help ${esc(partner.display_name)} sign back in</h3>
+      <p class="small muted">If ${esc(partner.display_name)} signed out or has a new phone, send them this link. It signs them back in as themselves, works once, for a day.</p>
+      ${ui.rejoin ? `<p class="code" aria-label="Sign-in code">${esc(fmtCode(ui.rejoin))}</p>
+        <button class="btn primary" data-act="share-rejoin">Share sign-in link</button>`
+        : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(partner.id)}">Get a sign-in link</button>`}</div>` : ''}
     <div class="card"><h3>Notifications</h3>
       ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
@@ -444,16 +472,16 @@ function viewUs() {
     </div>
     <div class="card"><h3>Your devices</h3>
       <p class="small muted">Heartmap has no password. To use it on another phone or computer, get a code here and type it there.</p>
-      ${ui.link ? `<p class="code">${esc(ui.link.slice(0, 4))}-${esc(ui.link.slice(4))}</p><p class="small muted">Works once, for 10 minutes. On the other device: open Heartmap, then “I have a device code”.</p>`
+      ${ui.link ? `<p class="code">${esc(fmtCode(ui.link))}</p><p class="small muted">Works once, for 10 minutes. On the other device: open Heartmap, then “I have a device code”.</p>`
         : '<button class="btn ghost" data-act="link">Use Heartmap on another device</button>'}
       <div id="devices"></div>
       <button class="btn quiet" data-act="devices" style="align-self:flex-start">Show signed-in devices</button>
     </div>
     <div class="card"><h3>Import and export</h3>
-      <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first.</p>
+      <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first. To bring photos too, pick the file and the photos together, or a .zip of them all.</p>
       <div class="chips">
         <a class="btn ghost" href="/import-template.md" download="heartmap-import-template.md">Download template</a>
-        <label class="btn ghost">Import a file<input type="file" accept=".json,application/json" data-act="import-file" class="sr"></label>
+        <label class="btn ghost">Import a file<input type="file" accept=".json,application/json,.zip,application/zip,image/*" multiple data-act="import-file" class="sr"></label>
         <button class="btn ghost" data-act="export">Export everything</button>
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
@@ -493,6 +521,7 @@ function importResultHtml(r) {
     r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
     r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
     r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
+    r.files?.length && !r.batch ? `${plural(r.files.length - (r.missing?.length || 0), 'photo')} to add from your files.${r.missing?.length ? ` Not found among what you picked: ${r.missing.slice(0, 5).map(esc).join(', ')}${r.missing.length > 5 ? ` and ${r.missing.length - 5} more` : ''}.` : ''}` : '',
     r.errorCount ? `${plural(r.errorCount, 'row')} with errors left out:` : '',
   ].filter(Boolean).map((l) => `<p class="small">${l}</p>`).join('');
   const errs = r.errors?.length ? `<pre class="import">${r.errors.map((e) => esc(`${e.row != null ? `Moment ${e.row + 1}` : 'File'}: ${e.msg}`)).join('\n')}</pre>` : '';
@@ -502,14 +531,49 @@ function importResultHtml(r) {
   return `<div class="card lav" style="margin-top:8px">${lines}${errs}${sample}${actions}</div>`;
 }
 
-let importData = null;
-async function previewImport(file) {
+let importData = null, importPhotos = new Map();
+const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i;
+const baseName = (n) => n.split(/[\\/]/).pop().trim().toLowerCase();
+/** The import file, and any photos picked with it or packed with it in a zip (matched by file name). */
+async function previewImport(files) {
+  importPhotos = new Map();
   try {
-    const text = await file.text();
-    try { importData = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')); } catch { throw new Error('That file is not valid JSON. Ask the AI to return only the JSON object.'); }
+    let jsonText = null;
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
+        const entries = await readZip(f);
+        const names = [...entries.keys()];
+        const json = names.find((n) => /(^|\/)heartmap[^/]*\.json$/i.test(n)) || names.find((n) => /\.json$/i.test(n));
+        if (json && jsonText == null) jsonText = await (await entries.get(json)()).text();
+        for (const n of names) if (IMAGE.test(n)) importPhotos.set(baseName(n), entries.get(n));
+      } else if (/\.json$/i.test(f.name) || f.type === 'application/json') {
+        jsonText = await f.text();
+      } else if (IMAGE.test(f.name) || f.type.startsWith('image/')) {
+        importPhotos.set(baseName(f.name), async () => f);
+      }
+    }
+    if (jsonText == null) throw new Error('Pick the .json file the AI made (photos can come with it).');
+    try { importData = JSON.parse(jsonText.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')); } catch { throw new Error('That file is not valid JSON. Ask the AI to return only the JSON object.'); }
     ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import?dry=1`, importData);
+    ui.importResult.missing = (ui.importResult.files || []).filter((n) => !importPhotos.has(n));
   } catch (e) { ui.importResult = { error: e.message }; }
   $('#import-result').innerHTML = importResultHtml(ui.importResult);
+}
+/** After an import: upload the photo files for the moments that name them. */
+async function importPhotoFiles(added) {
+  const jobs = added.flatMap((a) => a.files.filter((n) => importPhotos.has(n)).map((n) => ({ id: a.id, n })));
+  if (!jobs.length) return;
+  let done = 0, failed = 0;
+  for (const j of jobs) {
+    try {
+      const blob = await importPhotos.get(j.n)();
+      await S.addPhoto(j.id, new File([blob], j.n, { type: blob.type || (/png$/.test(j.n) ? 'image/png' : 'image/jpeg') }));
+      done++;
+    } catch { failed++; }
+    if ((done + failed) % 5 === 0) toast(`Adding photos: ${done + failed} of ${jobs.length}`);
+  }
+  importPhotos = new Map();
+  toast(`Added ${plural(done, 'photo')}${failed ? `; ${failed} couldn't be read (HEIC photos may need to be saved as JPEG first)` : ''}.`, 4500);
 }
 
 // ---------- moment detail ----------
@@ -731,7 +795,7 @@ function setupScreen(step = 'start') {
       <button class="icon-btn" data-act="setup-back" aria-label="Back">${icon('back', 20)}</button>
       <h1>${step === 'invite' ? 'Join your person' : 'Use Heartmap here too'}</h1>
       <p class="muted">${step === 'invite' ? 'Type the code from the invite they sent you.' : 'On your other device, open Us, then “Use Heartmap on another device”, and type that code here.'}</p>
-      <form data-form="${step}"><label class="f">Code<input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="12" placeholder="ABCD-EFGH" required style="font-size:22px;letter-spacing:0.1em;text-align:center"></label>
+      <form data-form="${step}"><label class="f">Code<input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="16" placeholder="${step === 'invite' ? 'ABCD-EFGH-JKMN' : 'ABCD-EFGH'}" required style="font-size:22px;letter-spacing:0.1em;text-align:center"></label>
         <p class="err" role="alert"></p><button class="btn primary block">Continue</button></form>
     </section>`;
   }
@@ -743,6 +807,17 @@ async function joinScreen(code) {
   app.innerHTML = '<section class="setup"><p class="muted">Opening your invite…</p></section>';
   try {
     const inv = await S.peekInvite(code);
+    if (inv.rejoin) {
+      app.innerHTML = `<section class="setup">
+        <h1 class="wordmark" style="font-size:34px">heartmap</h1>
+        <h1>Welcome back, ${esc(inv.as)}</h1>
+        <p class="muted">${esc(inv.from)} sent you this link to sign back in to <b>${esc(inv.space)}</b>.</p>
+        <p class="err" role="alert"></p>
+        <button class="btn primary block" data-act="rejoin" data-code="${esc(code)}">Sign in as ${esc(inv.as)}</button>
+        ${S.state.spaceId ? '<a class="btn quiet" href="#/home">Not now</a>' : ''}
+      </section>`;
+      return;
+    }
     app.innerHTML = `<section class="setup">
       <h1 class="wordmark" style="font-size:34px">heartmap</h1>
       <h1>${esc(inv.from)} invited you</h1>
@@ -757,12 +832,13 @@ async function joinScreen(code) {
   }
 }
 
+const fmtCode = (c) => c.match(/.{1,4}/g).join('-');
 function inviteLink(code) { return `${location.origin}/#/join/${code}`; }
-async function shareInvite(code) {
+async function shareInvite(code, rejoin = false) {
   const url = inviteLink(code);
-  const text = `Join me on Heartmap: ${url}`;
-  if (navigator.share) { try { await navigator.share({ title: 'Heartmap', text: 'Join me on Heartmap', url }); return; } catch { /* cancelled */ } }
-  try { await navigator.clipboard.writeText(text); toast('Invite link copied'); } catch { prompt('Copy this link', url); }
+  const line = rejoin ? 'Sign back in to Heartmap' : 'Join me on Heartmap';
+  if (navigator.share) { try { await navigator.share({ title: 'Heartmap', text: line, url }); return; } catch { /* cancelled */ } }
+  try { await navigator.clipboard.writeText(`${line}: ${url}`); toast('Link copied'); } catch { prompt('Copy this link', url); }
 }
 
 // ---------- push ----------
@@ -846,6 +922,13 @@ document.addEventListener('click', async (e) => {
     case 'have-invite': setupScreen('invite'); break;
     case 'have-link': setupScreen('device'); break;
     case 'setup-back': setupScreen(); break;
+    case 'rejoin': {
+      if (S.state.token && !confirm('This device is signed in to Heartmap already. Sign in as the person this link is for instead?')) break;
+      el.disabled = true;
+      try { await S.rejoin(el.dataset.code); history.replaceState(null, '', '#/home'); route(); toast('Welcome back ♥'); }
+      catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
+      break;
+    }
     case 'accept': {
       el.disabled = true;
       try { await S.acceptInvite(el.dataset.code); history.replaceState(null, '', '#/home'); route(); toast('You\'re in ♥'); }
@@ -854,6 +937,8 @@ document.addEventListener('click', async (e) => {
     }
     case 'invite': try { ui.invite = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); } break;
     case 'share-invite': shareInvite(ui.invite); break;
+    case 'rejoin-link': try { ui.rejoin = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); } break;
+    case 'share-rejoin': shareInvite(ui.rejoin, true); break;
     case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
     case 'devices': {
       try {
@@ -889,6 +974,7 @@ document.addEventListener('click', async (e) => {
       try { ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import`, importData); importData = null; await S.sync(); }
       catch (err) { ui.importResult = { error: err.message }; }
       $('#import-result').innerHTML = importResultHtml(ui.importResult);
+      if (ui.importResult.added?.length) await importPhotoFiles(ui.importResult.added);
       break;
     }
     case 'cancel-import': ui.importResult = null; importData = null; $('#import-result').innerHTML = ''; break;
@@ -916,7 +1002,7 @@ document.addEventListener('change', async (e) => {
     toast(`Adding ${plural(files.length, 'photo')}…`);
     for (const file of files) await S.addPhoto(el.dataset.id, file).catch(() => toast('One photo could not be read.'));
   } else if (act === 'import-file' && el.files[0]) {
-    await previewImport(el.files[0]);
+    await previewImport([...el.files]);
     el.value = '';
   } else if (act === 'long-distance') {
     try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { long_distance: el.checked }); await S.sync(); toast(el.checked ? 'Long distance is on. See Home.' : 'Long distance is off'); }

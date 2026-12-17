@@ -26,8 +26,8 @@ await A.fill('input[name=me]', 'Yael');
 await A.fill('input[name=partner]', 'Riley');
 await A.click('text=Start our story');
 await A.waitForSelector('.code');
-const code = (await A.textContent('.code')).replace('-', '');
-ok(/^[A-Z0-9]{8}$/.test(code), 'invite code shown after setup');
+const code = (await A.textContent('.code')).replace(/-/g, '');
+ok(/^[A-Z0-9]{12}$/.test(code), 'invite code shown after setup');
 await shot(A, '02-invite');
 
 await B.goto(`${BASE}/#/join/${code}`);
@@ -191,6 +191,61 @@ await A.waitForSelector('text=Undo this import');
 ok(true, 'import committed');
 await A.click('a[data-tab=calendar]');
 await A.waitForTimeout(300);
+
+// Import a zip: the JSON names a photo file packed beside it
+{
+  const { execFileSync } = await import('node:child_process');
+  const json = JSON.stringify({ version: 1, people: [{ name: 'Riley' }], moments: [
+    { date: '2023-03-04', kind: 'date', title: 'Ramen night', place: 'Menya, Denver', lat: 39.75, lng: -104.98, with: ['Riley'], photos: ['photos/IMG_0001.PNG'] },
+    { date: '2023-07-14', kind: 'trip', title: 'Lisbon', end_date: '2023-07-20', lat: 38.72, lng: -9.14, place: 'Lisbon', note: 'Custard tarts every day' },
+    { date: '2023-11-02', kind: 'date', title: 'Pottery class', place: 'Clay Studio, Denver' },
+  ] });
+  execFileSync('python3', ['-c', `import zipfile,sys
+with zipfile.ZipFile('/tmp/hm-import.zip','w',zipfile.ZIP_DEFLATED) as z:
+    z.writestr('export/heartmap.json', sys.argv[1]); z.write(sys.argv[2], 'export/photos/IMG_0001.png')`, json, new URL('../public/icon-512.png', import.meta.url).pathname]);
+}
+await A.click('a[data-tab=us]');
+await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.zip');
+await A.waitForSelector('text=1 photo to add from your files');
+await A.click('[data-act="confirm-import"]');
+await A.waitForSelector('text=Added 1 photo', { timeout: 15000 });
+ok(true, 'zip import added its moments and the photo inside it');
+
+// Replay 2023 from the Gallery: intro, the moments in order, and a picture to share
+await A.click('a[data-tab=gallery]');
+await A.waitForSelector('header a:has-text("Replay")');
+ok(true, 'gallery offers a replay');
+await A.goto(`${BASE}/#/replay/2023`);
+await A.waitForSelector('.replay-card.intro:has-text("Our 2023")');
+ok(/3 moments/.test(await A.textContent('.replay-card')), 'replay opens with the year in numbers');
+await A.click('[data-r=next]');
+await A.waitForSelector('.replay-card.moment:has-text("Ramen night")');
+await A.waitForSelector('.replay-photo img[src^="blob:"]', { timeout: 8000 });
+await shot(A, '14-replay');
+await A.click('[data-r=pause]');
+await A.click('[data-r=next]'); await A.click('[data-r=next]'); await A.click('[data-r=next]');
+await A.waitForSelector('.replay-card.outro:has-text("That was 2023")');
+const [dl] = await Promise.all([A.waitForEvent('download'), A.click('[data-r=share]')]);
+const png = await dl.path();
+ok(readFileSync(png).subarray(1, 4).toString() === 'PNG', 'share makes a picture of the year');
+await shot(A, '15-replay-end');
+await A.click('[data-r=close]');
+await A.waitForSelector('.replay', { state: 'detached' });
+ok(true, 'replay closes back to the app');
+
+// Riley signs out; Yael sends a sign-in link and Riley is back in as themselves
+B.on('dialog', (d) => d.accept());
+await B.goto(`${BASE}/#/us`);
+await B.click('[data-act="signout"]');
+await B.waitForSelector("text=Who's in your story?");
+await A.goto(`${BASE}/#/us`);
+await A.click('[data-act="rejoin-link"]');
+const back = (await A.textContent('.code')).replace(/-/g, '');
+await B.goto(`${BASE}/#/join/${back}`);
+await B.click('text=Sign in as Riley');
+await B.waitForSelector('.wordmark');
+await B.waitForSelector('text=Moved in together', { timeout: 10000 });
+ok(true, 'a partner who signed out gets back in with a sign-in link');
 
 // Offline: log on A while offline, then back online
 await A.context().setOffline(true);

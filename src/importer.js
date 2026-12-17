@@ -14,6 +14,12 @@ const str = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : null);
 export const normName = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 export const normPlace = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+/** "photos/IMG_0012.JPG" or "IMG_0012.jpg" → "img_0012.jpg": how files in an import are matched (folders and case ignored). */
+export function fileName(s) {
+  const base = String(s || '').split(/[\\/]/).pop().trim().toLowerCase();
+  return /^[^\u0000-\u001f]{1,120}\.(jpe?g|png|gif|webp|heic|heif|avif)$/.test(base) ? base : null;
+}
+
 export function validDate(s) {
   if (!DATE.test(s)) return false;
   const d = new Date(s + 'T00:00:00Z');
@@ -67,15 +73,20 @@ export function checkFile(data) {
       }
     }
     const withNames = (Array.isArray(m.with) ? m.with : []).map(str).filter(Boolean).map((n) => n.slice(0, LIMITS.name));
-    const photos = (Array.isArray(m.photos) ? m.photos : []).map(str).filter((u) => {
-      try { const x = new URL(u); return x.protocol === 'https:'; } catch { return false; }
-    });
-    if ((m.photos || []).length > photos.length) warnings.push({ row, field: 'photos', msg: 'Only https photo links are kept.' });
+    // A photo is a link (https only) or the name of a file sent along with the JSON (a zip, or picked together).
+    const photos = [], files = [];
+    for (const u of (Array.isArray(m.photos) ? m.photos : []).map(str).filter(Boolean)) {
+      let url = null;
+      try { url = new URL(u); } catch { /* not a link */ }
+      if (url?.protocol === 'https:') photos.push(u);
+      else if (!url && fileName(u)) files.push(fileName(u));
+      else warnings.push({ row, field: 'photos', msg: `Left out "${u.slice(0, 60)}": only https links or file names.` });
+    }
     const sticker = STICKERS.includes(m.sticker) ? m.sticker : null;
     moments.push({
       row, date, time: time || null, endDate: endDate || null, kind, title: title.slice(0, LIMITS.title),
       place: (str(m.place) || '').slice(0, LIMITS.place) || null, lat, lng, with: withNames,
-      note: (str(m.note) || '').slice(0, LIMITS.note) || null, sticker, favorite: m.favorite === true, photos: photos.slice(0, 20),
+      note: (str(m.note) || '').slice(0, LIMITS.note) || null, sticker, favorite: m.favorite === true, photos: photos.slice(0, 20), files: [...new Set(files)].slice(0, 20),
       // Milestones repeat each year unless the file says "yearly": false.
       yearly: kind === 'milestone' && m.yearly !== false,
     });

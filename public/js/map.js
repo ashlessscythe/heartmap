@@ -4,10 +4,10 @@
 import * as S from './store.js';
 import { $, esc, KINDS, dayOf, fmtDay, plural, toast, today } from './util.js';
 
-const STYLE = 'https://tiles.openfreemap.org/styles/positron';
+export const STYLE = 'https://tiles.openfreemap.org/styles/positron';
 let lib = null, map = null, markers = [], focusId = null, wrapEl = null, finding = false;
 
-function loadLib() {
+export function loadLib() {
   lib ??= new Promise((res, rej) => {
     const css = document.createElement('link');
     css.rel = 'stylesheet'; css.href = '/vendor/maplibre/maplibre-gl.css';
@@ -21,6 +21,11 @@ function loadLib() {
   return lib;
 }
 
+const replayYear = () => {
+  const t = today();
+  const pinned = S.moments().filter((m) => m.lat != null && m.kind !== 'plan' && dayOf(m) <= t);
+  return pinned.length ? pinned.map((m) => dayOf(m).slice(0, 4)).sort().pop() : null;
+};
 export const focusMoment = (id) => { focusId = id; };
 export function hideMap() { /* the map stays alive in memory; its element is replaced when another tab renders */ }
 
@@ -61,6 +66,7 @@ export async function showMap(root, { filter, onFilter, onOpen }) {
       ${unpinned.length ? `<div class="row"><p class="small grow">${plural(unpinned.length, 'moment')} ${unpinned.length === 1 ? 'has' : 'have'} a place but no pin.</p>
         <button class="btn ghost" data-find style="min-height:44px">${finding ? 'Finding…' : 'Find pins'}</button></div>` : ''}
       ${!list.length ? '<p class="small muted">Log a moment with a place and it drops a pin here.</p>' : ''}
+      ${replayYear() ? `<a class="btn quiet" href="#/replay/${replayYear()}" style="align-self:flex-start;min-height:36px">Replay ${replayYear()}</a>` : ''}
     </div>`);
   wrap.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => onFilter(b.dataset.f));
   const find = $('[data-find]', wrap);

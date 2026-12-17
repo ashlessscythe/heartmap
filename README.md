@@ -31,9 +31,14 @@ solo profiles can switch on later without a migration.
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
 - **Themes**: Blush, Lavender, Mint and Night, chosen per device.
+- **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
+  year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
+- **Sign back in**: in Us, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).
+- **Codes**: device codes 8 letters (typed), invites and sign-in links 12; 20 wrong codes per network per 15 minutes.
 - **Import and export**: `public/import-template.md` (LLM prompt, format, example). Import shows a preview (moments found,
   people matched, places to pin, rows with errors), skips duplicates (same day, place and people), and one tap undoes a
-  whole import. Export writes the same format.
+  whole import. Export writes the same format. Photos come along when picked with the JSON or packed in a .zip
+  (`public/js/unzip.js`), matched by file name.
 
 ## Bindings
 - `DB`: D1 `heartmap` (tables in `src/schema.js`; the worker creates them on first use and runs `MIGRATIONS`, which
@@ -45,10 +50,9 @@ solo profiles can switch on later without a migration.
 ## Develop
 ```
 npx wrangler dev                      # http://127.0.0.1:8787
-node --test test/importer.test.mjs test/api.test.mjs   # the real worker against node:sqlite and a fake R2
+node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 ```
 
 ## Not in the MVP yet
-Capacitor iPhone shell, Sign in with Apple and APNs; circle and solo shapes; touch together; replay year;
-photos inside import zips; a donation link.
+Capacitor iPhone shell, Sign in with Apple and APNs; circle and solo shapes; touch together; a donation link.

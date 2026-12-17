@@ -67,7 +67,7 @@ async function couple(env = fresh()) {
   await a.signUp();
   const s = await a.post('/api/spaces', { me: { name: 'Yael', timezone: 'America/Denver' }, partner: { name: 'Riley' } });
   assert.equal(s.status, 201);
-  assert.match(s.body.invite, /^[A-Z0-9]{8}$/);
+  assert.match(s.body.invite, /^[A-Z0-9]{12}$/);
   await b.signUp();
   const peek = await b.get(`/api/invites/${s.body.invite.toLowerCase()}`);
   assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael' });
@@ -102,7 +102,39 @@ test('pairing: create a space, invite the partner, both see it; the invite works
   await stranger.signUp();
   assert.equal((await stranger.get(`/api/spaces/${space}/sync`)).status, 403);
   const again = await a.post(`/api/spaces/${space}/invite`, { person: riley });
-  assert.equal(again.status, 409);
+  assert.equal(again.body.rejoin, true, 'inviting someone who joined makes a sign-back-in link instead');
+});
+
+test('sign back in: a partner who signed out gets back in with a link from the other person, once', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const rileyAccount = (await b.get('/api/me')).body.account;
+  await b.del('/api/devices/this');
+  assert.equal((await b.get('/api/me')).status, 401);
+  assert.equal((await a.post(`/api/spaces/${space}/invite`, { person: yael })).status, 400, 'not for yourself');
+  const inv = await a.post(`/api/spaces/${space}/invite`, { person: riley });
+  assert.equal(inv.status, 200);
+  const peek = await client(env).get(`/api/invites/${inv.body.code}`);
+  assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael', rejoin: true });
+  const fresh2 = client(env);
+  const r = await fresh2.post(`/api/invites/${inv.body.code}/rejoin`, { label: 'New phone' });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.account, rileyAccount);
+  fresh2.token = r.body.token;
+  const me = await fresh2.get('/api/me');
+  assert.equal(me.body.spaces[0].me, riley);
+  assert.equal((await client(env).post(`/api/invites/${inv.body.code}/rejoin`, {})).status, 404, 'works once');
+});
+
+test('schema: a database already at this version skips the DDL', async () => {
+  const env = fresh();
+  const a = client(env);
+  await a.signUp();
+  resetSchemaCache();
+  let ddl = 0;
+  const prep = env.DB.prepare;
+  env.DB.prepare = (sql) => { if (/^\s*(CREATE|ALTER)/i.test(sql)) ddl++; return prep(sql); };
+  assert.equal((await a.get('/api/me')).status, 200);
+  assert.equal(ddl, 0);
 });
 
 test('link another device: the code signs in as the same account, once', async () => {
@@ -334,4 +366,42 @@ test('yearly milestones: kept, logged when changed, remind on the anniversary at
   await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'milestone', title: 'Moved in together', starts_at: '2023-12-18', yearly: false });
   s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
   assert.ok(s.edits.some((e) => e.moment_id === mid && e.changes.yearly?.[0] === true && e.changes.yearly?.[1] === false));
+});
+
+test('import with photo files: the commit says which new moments want which files; undo removes uploaded photos', async () => {
+  const { a, space, env } = await couple();
+  const file = { version: 1, people: [{ name: 'Riley' }], moments: [
+    { date: '2022-06-01', kind: 'trip', title: 'Lisbon', photos: ['IMG_1.jpg', 'IMG_2.jpg'] },
+    { date: '2022-07-01', kind: 'date', title: 'Picnic' },
+  ] };
+  const dry = await a.post(`/api/spaces/${space}/import?dry=1`, file);
+  assert.deepEqual(dry.body.files, ['img_1.jpg', 'img_2.jpg']);
+  const r = await a.post(`/api/spaces/${space}/import`, file);
+  assert.equal(r.body.added.length, 1);
+  assert.deepEqual(r.body.added[0].files, ['img_1.jpg', 'img_2.jpg']);
+  const fd = new FormData();
+  fd.set('id', 'pppppppp-0001'); fd.set('moment_id', r.body.added[0].id);
+  fd.set('full', new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' }), 'f.jpg');
+  fd.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+  assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, fd)).status, 200);
+  assert.equal(env.PHOTOS.m.size, 2);
+  await a.post(`/api/spaces/${space}/import/${r.body.batch}/undo`);
+  assert.equal(env.PHOTOS.m.size, 0, 'uploaded photos of an undone import are removed from storage');
+});
+
+test('codes: no biased letters, invites are long, and wrong guesses are limited per network', async () => {
+  const { makeCode } = await import('../src/worker.js');
+  const counts = new Map();
+  for (let i = 0; i < 3000; i++) for (const ch of makeCode(10)) counts.set(ch, (counts.get(ch) || 0) + 1);
+  assert.equal(counts.size, 30);
+  assert.ok(Math.max(...counts.values()) / Math.min(...counts.values()) < 1.3, 'letters come up about equally');
+  const env = fresh();
+  const a = client(env);
+  await a.signUp();
+  const link = (await a.post('/api/link')).body.code;
+  assert.equal(link.length, 8);
+  const guesser = client(env);
+  for (let i = 0; i < 20; i++) assert.equal((await guesser.post('/api/link/claim', { code: `WRONG${i}` })).status, 404);
+  assert.equal((await guesser.post('/api/link/claim', { code: link })).status, 429, 'even the right code, once the limit is hit');
+  assert.equal((await guesser.get('/api/invites/ABCDABCDABCD')).status, 429);
 });

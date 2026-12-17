@@ -130,6 +130,13 @@ export async function createSpace({ myName, partnerName }) {
   await loadMe();
   return r;
 }
+/** A sign-back-in link: this device becomes a device of that person's own account. */
+export async function rejoin(code) {
+  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/rejoin`, { label: deviceLabel() });
+  Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {} });
+  await useAccount(r);
+  await loadMe();
+}
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
 export async function acceptInvite(code) {
   await newAccount();

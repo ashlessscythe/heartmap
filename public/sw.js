@@ -1,10 +1,10 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v2';
+const VERSION = 'heartmap-v3';
 const SHELL = [
   '/', '/index.html', '/style.css', '/manifest.json', '/icon.svg', '/icon-192.png',
-  '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js',
+  '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js',
   '/fonts/nunito-latin-400-normal.woff2', '/fonts/nunito-latin-600-normal.woff2', '/fonts/nunito-latin-700-normal.woff2',
   '/fonts/nunito-latin-800-normal.woff2', '/fonts/fredoka-latin-500-normal.woff2', '/fonts/fredoka-latin-600-normal.woff2',
   '/vendor/maplibre/maplibre-gl.js', '/vendor/maplibre/maplibre-gl.css', '/import-template.md',

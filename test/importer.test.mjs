@@ -61,3 +61,15 @@ test('import: milestones repeat yearly unless the file says no; export keeps tha
   ] });
   assert.deepEqual(out.moments.map((m) => m.yearly), [undefined, false]);
 });
+
+test('import: photos can be file names sent with the JSON; folders and case are ignored', async () => {
+  const { fileName } = await import('../src/importer.js');
+  assert.equal(fileName('photos/IMG_0012.JPG'), 'img_0012.jpg');
+  assert.equal(fileName('notes.txt'), null);
+  const c = checkFile({ version: 1, people: [], moments: [
+    { date: '2024-01-01', kind: 'date', title: 'A', photos: ['IMG_1.jpg', 'trip/img_1.JPG', 'https://x.test/a.jpg', 'ftp://x/y.jpg', 'notes.txt'] },
+  ] });
+  assert.deepEqual(c.moments[0].files, ['img_1.jpg']);
+  assert.deepEqual(c.moments[0].photos, ['https://x.test/a.jpg']);
+  assert.equal(c.warnings.filter((w) => w.field === 'photos').length, 2);
+});

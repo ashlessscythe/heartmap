@@ -12,6 +12,7 @@ export { SpaceHub };
 const MAX_PEOPLE = 8;
 const LINK_TTL = 10 * 60e3;
 const INVITE_TTL = 14 * 86400e3;
+const REJOIN_TTL = 86400e3;
 const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
@@ -39,9 +40,14 @@ export async function sha256(s) {
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s)));
   return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+/** Random code from CODE_ALPHABET, every letter equally likely (bytes past the last whole multiple are redrawn). */
 export function makeCode(len = 8) {
-  const r = crypto.getRandomValues(new Uint8Array(len));
-  return [...r].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+  const n = CODE_ALPHABET.length, top = 256 - (256 % n);
+  let out = '';
+  while (out.length < len) {
+    for (const b of crypto.getRandomValues(new Uint8Array(len * 2))) if (b < top && out.length < len) out += CODE_ALPHABET[b % n];
+  }
+  return out;
 }
 export const normCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1').slice(0, 16);
 const uid = () => crypto.randomUUID();
@@ -60,14 +66,19 @@ export function localNow(tz, now = Date.now()) {
 
 // ---------- database ----------
 
+// Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
+const SCHEMA_VERSION = '4';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
+    const v = await env.DB.prepare("SELECT v FROM config WHERE k = 'schema_version'").first().catch(() => null);
+    if (v?.v === SCHEMA_VERSION) return;
     const stmts = SCHEMA.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n').split(';').map((s) => s.trim()).filter(Boolean);
     for (const s of stmts) await env.DB.prepare(s).run();
     for (const s of MIGRATIONS) {
-      try { await env.DB.prepare(s).run(); } catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; }
+      try { await env.DB.prepare(s).run(); } catch (e) { if (!/duplicate column/i.test(String(e?.message || e) + String(e?.cause?.message || ''))) throw e; }
     }
+    await env.DB.prepare("INSERT OR REPLACE INTO config (k, v) VALUES ('schema_version', ?)").bind(SCHEMA_VERSION).run();
   })().catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -135,19 +146,33 @@ async function body(request, max = 64e3) {
   try { return JSON.parse(text); } catch { fail(400, 'Expected JSON.'); }
 }
 
+// Device codes are typed, so they stay at 8 letters (30^8, about 6.6e11) and live 10 minutes. Invites and sign-in
+// links are shared as links and live longer, so they get 12 (about 5e17). Wrong tries are limited per network.
+const CODE_LEN = { link: 8, invite: 12, rejoin: 12 };
+const MISS_LIMIT = 20, MISS_WINDOW = 15 * 60e3;
 async function newCode(env, kind, fields, ttl) {
   for (let i = 0; i < 5; i++) {
-    const code = makeCode(8);
+    const code = makeCode(CODE_LEN[kind] || 12);
     const r = await run(env, 'INSERT OR IGNORE INTO codes (code, kind, account_id, space_id, person_id, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
       code, kind, fields.account_id ?? null, fields.space_id ?? null, fields.person_id ?? null, Date.now() + ttl);
     if (r.meta.changes) return code;
   }
   fail(500, 'Could not make a code, try again.');
 }
-async function takeCode(env, kind, raw, consume = true) {
+const clientIp = (request) => request.headers.get('cf-connecting-ip') || 'local';
+/** Looks a code up. With `ip`, too many wrong codes from one network in 15 minutes are refused, and a miss counts. */
+async function takeCode(env, kind, raw, { consume = true, ip = null } = {}) {
+  const now = Date.now();
+  if (ip) {
+    const m = await first(env, 'SELECT COUNT(*) AS n FROM code_misses WHERE ip = ? AND at > ?', ip, now - MISS_WINDOW);
+    if (m.n >= MISS_LIMIT) fail(429, 'Too many wrong codes. Try again in a few minutes.');
+  }
   const code = normCode(raw);
   const c = code && await first(env, 'SELECT * FROM codes WHERE code = ? AND kind = ?', code, kind);
-  if (!c || c.expires_at < Date.now()) fail(404, 'That code is wrong or has expired.');
+  if (!c || c.expires_at < now) {
+    if (ip) await env.DB.batch([q(env, 'INSERT INTO code_misses (ip, at) VALUES (?, ?)', ip, now), q(env, 'DELETE FROM code_misses WHERE at < ?', now - 86400e3)]);
+    fail(404, 'That code is wrong or has expired.');
+  }
   if (consume) await run(env, 'DELETE FROM codes WHERE code = ?', code);
   return c;
 }
@@ -390,14 +415,17 @@ async function importFile(env, space, me, accountId, data, dry) {
     unmatched: plan.unmatched, toGeocode: plan.toGeocode.slice(0, 50), toGeocodeCount: plan.toGeocode.length,
     errors: checked.errors.slice(0, 50), errorCount: checked.errors.length, warnings: checked.warnings.slice(0, 20),
     sample: plan.add.slice(0, 5).map((m) => ({ date: m.date, kind: m.kind, title: m.title, place: m.place })),
+    files: [...new Set(plan.add.flatMap((m) => m.files))],
   };
   if (dry || !plan.add.length) return { ...summary, batch: null };
   const batch = uid();
   const rev = await bump(env, space);
   const now = Date.now();
   const stmts = [q(env, 'INSERT INTO import_batches (id, space_id, account_id, created_at, count) VALUES (?, ?, ?, ?, ?)', batch, space, accountId, now, plan.add.length)];
+  const added = [];
   for (const m of plan.add) {
     const mid = uid();
+    if (m.files.length) added.push({ id: mid, files: m.files });
     stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, written_by, import_batch, rev, updated_at, deleted)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
     m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, me.id, batch, rev, now));
@@ -405,7 +433,8 @@ async function importFile(env, space, me, accountId, data, dry) {
     for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
   }
   for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
-  return { ...summary, batch };
+  // The phone uploads the photo files for these moments next, the same way as any photo.
+  return { ...summary, batch, added };
 }
 
 async function undoImport(env, space, batch) {
@@ -414,6 +443,8 @@ async function undoImport(env, space, batch) {
   if (b.undone) return null;
   const rev = await bump(env, space);
   const now = Date.now();
+  const stored = await all(env, 'SELECT r2_key FROM photos WHERE deleted = 0 AND r2_key IS NOT NULL AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', batch, space);
+  if (stored.length) await env.PHOTOS.delete(stored.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]));
   await env.DB.batch([
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE deleted = 0 AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', rev, now, batch, space),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE import_batch = ? AND space_id = ? AND deleted = 0', rev, now, batch, space),
@@ -469,11 +500,28 @@ async function api(request, env, ctx, url) {
   }
   if (path === '/api/link/claim' && method === 'POST') {
     const b = await body(request);
-    const c = await takeCode(env, 'link', b.code);
+    const c = await takeCode(env, 'link', b.code, { ip: clientIp(request) });
     return json({ account: c.account_id, token: await newDevice(env, c.account_id, b.label) }, 201);
   }
+  // A sign-in link for someone who already joined and then signed out (or lost their phone): made by anyone in
+  // the space, it works once and signs this device in as that person's own account.
+  if (seg[0] === 'invites' && seg[1] && seg[2] === 'rejoin' && method === 'POST') {
+    const b = await body(request);
+    const c = await takeCode(env, 'rejoin', seg[1], { ip: clientIp(request) });
+    const p = await first(env, 'SELECT account_id FROM people WHERE id = ? AND deleted = 0', c.person_id);
+    if (!p?.account_id) fail(404, 'That link has already been used.');
+    return json({ account: p.account_id, token: await newDevice(env, p.account_id, b.label) }, 201);
+  }
   if (seg[0] === 'invites' && seg[1] && seg.length === 2 && method === 'GET') {
-    const c = await takeCode(env, 'invite', seg[1], false);
+    const r = await takeCode(env, 'rejoin', seg[1], { consume: false }).catch(() => null);
+    if (r) {
+      const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', r.space_id);
+      const p = await first(env, 'SELECT display_name FROM people WHERE id = ? AND deleted = 0', r.person_id);
+      const from = await first(env, 'SELECT display_name FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', r.space_id, r.account_id);
+      if (!s || !p) fail(404, 'That link has already been used.');
+      return json({ space: s.name, as: p.display_name, from: from?.display_name || 'Someone', rejoin: true });
+    }
+    const c = await takeCode(env, 'invite', seg[1], { consume: false, ip: clientIp(request) });
     const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', c.space_id);
     const p = await first(env, 'SELECT display_name, account_id FROM people WHERE id = ?', c.person_id);
     const from = await first(env, 'SELECT display_name FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, c.account_id);
@@ -521,7 +569,7 @@ async function api(request, env, ctx, url) {
 
   if (path === '/api/invites/' + seg[1] + '/accept' && seg[0] === 'invites' && method === 'POST') {
     const b = await body(request);
-    const c = await takeCode(env, 'invite', seg[1], false);
+    const c = await takeCode(env, 'invite', seg[1], { consume: false, ip: clientIp(request) });
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0', c.person_id);
     if (!p || p.account_id) fail(404, 'That invite has already been used.');
     if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
@@ -598,10 +646,11 @@ async function api(request, env, ctx, url) {
     const b = await body(request);
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', b.person, space);
     if (!p) fail(404, 'No such person.');
-    if (p.account_id) fail(409, `${p.display_name} has already joined.`);
-    await run(env, "DELETE FROM codes WHERE kind = 'invite' AND person_id = ?", p.id);
-    const code = await newCode(env, 'invite', { account_id: me.accountId, space_id: space, person_id: p.id }, INVITE_TTL);
-    return json({ code, expires_at: Date.now() + INVITE_TTL });
+    if (p.account_id === me.accountId) fail(400, 'To use Heartmap on another device of yours, get a device code.');
+    const kind = p.account_id ? 'rejoin' : 'invite', ttl = p.account_id ? REJOIN_TTL : INVITE_TTL;
+    await run(env, 'DELETE FROM codes WHERE kind = ? AND person_id = ?', kind, p.id);
+    const code = await newCode(env, kind, { account_id: me.accountId, space_id: space, person_id: p.id }, ttl);
+    return json({ code, expires_at: Date.now() + ttl, rejoin: kind === 'rejoin' });
   }
   if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request)));
   if (rest[0] === 'moments' && rest[1] && method === 'DELETE') {
@@ -706,7 +755,7 @@ export default {
       return await api(request, env, ctx, url);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      console.error(e);
+      console.error(request.method, url.pathname, e?.stack || e, e?.cause || '');
       return json({ error: 'Something went wrong on our side.' }, 500);
     }
   },

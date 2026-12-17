@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS import_batches (id TEXT PRIMARY KEY, space_id TEXT NO
 CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, space_id TEXT, kind TEXT NOT NULL,
   title TEXT NOT NULL, body TEXT, created_at INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS notices_account ON notices(account_id, seen);
+-- Wrong codes, by network, to slow down guessing. Rows older than a day are cleared on the next miss.
+CREATE TABLE IF NOT EXISTS code_misses (ip TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS code_misses_ip ON code_misses(ip, at);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
