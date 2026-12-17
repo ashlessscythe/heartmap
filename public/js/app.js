@@ -95,6 +95,44 @@ function closeSheet() {
 }
 const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
 
+// Swipe left to right on an open moment to close it, the way iPhone apps go back. The sheet follows the finger;
+// a short or mostly vertical drag springs back. Text fields and sideways-scrolling strips keep their own swipes.
+(() => {
+  let x0 = 0, y0 = 0, dx = 0, on = false, dragging = false;
+  const sideways = (el) => { for (let e = el; e && e !== sheet; e = e.parentElement) if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true; return false; };
+  sheet.addEventListener('touchstart', (e) => {
+    on = sheetRoute?.name === 'moment' && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
+    if (!on) return;
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false;
+  }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => {
+    if (!on) return;
+    const mx = e.touches[0].clientX - x0, my = e.touches[0].clientY - y0;
+    if (!dragging) {
+      if (Math.abs(my) > 12 && Math.abs(my) > Math.abs(mx)) { on = false; return; }
+      if (mx < 12 || mx < Math.abs(my) * 1.5) return;
+      dragging = true; sheet.style.transition = 'none';
+    }
+    dx = Math.max(0, mx);
+    sheet.style.transform = `translateX(${dx}px)`;
+  }, { passive: true });
+  const end = () => {
+    if (!on || !dragging) { on = false; return; }
+    on = dragging = false;
+    const w = sheet.clientWidth || innerWidth;
+    sheet.style.transition = 'transform 0.18s ease-out';
+    if (dx > Math.min(110, w / 4)) {
+      sheet.style.transform = `translateX(${w}px)`;
+      setTimeout(() => { back(); setTimeout(() => { sheet.style.transition = ''; sheet.style.transform = ''; }, 150); }, 170);
+    } else {
+      sheet.style.transform = '';
+      setTimeout(() => { sheet.style.transition = ''; }, 190);
+    }
+  };
+  sheet.addEventListener('touchend', end);
+  sheet.addEventListener('touchcancel', end);
+})();
+
 S.on((type, data) => {
   if (type === 'change') {
     if (!S.state.spaceId) return route();
@@ -798,6 +836,13 @@ function readForm() {
   if ($('input[name=private]', form)) f.private = d.has('private');
 }
 const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
+
+// The place suggestions close when you tap anywhere else.
+document.addEventListener('pointerdown', (e) => {
+  const box = $('#place-results', sheet);
+  if (!box?.firstChild || box.contains(e.target) || e.target.closest?.('#place-q, [data-act="place-search"]')) return;
+  box.innerHTML = '';
+}, true);
 
 async function searchPlace(qText) {
   const box = $('#place-results', sheet);

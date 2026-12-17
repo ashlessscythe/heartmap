@@ -23,7 +23,9 @@
 .history[open] summary { margin-bottom: 4px; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--cream); color: var(--ink); font: 16px/1.4 Nunito, system-ui, sans-serif; }
-body { min-height: 100dvh; overscroll-behavior-y: none; }
+/* An app, not a document: no pinch or double-tap zoom, no rubber-band or sideways drag of the whole page. */
+html { touch-action: pan-x pan-y; overscroll-behavior: none; overflow-x: hidden; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { min-height: 100dvh; overscroll-behavior: none; overflow-x: hidden; }
 h1, h2, h3 { font-family: Fredoka, Nunito, sans-serif; font-weight: 600; margin: 0; line-height: 1.15; }
 p { margin: 0; }
 a { color: var(--rose-deep); }
@@ -121,8 +123,9 @@ input:focus, textarea:focus, select:focus { border-color: var(--rose); outline: 
 .err { color: #B3261E; font-weight: 700; font-size: 14px; }
 
 /* full-screen sheet (log a moment, moment details) */
-.sheet { position: fixed; inset: 0; z-index: 40; background: var(--cream); overflow-y: auto; animation: up 0.22s ease-out; }
-.sheet .inner { max-width: 560px; margin: 0 auto; padding: calc(16px + var(--safe-t)) 20px calc(28px + var(--safe-b)); display: flex; flex-direction: column; gap: 16px; }
+.sheet { position: fixed; inset: 0; z-index: 40; background: var(--cream); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; animation: up 0.22s ease-out; }
+/* --kb is the iPhone app's keyboard height while it is up (set by native/native-entry.js; 0 on the web). */
+.sheet .inner { max-width: 560px; margin: 0 auto; padding: calc(16px + var(--safe-t)) 20px calc(28px + var(--safe-b) + var(--kb, 0px)); display: flex; flex-direction: column; gap: 16px; }
 @keyframes up { from { transform: translateY(24px); opacity: 0; } }
 
 /* calendar */

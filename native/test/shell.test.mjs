@@ -37,3 +37,10 @@ test('every file the page loads is in public/', () => {
   const html = read(pub, 'index.html');
   for (const [, f] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) if (f !== 'manifest.json') assert.ok(fs.existsSync(path.join(pub, f)), f);
 });
+
+test('the keyboard pads the page and the open sheet so the focused field stays above it', () => {
+  const entry = read(here, 'native-entry.js');
+  assert.match(entry, /keyboardWillShow/);
+  assert.match(entry, /setProperty\('--kb'/);
+  assert.match(read(pub, 'style.css'), /\.sheet \.inner \{[^}]*var\(--kb, 0px\)/);
+});
