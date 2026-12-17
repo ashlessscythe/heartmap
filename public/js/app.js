@@ -9,12 +9,20 @@ import {
 import { showMap, hideMap, focusMoment } from './map.js';
 
 const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
+const THEMES = { blush: ['Blush', '#E0607E', '#FFF7F4'], lavender: ['Lavender', '#7B68D9', '#F7F4FF'], mint: ['Mint', '#2F9488', '#F3FAF6'], night: ['Night', '#F08AA2', '#1F1A22'] };
+function applyTheme(t) {
+  if (!THEMES[t]) t = 'blush';
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', THEMES[t][2]);
+  try { localStorage.setItem('heartmap-theme', t); } catch { /* private mode */ }
+}
+applyTheme((() => { try { return localStorage.getItem('heartmap-theme'); } catch { return null; } })());
 const TABS = { home: 'Home', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
 for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
 
 // ---------- routing ----------
 
@@ -78,7 +86,8 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
 S.on((type, data) => {
   if (type === 'change') {
     if (!S.state.spaceId) return route();
-    if (sheetRoute?.name === 'moment') renderSheet();
+    const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
+    if (sheetRoute?.name === 'moment' && !typingInSheet) renderSheet();
     if (!sheetRoute || sheetRoute.name === 'moment') {
       const y = scrollY;
       const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
@@ -366,6 +375,9 @@ function viewUs() {
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
     </div>
+    <div class="card"><h3>Look</h3><p class="small muted">Just for this device.</p>
+      <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
+    `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div></div>
     <div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
@@ -424,9 +436,60 @@ function viewMoment(m) {
       ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
     </div>
+    ${editedLine(m)}
     ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
-    ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}`;
+    ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
+    ${commentsHtml(m)}
+    ${historyHtml(m)}`;
+}
+
+const when = (ms) => {
+  const d = new Date(ms), t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return ymd(d) === today() ? `today, ${t}` : `${fmtDay(ymd(d))}, ${t}`;
+};
+function editedLine(m) {
+  const last = S.editsOf(m.id).filter((e) => e.action !== 'created').at(-1);
+  if (!last) return '';
+  return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
+}
+const FIELD = { title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+function describeEdit(e) {
+  if (e.action === 'created') return 'logged it';
+  if (e.action === 'photo_added') return 'added a photo';
+  if (e.action === 'photo_removed') return 'removed a photo';
+  const c = e.changes || {};
+  if (c.title && Object.keys(c).length === 1) return `renamed it from “${esc(c.title[0])}” to “${esc(c.title[1])}”`;
+  if (c.favorite && Object.keys(c).length === 1) return c.favorite[1] ? 'marked it a favorite' : 'took it out of favorites';
+  return `changed ${Object.keys(c).map((k) => FIELD[k] || k).join(', ')}`;
+}
+function historyHtml(m) {
+  const list = S.editsOf(m.id);
+  if (!list.length) return '';
+  return `<details class="card history"><summary class="row"><span class="grow">History</span><span class="small muted">${plural(list.length, 'change')}</span></summary>
+    <ol class="list" style="margin:8px 0 0;padding:0;list-style:none">${list.slice().reverse().map((e) => `<li class="row small" style="align-items:flex-start;padding:6px 0">
+      ${avatar(S.state.people[e.person_id])}<span class="grow"><b>${esc(e.person_id === S.state.meId ? 'You' : nameOf(e.person_id))}</b> ${describeEdit(e)}
+      ${e.changes?.note && e.action === 'edited' ? `<span class="muted" style="display:block">Note was: “${esc(e.changes.note[0] || 'empty')}”</span>` : ''}
+      <span class="muted" style="display:block">${esc(when(e.at))}</span></span></li>`).join('')}</ol></details>`;
+}
+function commentsHtml(m) {
+  const list = S.commentsOf(m.id);
+  const editing = ui.editComment;
+  return `<div class="card"><h3>Comments${list.length ? ` <span class="small muted">· ${list.length}</span>` : ''}</h3>
+    ${list.map((c) => {
+    const mine = c.person_id === S.state.meId;
+    if (editing === c.id) {
+      return `<form data-form="comment" data-id="${esc(c.id)}" data-moment="${esc(m.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" aria-label="Edit comment">${esc(c.body)}</textarea>
+        <div class="row"><button class="btn primary" style="min-height:44px">Save</button><button type="button" class="btn quiet" data-act="comment-cancel">Cancel</button></div></form>`;
+    }
+    return `<div class="row comment" style="align-items:flex-start">${avatar(S.state.people[c.person_id])}
+      <div class="grow"><p class="small"><b>${esc(mine ? 'You' : nameOf(c.person_id))}</b> <span class="muted">· ${esc(when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p>
+      <p>${esc(c.body).replace(/\n/g, '<br>')}</p>
+      ${mine ? `<div class="row" style="gap:0"><button class="btn quiet" data-act="comment-edit" data-id="${esc(c.id)}" style="min-height:36px">Edit</button><button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button></div>` : ''}</div></div>`;
+  }).join('')}
+    <form data-form="comment" data-moment="${esc(m.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" placeholder="Say something about it" aria-label="Write a comment"></textarea>
+      <button class="btn primary" style="align-self:flex-end;min-height:44px">Comment</button></form>
+  </div>`;
 }
 
 // ---------- log a moment ----------
@@ -470,12 +533,15 @@ function viewForm() {
       ${f.files.map((file, i) => `<span class="ph"><img src="${file.preview}" alt=""><button type="button" class="icon-btn" data-act="rm-file" data-i="${i}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button></span>`).join('')}
       <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
     </div></fieldset>
-    <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="What was it like?">${esc(f.note)}</textarea></label>
+    <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="${notePrompt(f)}">${esc(f.note)}</textarea></label>
     <p class="err" id="f-err" role="alert"></p>
     <button class="btn primary block" style="min-height:56px;font-size:17px">${editing ? 'Save changes' : 'Save to our story'}</button>
     ${editing ? `<button type="button" class="btn danger block" data-act="delete" data-id="${esc(f.id)}">${icon('trash', 18)} Delete this moment</button>` : ''}
   </form>`;
 }
+
+const isAhead = (f) => f.kind === 'plan' || f.day > today();
+const notePrompt = (f) => (isAhead(f) ? 'Anything to remember for the day?' : 'What was it like?');
 
 function placeHtml() {
   const f = ui.form;
@@ -677,6 +743,10 @@ document.addEventListener('click', async (e) => {
     case 'delete':
       if (!confirm('Delete this moment and its photos for both of you?')) return;
       await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
+    case 'theme': applyTheme(el.dataset.t); renderTab(); break;
+    case 'comment-edit': ui.editComment = el.dataset.id; renderSheet(); $('form[data-form="comment"][data-id] textarea', sheet)?.focus(); break;
+    case 'comment-cancel': ui.editComment = null; renderSheet(); break;
+    case 'comment-delete': if (confirm('Delete this comment?')) await S.deleteComment(el.dataset.id); break;
     case 'have-invite': setupScreen('invite'); break;
     case 'have-link': setupScreen('device'); break;
     case 'setup-back': setupScreen(); break;
@@ -755,6 +825,10 @@ document.addEventListener('change', async (e) => {
   } else if (act === 'push') {
     try { await setPush(el.checked); toast(el.checked ? 'Notifications on' : 'Notifications off'); }
     catch (err) { el.checked = !el.checked; toast(err.message, 4000); }
+  } else if (el.name === 'day' && ui.form && ui.form.kindTouched) {
+    readForm();
+    const n = $('textarea[name=note]', sheet);
+    if (n) n.placeholder = notePrompt(ui.form);
   } else if (el.name === 'day' && ui.form && !ui.form.kindTouched) {
     const future = el.value > today();
     if (future && ui.form.kind === 'date') { ui.form.kind = 'plan'; rerenderForm(); }
@@ -791,6 +865,15 @@ document.addEventListener('submit', async (e) => {
       go(`#/join/${code}`);
     }
     if (kind === 'device') { await S.claimLink(String(d.get('code') || '')); location.hash = '#/home'; route(); toast('Signed in ♥'); }
+    if (kind === 'comment') {
+      const text = String(d.get('body') || '').trim();
+      if (!text) return;
+      await S.saveComment(form.dataset.moment, text, form.dataset.id || undefined);
+      ui.editComment = null;
+      form.reset();
+      document.activeElement?.blur();
+      renderSheet();
+    }
     if (kind === 'person') {
       await S.api('PUT', `/api/spaces/${S.state.spaceId}/people/${form.dataset.id}`, { name: d.get('name'), color: d.get('color') });
       await S.sync();

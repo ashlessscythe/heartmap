@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS moment_people (moment_id TEXT NOT NULL, person_id TEX
 CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, r2_key TEXT, url TEXT,
   width INTEGER, height INTEGER, taken_at TEXT, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_space ON photos(space_id, rev);
+-- Who changed what. changes is JSON: {"field": [old, new]} for edits, {} for "created"; action: created, edited, photo_added, photo_removed.
+CREATE TABLE IF NOT EXISTS moment_edits (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, person_id TEXT NOT NULL,
+  action TEXT NOT NULL, changes TEXT, at INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS edits_space ON moment_edits(space_id, rev);
+-- Comments on a moment by anyone in the space; only the author can change or delete one.
+CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, person_id TEXT NOT NULL,
+  body TEXT NOT NULL, created_at INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS comments_space ON comments(space_id, rev);
 CREATE TABLE IF NOT EXISTS import_batches (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, account_id TEXT, created_at INTEGER NOT NULL,
   count INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
 -- What a push notification says. Pushes carry no content; the service worker fetches these.

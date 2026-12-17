@@ -125,7 +125,7 @@ export function planImport(checked, spacePeople, existingKeys) {
 }
 
 /** Rows from D1 (moments with a `with_ids` comma list, people, photos) to the file format. */
-export function toExport({ space, people, moments, photos }) {
+export function toExport({ space, people, moments, photos, comments = [] }) {
   const nameOf = new Map(people.map((p) => [p.id, p.display_name]));
   const photosOf = new Map();
   for (const ph of photos) if (ph.url) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ph.url);
@@ -149,6 +149,8 @@ export function toExport({ space, people, moments, photos }) {
       if (m.sticker) o.sticker = m.sticker;
       if (m.favorite) o.favorite = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
+      const cs = comments.filter((c) => c.moment_id === m.id);
+      if (cs.length) o.comments = cs.map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body }));
       return o;
     }),
   };

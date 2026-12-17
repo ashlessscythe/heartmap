@@ -12,6 +12,15 @@
   --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   color-scheme: light;
 }
+[data-theme="lavender"] { --cream: #F7F4FF; --blush: #EFEAFB; --rose: #7B68D9; --rose-deep: #5E4BC2; --rose-ink: #4A3AA0; --pink: #E6E0FA; --pink-2: #CFC5F5; }
+[data-theme="mint"] { --cream: #F3FAF6; --blush: #E6F3EC; --rose: #2F9488; --rose-deep: #237A70; --rose-ink: #1C5F57; --pink: #D7F0EC; --pink-2: #B4E2DA; --mint: #E3F3EA; }
+[data-theme="night"] { --cream: #1F1A22; --blush: #262029; --rose: #E0607E; --rose-deep: #F08AA2; --rose-ink: #F5A3B8; --pink: #4A2A36; --pink-2: #6B3A4B;
+  --ink: #F3E9EE; --muted: #B9A9B5; --line: #43384A; --white: #2B2430; --lav: #3A3352; --lav-ink: #C9BDF7; --mint: #22302A;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.3); color-scheme: dark; }
+[data-theme="night"] .err, [data-theme="night"] .btn.danger { color: #FF9C94; }
+[data-theme="night"] .map-card { background: var(--white); }
+.history summary { cursor: pointer; }
+.history[open] summary { margin-bottom: 4px; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--cream); color: var(--ink); font: 16px/1.4 Nunito, system-ui, sans-serif; }
 body { min-height: 100dvh; overscroll-behavior-y: none; }

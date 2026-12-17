@@ -225,15 +225,37 @@ function cleanMoment(b, people) {
   };
 }
 
+const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite'];
+const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
+/** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
+export function diffMoment(old, m) {
+  const out = {};
+  for (const f of EDIT_FIELDS) {
+    const a = f === 'favorite' ? !!old[f] : old[f] ?? null, b = f === 'favorite' ? !!m[f] : m[f] ?? null;
+    if (a !== b) out[f] = [clip(a), clip(b)];
+  }
+  if (!out.place_name && (old.lat !== m.lat || old.lng !== m.lng)) out.pin = [old.lat != null, m.lat != null];
+  const w0 = (old.with_ids || '').split(',').filter(Boolean).sort().join(','), w1 = [...m.with].sort().join(',');
+  if (w0 !== w1) out.with = [w0 ? w0.split(',') : [], w1 ? w1.split(',') : []];
+  return out;
+}
+const logEdit = (env, space, mid, person, action, changes, at, rev) =>
+  q(env, 'INSERT INTO moment_edits (id, space_id, moment_id, person_id, action, changes, at, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    uid(), space, mid, person, action, JSON.stringify(changes), at, rev);
+
 async function saveMoment(env, space, me, mid, b) {
   if (!ID.test(mid)) fail(400, 'Bad id.');
   const people = await all(env, 'SELECT id FROM people WHERE space_id = ? AND deleted = 0', space);
   const m = cleanMoment(b, people);
-  const existing = await first(env, 'SELECT space_id, written_by FROM moments WHERE id = ?', mid);
+  const existing = await first(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids
+    FROM moments m WHERE m.id = ?`, mid);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
+  const changes = existing && !existing.deleted ? diffMoment(existing, m) : null;
+  if (changes && !Object.keys(changes).length) return existing.rev; // nothing changed: no rev, no log line
   const rev = await bump(env, space);
   const now = Date.now();
   await env.DB.batch([
+    logEdit(env, space, mid, me.id, changes ? 'edited' : 'created', changes || {}, now, rev),
     q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, written_by, rev, updated_at, deleted)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
@@ -254,6 +276,7 @@ async function deleteMoment(env, space, mid) {
   await env.DB.batch([
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), mid),
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
+    q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
   ]);
   const keys = photos.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
   if (keys.length) await env.PHOTOS.delete(keys);
@@ -261,7 +284,7 @@ async function deleteMoment(env, space, mid) {
 }
 
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
-async function savePhoto(env, space, request) {
+async function savePhoto(env, space, me, request) {
   if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
   const form = await request.formData();
   const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || '');
@@ -280,26 +303,33 @@ async function savePhoto(env, space, request) {
   const int = (k) => Math.max(0, Math.min(20000, parseInt(form.get(k), 10) || 0)) || null;
   const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
   const rev = await bump(env, space);
-  await run(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-    ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-  id, space, moment, key, int('width'), int('height'), taken, rev, Date.now());
+  await env.DB.batch([
+    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    id, space, moment, key, int('width'), int('height'), taken, rev, Date.now()),
+    ...(existing ? [] : [logEdit(env, space, moment, me.id, 'photo_added', {}, Date.now(), rev)]),
+  ]);
   return rev;
 }
 
 async function syncSince(env, space, since) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const s = await first(env, 'SELECT id, name, shape, rev, created_at FROM spaces WHERE id = ?', space);
-  const [people, moments, photos] = await Promise.all([
+  const [people, moments, photos, edits, comments] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, timezone, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, space, since),
     all(env, `SELECT id, moment_id, r2_key IS NOT NULL AS stored, url, width, height, taken_at, rev, deleted FROM photos WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, 'SELECT id, moment_id, person_id, action, changes, at, rev FROM moment_edits WHERE space_id = ? AND rev > ? ORDER BY at', space, since),
+    all(env, `SELECT id, moment_id, person_id, body, created_at, edited, rev, deleted FROM comments WHERE space_id = ? AND rev > ?${live}`, space, since),
   ]);
   return {
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, created_at: s.created_at },
     people: people.map((p) => ({ ...p, joined: !!p.joined, deleted: !!p.deleted })),
     moments: moments.map(({ with_ids, ...m }) => ({ ...m, favorite: !!m.favorite, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: photos.map((p) => ({ ...p, stored: !!p.stored, deleted: !!p.deleted })),
+    edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
+    comments: comments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
   };
 }
 
@@ -535,7 +565,36 @@ async function api(request, env, ctx, url) {
     const rev = await deleteMoment(env, space, rest[1]);
     return rev ? changed(rev) : json({ rev: null });
   }
-  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, request));
+  if (rest[0] === 'comments' && rest[1] && method === 'PUT') {
+    const b = await body(request);
+    if (!ID.test(rest[1]) || !ID.test(b.moment_id || '')) fail(400, 'Bad id.');
+    const text = cleanText(b.body, 2000) || fail(400, 'Write something first.');
+    const m = await first(env, 'SELECT title FROM moments WHERE id = ? AND space_id = ? AND deleted = 0', b.moment_id, space);
+    if (!m) fail(404, 'That moment is gone.');
+    const old = await first(env, 'SELECT * FROM comments WHERE id = ?', rest[1]);
+    if (old && (old.space_id !== space || old.person_id !== person.id)) fail(403, 'Only the person who wrote a comment can change it.');
+    if (old && old.body === text && !old.deleted) return json({ rev: old.rev });
+    const rev = await bump(env, space);
+    const now = Date.now();
+    await run(env, `INSERT INTO comments (id, space_id, moment_id, person_id, body, created_at, edited, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = 1, rev = excluded.rev, updated_at = excluded.updated_at`,
+    rest[1], space, b.moment_id, person.id, text, now, rev, now);
+    if (!old) {
+      await notify(env, await otherAccounts(env, space, me.accountId), {
+        id: `comment:${rest[1]}`, space_id: space, kind: 'comment', title: `${person.display_name} commented on ${m.title}`, body: text.slice(0, 140),
+      }, fetch, ctx);
+    }
+    return changed(rev);
+  }
+  if (rest[0] === 'comments' && rest[1] && method === 'DELETE') {
+    const c = await first(env, 'SELECT person_id FROM comments WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!c) return json({ rev: null });
+    if (c.person_id !== person.id) fail(403, 'Only the person who wrote a comment can delete it.');
+    const rev = await bump(env, space);
+    await run(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]);
+    return changed(rev);
+  }
+  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request));
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p?.r2_key) fail(404, 'No such photo.');
@@ -545,10 +604,13 @@ async function api(request, env, ctx, url) {
     return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType || 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
   }
   if (rest[0] === 'photos' && rest[1] && method === 'DELETE') {
-    const p = await first(env, 'SELECT r2_key FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p) return json({ rev: null });
     const rev = await bump(env, space);
-    await run(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]);
+    await env.DB.batch([
+      q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]),
+      logEdit(env, space, p.moment_id, person.id, 'photo_removed', {}, Date.now(), rev),
+    ]);
     if (p.r2_key) await env.PHOTOS.delete([p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
     return changed(rev);
   }
@@ -568,7 +630,8 @@ async function api(request, env, ctx, url) {
         WHERE m.space_id = ? AND m.deleted = 0 ORDER BY m.starts_at`, space),
       all(env, 'SELECT moment_id, url FROM photos WHERE space_id = ? AND deleted = 0', space),
     ]);
-    const file = toExport({ space: s, people, moments, photos });
+    const comments = await all(env, 'SELECT moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
+    const file = toExport({ space: s, people, moments, photos, comments });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
   if (rest[0] === 'import' && !rest[1] && method === 'POST') {

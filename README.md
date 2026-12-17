@@ -24,6 +24,8 @@ solo profiles can switch on later without a migration.
 - **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day.
 - **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
+- **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
+- **Themes**: Blush, Lavender, Mint and Night, chosen per device.
 - **Import and export**: `public/import-template.md` (LLM prompt, format, example). Import shows a preview (moments found,
   people matched, places to pin, rows with errors), skips duplicates (same day, place and people), and one tap undoes a
   whole import. Export writes the same format.

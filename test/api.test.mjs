@@ -228,3 +228,41 @@ test('push: key, subscribe to a known service only, reminders at 8 local time', 
   const n = await b.get('/api/notices');
   assert.ok(n.body.some((x) => x.title === 'Today: Dinner at Sora' && /19:00/.test(x.body)));
 });
+
+test('edit history: who changed what; a save with no change logs nothing', async () => {
+  const { a, b, space, yael, riley } = await couple();
+  const base = { kind: 'date', title: 'Ramen', place_name: 'Menya', starts_at: '2025-03-01', with: [yael, riley] };
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0100`, base);
+  await b.put(`/api/spaces/${space}/moments/mmmmmmmm-0100`, { ...base, title: 'Spicy ramen', note: 'the good one', with: [riley] });
+  const same = await b.put(`/api/spaces/${space}/moments/mmmmmmmm-0100`, { ...base, title: 'Spicy ramen', note: 'the good one', with: [riley] });
+  const s = await a.get(`/api/spaces/${space}/sync?since=0`);
+  assert.equal(s.body.edits.length, 2);
+  assert.equal(s.body.edits[0].action, 'created');
+  assert.equal(s.body.edits[0].person_id, yael);
+  const e = s.body.edits[1];
+  assert.equal(e.person_id, riley);
+  assert.deepEqual(e.changes.title, ['Ramen', 'Spicy ramen']);
+  assert.deepEqual(e.changes.note, [null, 'the good one']);
+  assert.deepEqual(e.changes.with[1], [riley]);
+  assert.equal(same.body.rev, s.body.moments[0].rev, 'no new rev for an unchanged save');
+});
+
+test('comments: anyone in the space comments, only the author edits or deletes; the partner is notified', async () => {
+  const { a, b, space } = await couple();
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0200`, { kind: 'date', title: 'Ice skating', starts_at: '2025-12-12' });
+  assert.equal((await b.put(`/api/spaces/${space}/comments/cccccccc-0001`, { moment_id: 'mmmmmmmm-0200', body: 'I did NOT fall twice' })).status, 200);
+  assert.equal((await a.put(`/api/spaces/${space}/comments/cccccccc-0001`, { moment_id: 'mmmmmmmm-0200', body: 'hijack' })).status, 403);
+  assert.equal((await a.del(`/api/spaces/${space}/comments/cccccccc-0001`)).status, 403);
+  await b.put(`/api/spaces/${space}/comments/cccccccc-0001`, { moment_id: 'mmmmmmmm-0200', body: 'Okay, twice' });
+  const s = await a.get(`/api/spaces/${space}/sync?since=0`);
+  assert.equal(s.body.comments.length, 1);
+  assert.equal(s.body.comments[0].body, 'Okay, twice');
+  assert.equal(s.body.comments[0].edited, true);
+  const n = await a.get('/api/notices');
+  assert.equal(n.body.filter((x) => x.kind === 'comment').length, 1, 'one notice for a new comment, none for the edit');
+  const exp = await a.get(`/api/spaces/${space}/export`);
+  assert.equal(exp.body.moments[0].comments[0].text, 'Okay, twice');
+  await b.del(`/api/spaces/${space}/comments/cccccccc-0001`);
+  assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.comments.length, 0);
+  assert.equal((await b.put(`/api/spaces/${space}/comments/cccccccc-0002`, { moment_id: 'mmmmmmmm-0200', body: '  ' })).status, 400);
+});

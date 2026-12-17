@@ -90,11 +90,43 @@ await B.click('a[data-tab=gallery]');
 await B.waitForSelector('.grid img[src^="blob:"]', { timeout: 10000 });
 ok(true, 'partner sees the photo');
 
+// B comments on and edits A's moment; A sees the comment, "Edited by Riley" and the history
+await B.click('a[data-tab=home]');
+await B.click('a.item:has-text("Ice skating")');
+await B.fill('textarea[name=body]', 'I did NOT fall twice');
+await B.click('button:has-text("Comment")');
+await B.waitForSelector('.comment:has-text("I did NOT fall twice")');
+await B.click('a[aria-label="Edit"]');
+await B.fill('#f-title', 'Ice skating at Civic Park');
+await B.click('text=Save changes');
+await B.waitForSelector('h2:has-text("Ice skating at Civic Park")');
+await A.goto(`${BASE}/#/home`);
+await A.click('a.item:has-text("Ice skating at Civic Park")');
+await A.waitForSelector('.comment:has-text("I did NOT fall twice")', { timeout: 10000 });
+await A.waitForSelector('text=Edited by Riley');
+await A.click('.history summary');
+await A.waitForSelector('.history:has-text("renamed it")');
+await shot(A, '10-comments-history');
+ok(true, 'comments, edited-by and history show on the other phone');
+// A plan asks about the plan, not how it went
+await A.goto(`${BASE}/#/home`);
+await A.click('.fab');
+await A.fill('input[name=day]', '2099-01-01');
+await A.dispatchEvent('input[name=day]', 'change');
+ok((await A.getAttribute('textarea[name=note]', 'placeholder')) === 'Anything to remember for the day?', 'future entries ask about the plan');
+await A.goto(`${BASE}/#/home`);
+// Night theme
+await A.click('a[data-tab=us]');
+await A.click('[data-act="theme"][data-t="night"]');
+await A.click('a[data-tab=home]');
+await shot(A, '11-night');
+await A.click('a[data-tab=us]');
+await A.click('[data-act="theme"][data-t="blush"]');
+
 // Import the template example on A
 const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
 const example = /```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1];
 writeFileSync('/tmp/hm-import.json', example);
-await A.click('[data-act="back"]');
 await A.click('a[data-tab=us]');
 await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.json');
 await A.waitForSelector('text=would be added');
@@ -114,7 +146,7 @@ await A.click('text=Save to our story');
 await A.waitForSelector('h2:has-text("Movie night")');
 await A.context().setOffline(false);
 await A.evaluate(() => dispatchEvent(new Event('online')));
-await B.click('a[data-tab=home]');
+await B.goto(`${BASE}/#/home`);
 await B.waitForSelector('text=Movie night at home', { timeout: 15000 });
 ok(true, 'moment logged offline synced after reconnect');
 
