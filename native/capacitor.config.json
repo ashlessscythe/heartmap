@@ -1,0 +1,14 @@
+{
+  "appId": "info.tonysapps.heartmap",
+  "appName": "Heartmap",
+  "webDir": "www",
+  "loggingBehavior": "none",
+  "ios": {
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": false,
+    "preferredContentMode": "mobile"
+  },
+  "plugins": {
+    "Keyboard": { "resize": "none" }
+  }
+}

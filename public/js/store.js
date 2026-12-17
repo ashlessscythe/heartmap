@@ -81,6 +81,10 @@ export const allPhotos = () => Object.values(state.photos).filter((p) => !p.dele
 
 // ---------- API ----------
 
+// In the iPhone app (native/), pages load from capacitor://localhost and the worker is elsewhere.
+const API = globalThis.HeartmapNative?.api || '';
+const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`);
+
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 export async function api(method, path, body, { raw = false, as = null } = {}) {
   const headers = {};
@@ -89,7 +93,7 @@ export async function api(method, path, body, { raw = false, as = null } = {}) {
   let payload = body;
   if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   let r;
-  try { r = await fetch(path, { method, headers, body: payload }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
+  try { r = await fetch(API + path, { method, headers, body: payload }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
   if (raw && r.ok) return r;
   const data = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
   if (!r.ok) {
@@ -249,10 +253,10 @@ async function send(op) {
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
     const r = await api('POST', `${base}/photos`, f, o);
-    const cache = await caches.open('heartmap-photos').catch(() => null);
+    const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
     if (cache) {
-      await cache.put(photoKey(op.id, 'f'), new Response(op.full));
-      await cache.put(photoKey(op.id, 't'), new Response(op.thumb));
+      await cache.put(API + photoKey(op.id, 'f'), new Response(op.full)).catch(() => {});
+      await cache.put(API + photoKey(op.id, 't'), new Response(op.thumb)).catch(() => {});
     }
     return r;
   }
@@ -309,11 +313,11 @@ export function photoUrl(p, size = 't') {
   if (localBlobs.has(k)) return Promise.resolve(localBlobs.get(k));
   if (inflight.has(k)) return inflight.get(k);
   const job = (async () => {
-    const cache = await caches.open('heartmap-photos').catch(() => null);
-    let res = cache && await cache.match(photoKey(p.id, size));
+    const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
+    let res = cache && await cache.match(API + photoKey(p.id, size)).catch(() => null);
     if (!res) {
       res = await api('GET', photoKey(p.id, size), undefined, { raw: true });
-      if (cache) await cache.put(photoKey(p.id, size), res.clone());
+      if (cache) await cache.put(API + photoKey(p.id, size), res.clone()).catch(() => {});
     }
     const url = URL.createObjectURL(await res.blob());
     localBlobs.set(k, url);
@@ -335,8 +339,7 @@ export function connectLive() {
   if (!state.spaceId || !state.token || (ws && ws.readyState <= 1)) return;
   clearTimeout(wsTimer);
   try {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${proto}//${location.host}/api/spaces/${state.spaceId}/live`, ['heartmap', state.token]);
+    ws = new WebSocket(`${wsBase()}/api/spaces/${state.spaceId}/live`, ['heartmap', state.token]);
   } catch { return; }
   ws.onopen = () => { wsBackoff = 1000; clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send('ping'), 25e3); sync(); };
   ws.onmessage = (e) => {
@@ -359,7 +362,7 @@ let signingOut = false;
 function dropSpace() {
   Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, pending: 0 });
   tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
-  caches.delete('heartmap-photos').catch(() => {});
+  globalThis.caches?.delete('heartmap-photos').catch(() => {});
   persist();
   emit('change');
 }
@@ -386,7 +389,7 @@ export async function signOutHere() {
   ws?.close();
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
-  await caches.delete('heartmap-photos').catch(() => {});
+  await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
   location.replace('/');
 }

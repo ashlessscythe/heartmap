@@ -579,3 +579,15 @@ test('removal rules: unanimous needs everyone else; creator decides alone and on
   assert.equal(s.space.shape, 'solo');
   void ana; void ben;
 });
+
+test('the iPhone app origin may call the API; other sites get no CORS headers', async () => {
+  const env = fresh();
+  const pre = await worker.fetch(new Request('https://heartmap.test/api/me', { method: 'OPTIONS', headers: { origin: 'capacitor://localhost' } }), env, ctx);
+  assert.equal(pre.status, 204);
+  assert.match(pre.headers.get('access-control-allow-headers'), /authorization/);
+  const r = await worker.fetch(new Request('https://heartmap.test/api/me', { headers: { origin: 'capacitor://localhost' } }), env, ctx);
+  assert.equal(r.status, 401);
+  assert.equal(r.headers.get('access-control-allow-origin'), 'capacitor://localhost');
+  const other = await worker.fetch(new Request('https://heartmap.test/api/me', { headers: { origin: 'https://evil.example' } }), env, ctx);
+  assert.equal(other.headers.get('access-control-allow-origin'), null);
+});

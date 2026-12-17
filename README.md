@@ -63,6 +63,7 @@ node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 ```
+The iPhone app (Capacitor, same `public/`) is in `native/`; see `native/README.md`.
 
 ## Not in the MVP yet
 Capacitor iPhone shell, Sign in with Apple and APNs; touch together; a donation link.

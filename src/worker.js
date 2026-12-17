@@ -940,17 +940,38 @@ async function api(request, env, ctx, url) {
   fail(404, 'Not found.');
 }
 
+// The iPhone app (capacitor://localhost) and, later, the Android app (https://localhost) load their pages from inside
+// the app and call this worker from there. Sign-in is a bearer token, never a cookie, so allowing them is safe.
+const APP_ORIGINS = ['capacitor://localhost', 'https://localhost'];
+const corsHeaders = (origin) => ({
+  'access-control-allow-origin': origin, vary: 'origin',
+  'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'access-control-allow-headers': 'authorization, content-type, x-heartmap-as',
+  'access-control-expose-headers': 'content-disposition',
+  'access-control-max-age': '86400',
+});
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    const origin = request.headers.get('origin');
+    const cors = APP_ORIGINS.includes(origin);
+    if (cors && request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    let res;
     try {
-      return await api(request, env, ctx, url);
+      res = await api(request, env, ctx, url);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      console.error(request.method, url.pathname, e?.stack || e, e?.cause || '');
-      return json({ error: 'Something went wrong on our side.' }, 500);
+      if (e instanceof HttpError) res = json({ error: e.message }, e.status);
+      else {
+        console.error(request.method, url.pathname, e?.stack || e, e?.cause || '');
+        res = json({ error: 'Something went wrong on our side.' }, 500);
+      }
     }
+    if (!cors || res.status === 101) return res;
+    res = new Response(res.body, res);
+    for (const [k, v] of Object.entries(corsHeaders(origin))) res.headers.set(k, v);
+    return res;
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(sendReminders(env, event.scheduledTime || Date.now()));

@@ -504,7 +504,7 @@ function removeButton(p) {
 function viewUs() {
   const ppl = S.people();
   const partner = S.partner();
-  const pushOk = 'PushManager' in window && 'serviceWorker' in navigator;
+  const pushOk = 'PushManager' in window && 'serviceWorker' in navigator && !globalThis.HeartmapNative;
   const ios = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="page">
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
@@ -914,7 +914,7 @@ async function joinScreen(code) {
 }
 
 const fmtCode = (c) => c.match(/.{1,4}/g).join('-');
-function inviteLink(code) { return `${location.origin}/#/join/${code}`; }
+function inviteLink(code) { return `${globalThis.HeartmapNative?.web || location.origin}/#/join/${code}`; }
 async function shareInvite(code, rejoin = false) {
   const url = inviteLink(code);
   const line = rejoin ? 'Sign back in to Heartmap' : 'Join me on Heartmap';
@@ -1257,7 +1257,7 @@ document.addEventListener('submit', async (e) => {
 // ---------- start ----------
 
 (async () => {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && !globalThis.HeartmapNative) navigator.serviceWorker.register('/sw.js').catch(() => {});
   const forgot = { onForgot: () => { if (confirm('Forgot the passcode? Sign out of Heartmap on this device to reset it. Your moments stay safe; sign back in with a device code from another device or a sign-in link from someone in your space.')) { clearLock(); S.signOutHere(); } } };
   watchLock(forgot);
   await lockScreen(forgot);
