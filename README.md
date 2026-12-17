@@ -15,13 +15,18 @@ solo profiles can switch on later without a migration.
 - **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
   without a pin), day and time (trips get an end day), who was there, a sticker, photos (shrunk on the phone to 1600px
   plus a 480px thumbnail) and a note. Future days default to "plan".
-- **Home**: countdown to the next time together, "on this day" (or a past memory with a photo), Send a tap, recent moments.
+- **Home**: countdown to the next time together, the next anniversary (within 60 days), "on this day" (or a past memory
+  with a photo), Send a tap with quick sends (Miss you, Big hug, Good morning, Goodnight), recent moments, and search
+  (`#/search`: title, place, note, people, comments, month).
 - **Calendar**: month grid with a dot per kind, the chosen day's moments, coming up.
 - **Map**: MapLibre with OpenFreeMap tiles, a pin per place (nearby moments share a pin), filters (all, favorites,
   trips, this year), counts, most visited, and "Find pins" for imported places without coordinates.
 - **Gallery**: every photo by month, and albums (one per moment with photos, trips first, plus Favorites).
 - **Send a tap**: live over the space's WebSocket (heart burst and vibration) and as a Web Push notification.
-- **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day.
+- **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day, and
+  "Happy anniversary" for yearly milestones (milestones repeat every year by default; Feb 29 falls on Feb 28).
+- **Long distance** (switch in Us): each person's home city and time zone; Home shows both clocks, the distance or hour
+  gap, the next trip as "Next visit", and when you're both awake (8 am to 10 pm) to call.
 - **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
@@ -31,7 +36,8 @@ solo profiles can switch on later without a migration.
   whole import. Export writes the same format.
 
 ## Bindings
-- `DB`: D1 `heartmap` (tables in `src/schema.js`; the worker creates them on first use).
+- `DB`: D1 `heartmap` (tables in `src/schema.js`; the worker creates them on first use and runs `MIGRATIONS`, which
+  add later columns and ignore "duplicate column").
 - `PHOTOS`: R2 `heartmap-photos`, keys `s/<space>/<photo>.jpg` and `-t.jpg`.
 - `HUB`: Durable Object `SpaceHub` (one per space, WebSockets only, stores nothing).
 - Var `PUBLIC_ORIGIN`. Cron `0 * * * *`. No secrets: the VAPID key pair is made on first use and kept in D1 `config`.
@@ -44,5 +50,5 @@ node test/playtest.mjs                # two-phone Playwright playtest against wr
 ```
 
 ## Not in the MVP yet
-Capacitor iPhone shell, Sign in with Apple and APNs; circle, long-distance and solo shapes; touch together; replay year;
+Capacitor iPhone shell, Sign in with Apple and APNs; circle and solo shapes; touch together; replay year;
 photos inside import zips; a donation link.

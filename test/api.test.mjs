@@ -266,3 +266,72 @@ test('comments: anyone in the space comments, only the author edits or deletes; 
   assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.comments.length, 0);
   assert.equal((await b.put(`/api/spaces/${space}/comments/cccccccc-0002`, { moment_id: 'mmmmmmmm-0200', body: '  ' })).status, 400);
 });
+
+test('schema: columns added later are created once and a second run is harmless', async () => {
+  const env = fresh();
+  const a = client(env);
+  await a.signUp();
+  resetSchemaCache();
+  assert.equal((await a.get('/api/me')).status, 200, 'migrations run again without failing');
+  const cols = env.DB.raw.prepare('PRAGMA table_info(moments)').all().map((c) => c.name);
+  assert.ok(cols.includes('yearly'));
+});
+
+test('long distance: switch it on, set home cities and time zones; they sync', async () => {
+  const { a, b, space, yael, riley } = await couple();
+  assert.equal((await a.req('PATCH', `/api/spaces/${space}`, { long_distance: true })).status, 200);
+  await a.put(`/api/spaces/${space}/people/${yael}`, { home: { name: 'Denver', lat: 39.74, lng: -104.99 } });
+  await b.put(`/api/spaces/${space}/people/${riley}`, { home: { name: 'Berlin', lat: 52.52, lng: 13.40 }, timezone: 'Europe/Berlin' });
+  const s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.equal(s.space.long_distance, true);
+  assert.equal(s.space.name, 'Yael & Riley', 'name kept when only the mode changes');
+  const y = s.people.find((p) => p.id === yael), r = s.people.find((p) => p.id === riley);
+  assert.deepEqual([y.home_name, y.home_lat, y.timezone], ['Denver', 39.74, 'America/Denver']);
+  assert.deepEqual([r.home_name, r.home_lng, r.timezone], ['Berlin', 13.40, 'Europe/Berlin']);
+  // A save without `home` keeps it; home: null clears it; a bad position keeps the name only.
+  await a.put(`/api/spaces/${space}/people/${yael}`, { color: '#5B8DEF' });
+  await b.put(`/api/spaces/${space}/people/${riley}`, { home: { name: 'Somewhere', lat: 500, lng: 0 } });
+  await a.req('PATCH', `/api/spaces/${space}`, { name: 'Us two' });
+  const s2 = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.equal(s2.people.find((p) => p.id === yael).home_name, 'Denver');
+  assert.deepEqual(['Somewhere', null], [s2.people.find((p) => p.id === riley).home_name, s2.people.find((p) => p.id === riley).home_lat]);
+  assert.equal(s2.space.long_distance, true, 'mode kept when only the name changes');
+  assert.equal(s2.space.name, 'Us two');
+  await a.put(`/api/spaces/${space}/people/${yael}`, { home: null });
+  assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.people.find((p) => p.id === yael).home_name, null);
+});
+
+test('quick sends: the partner sees what was sent; an unknown one is a plain tap', async () => {
+  const { env, a, b, space } = await couple();
+  await a.post(`/api/spaces/${space}/tap`, { say: 'night' });
+  assert.ok(env.HUB.pokes.some((p) => p.type === 'tap' && p.say === 'night' && p.text === 'Yael says goodnight'));
+  await a.post(`/api/spaces/${space}/tap`, { say: '<script>' });
+  const n = (await b.get('/api/notices')).body.map((x) => x.title).sort();
+  assert.deepEqual(n, ['Yael is thinking of you', 'Yael says goodnight']);
+});
+
+test('yearly milestones: kept, logged when changed, remind on the anniversary at 8 local time', async () => {
+  const { env, a, b, space } = await couple();
+  const mid = 'mmmmmmmm-0100';
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'milestone', title: 'Moved in together', starts_at: '2023-12-18', yearly: true });
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0101`, { kind: 'date', title: 'Not a milestone', starts_at: '2023-12-18', yearly: true });
+  let s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.equal(s.moments.find((m) => m.id === mid).yearly, true);
+  assert.equal(s.moments.find((m) => m.id === 'mmmmmmmm-0101').yearly, false, 'only milestones repeat');
+  await b.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  const fakeFetch = async () => new Response(null, { status: 201 });
+  // 07:00 UTC Dec 18 2026 is 08:00 in Berlin (Riley) and midnight in Denver (Yael).
+  assert.equal(await sendReminders(env, Date.parse('2026-12-18T07:00:00Z'), fakeFetch), 1);
+  assert.equal(await sendReminders(env, Date.parse('2026-12-18T07:00:00Z'), fakeFetch), 0, 'once a year');
+  const n = (await b.get('/api/notices')).body;
+  assert.ok(n.some((x) => x.title === 'Happy anniversary ♥' && x.body === '3 years since Moved in together'));
+  // The same day, its first year: no anniversary yet.
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0102`, { kind: 'milestone', title: 'Got a cat', starts_at: '2026-12-19', yearly: true });
+  assert.equal(await sendReminders(env, Date.parse('2026-12-19T07:00:00Z'), fakeFetch), 0);
+  // A leap-day anniversary comes on Feb 28 in other years.
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0103`, { kind: 'milestone', title: 'Leap wedding', starts_at: '2024-02-29', yearly: true });
+  assert.equal(await sendReminders(env, Date.parse('2027-02-28T07:00:00Z'), fakeFetch), 1);
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'milestone', title: 'Moved in together', starts_at: '2023-12-18', yearly: false });
+  s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.ok(s.edits.some((e) => e.moment_id === mid && e.changes.yearly?.[0] === true && e.changes.yearly?.[1] === false));
+});

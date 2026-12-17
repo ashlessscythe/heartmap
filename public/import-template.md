@@ -48,6 +48,7 @@ My notes:
       "note": "Riley fell twice",       optional
       "sticker": "heart",               optional: heart, star, laugh, cozy, spicy, sparkle, flower or coffee
       "favorite": true,                 optional
+      "yearly": false,                  optional, milestones only: they repeat every year (an anniversary) unless this is false
       "photos": ["https://..."]         optional, links to photos online
     }
   ]

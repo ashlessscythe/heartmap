@@ -1,7 +1,7 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v1';
+const VERSION = 'heartmap-v2';
 const SHELL = [
   '/', '/index.html', '/style.css', '/manifest.json', '/icon.svg', '/icon-192.png',
   '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js',
@@ -59,7 +59,7 @@ self.addEventListener('push', (e) => {
     if (!Array.isArray(list) || !list.length) list = [{ id: 'hm', kind: 'note', title: 'Heartmap', body: 'Something new in your story.' }];
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const n of list.slice(0, 3)) {
-      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', name: n.title.replace(/ is thinking of you$/, '') });
+      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', text: n.title });
       await self.registration.showNotification(n.title, {
         body: n.body || '', tag: n.kind === 'tap' ? 'tap' : n.id, icon: '/icon-192.png', badge: '/icon-192.png',
         data: { url: n.kind === 'reminder' ? '/#/calendar' : '/#/home' }, vibrate: n.kind === 'tap' ? [30, 60, 30, 60, 30] : [40],

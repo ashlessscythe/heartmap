@@ -123,6 +123,61 @@ await shot(A, '11-night');
 await A.click('a[data-tab=us]');
 await A.click('[data-act="theme"][data-t="blush"]');
 
+// Quick send from B: A sees what was sent
+await B.goto(`${BASE}/#/home`);
+await B.click('[data-act="tap"][data-say="night"]');
+await A.waitForSelector('.tap-burst:has-text("Riley says goodnight")', { timeout: 8000 });
+ok(true, 'quick send arrived live with its words');
+
+// A yearly milestone two years ago, three days from now: it counts down on Home
+const ann = new Date(Date.now() + 3 * 86400e3);
+const annDay = `${ann.getFullYear() - 2}-${String(ann.getMonth() + 1).padStart(2, '0')}-${String(ann.getDate()).padStart(2, '0')}`;
+await A.goto(`${BASE}/#/home`);
+await A.click('.fab');
+await A.click('[data-act="kind"][data-k="milestone"]');
+ok(await A.isChecked('input[name=yearly]'), 'milestones repeat every year by default');
+await A.fill('#f-title', 'Moved in together');
+await A.fill('input[name=day]', annDay);
+await A.click('text=Save to our story');
+await A.waitForSelector('text=Every year');
+await B.goto(`${BASE}/#/home`);
+await B.waitForSelector('.anniv:has-text("2 years since Moved in together")', { timeout: 10000 });
+ok((await B.textContent('.anniv .big')).trim() === '3 days', 'anniversary counts down on the partner\'s Home');
+
+// Long distance: A switches it on; each sets a home city and time zone
+await A.goto(`${BASE}/#/us`);
+await A.check('input[data-act="long-distance"]');
+await A.waitForSelector('text=Long distance is on');
+await A.click('[data-act="person"] >> nth=0');
+await A.fill('#person-edit input[name=home]', 'Denver');
+await A.selectOption('#person-edit select[name=timezone]', 'America/Denver');
+await A.click('#person-edit button:has-text("Save")');
+await A.waitForSelector('.item:has-text("Denver")', { timeout: 10000 });
+await B.goto(`${BASE}/#/us`);
+await B.click('[data-act="person"]:has-text("Riley")');
+await B.fill('#person-edit input[name=home]', 'Berlin');
+await B.selectOption('#person-edit select[name=timezone]', 'Europe/Berlin');
+await B.click('#person-edit button:has-text("Save")');
+await B.waitForSelector('.item:has-text("Berlin")', { timeout: 10000 });
+await B.goto(`${BASE}/#/home`);
+await B.waitForSelector('.card.apart .clock >> nth=1');
+const apart = await B.textContent('.card.apart');
+ok(/Denver/.test(apart) && /Berlin/.test(apart), 'both home cities on the long-distance card');
+ok(/time to call|don’t overlap/.test(apart), 'a time to call is suggested');
+ok(/Next visit|Plan a visit/.test(apart), 'next visit or a way to plan one');
+await B.evaluate(() => scrollTo(0, 0));
+await shot(B, '12-long-distance');
+
+// Search
+await A.goto(`${BASE}/#/home`);
+await A.click('a[aria-label="Search moments"]');
+await A.fill('#search-q', 'sora');
+await A.waitForSelector('#search-results a.item:has-text("Dinner at Sora")');
+await A.fill('#search-q', 'did not fall');
+await A.waitForSelector('#search-results a.item:has-text("Ice skating")');
+ok(true, 'search finds moments by title and by comment');
+await shot(A, '13-search');
+
 // Import the template example on A
 const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
 const example = /```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1];

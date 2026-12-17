@@ -4,7 +4,8 @@
 import * as S from './store.js';
 import {
   $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
-  daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid,
+  daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid, timezone, onYear, nextAnniversary, yearsLabel,
+  distanceKm, fmtDistance, clockIn, zoneGap, callWindow,
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 
@@ -22,7 +23,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
 
 // ---------- routing ----------
 
@@ -43,21 +44,22 @@ async function route() {
     return renderSheet();
   }
   closeSheet();
-  tab = TABS[r.name] ? r.name : 'home';
+  tab = TABS[r.name] || r.name === 'search' ? r.name : 'home';
   renderTab();
+  if (tab === 'search') $('#search-q')?.focus({ preventScroll: true });
 }
 addEventListener('hashchange', route);
 
 function renderTab() {
   $$('a', tabs).forEach((a) => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (tab !== 'map') hideMap();
-  const views = { home: viewHome, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs };
+  const views = { home: viewHome, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs, search: viewSearch };
   if (tab === 'map' && app.querySelector('.mapwrap')) return showMap(app, mapOpts());
   app.innerHTML = views[tab]();
   if (tab === 'map') showMap(app, mapOpts());
-  if (tab !== 'map' && tab !== 'us') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
+  if (tab !== 'map' && tab !== 'us' && tab !== 'search') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
   hydratePhotos(app);
-  document.title = `${TABS[tab]} · Heartmap`;
+  document.title = `${TABS[tab] || 'Search'} · Heartmap`;
 }
 
 function renderSheet() {
@@ -182,12 +184,20 @@ function viewHome() {
         ${memory.note ? `<span class="small muted">“${esc(memory.note.slice(0, 80))}”</span>` : ''}
       </span></a>`;
   }
+  const anniv = S.moments().filter((m) => m.kind === 'milestone' && m.yearly).map((m) => ({ m, a: nextAnniversary(m, t) }))
+    .filter((x) => x.a).sort((x, y) => x.a.days - y.a.days)[0];
+  const annivCard = anniv && anniv.a.days <= 60 ? `<a class="card lav anniv" href="#/moment/${esc(anniv.m.id)}" style="text-decoration:none;color:inherit">
+      <p class="eyebrow" style="color:var(--lav-ink)">${anniv.a.days === 0 ? 'Today ♥' : 'Anniversary'}</p>
+      <p class="big" style="font-size:32px">${anniv.a.days === 0 ? `${esc(yearsLabel(anniv.a.years))}!` : anniv.a.days === 1 ? 'Tomorrow' : `${anniv.a.days} days`}</p>
+      <p>${esc(yearsLabel(anniv.a.years))} since ${esc(anniv.m.title)} · ${esc(fmtDay(anniv.a.day, { weekday: true }))}</p></a>` : '';
   const invite = partner && !partner.joined
     ? `<div class="banner">${avatar(partner)}<p>${esc(partner.display_name)} hasn't joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
   return `<section class="page">
-    <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
-    ${invite}${nextCard}${memoryCard}
+    <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
+      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
+    ${invite}${S.state.space?.long_distance ? apartCard() : ''}${nextCard}${annivCard}${memoryCard}
     <button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
+    <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>
     <div class="card"><h3>Recent moments</h3>
       ${past.length ? `<div class="list">${past.slice(0, 6).map((m) => momentRow(m)).join('')}</div>`
         : `<div class="empty"><p>Log your first date, trip or milestone and it shows up here, on the calendar and on your map.</p>
@@ -196,12 +206,37 @@ function viewHome() {
   </section>`;
 }
 
-async function sendTap() {
+const QUICK = [['miss', 'Miss you'], ['hug', 'Big hug'], ['morning', 'Good morning'], ['night', 'Goodnight']];
+
+/** Long-distance mode: both clocks, how far apart, the next visit and a good time to call. */
+function apartCard() {
+  const me = S.state.people[S.state.meId], them = S.partner();
+  if (!me || !them) return '';
+  const tzMe = me.timezone || timezone(), tzThem = them.timezone || tzMe;
+  const now = new Date();
+  const gap = zoneGap(tzMe, tzThem, now);
+  const far = me.home_lat != null && them.home_lat != null ? distanceKm({ lat: me.home_lat, lng: me.home_lng }, { lat: them.home_lat, lng: them.home_lng }) : null;
+  const visit = upcoming().find((m) => m.kind === 'trip');
+  const win = gap ? callWindow([tzMe, tzThem], now) : null;
+  const t = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const call = !gap ? '' : !win ? 'Your waking hours don’t overlap today.'
+    : win.now ? `Good time to call now, until ${t(win.end)}` : `Best time to call: ${t(win.start)} – ${t(win.end)} your time`;
+  const clock = (p, tz) => `<div class="clock">${avatar(p)}<span><b>${esc(clockIn(tz, now))}</b><small>${esc(p.home_name || tz.split('/').pop().replace(/_/g, ' '))}</small></span></div>`;
+  return `<div class="card apart">
+    <div class="clocks">${clock(me, tzMe)}<span class="apart-mid">${far != null ? esc(fmtDistance(far)) : gap ? `${gap > 0 ? '+' : ''}${gap}h` : '♥'}</span>${clock(them, tzThem)}</div>
+    ${call ? `<p class="small">${icon('clock', 16)} ${esc(call)}</p>` : ''}
+    ${visit ? `<a class="small" href="#/moment/${esc(visit.id)}"><b>Next visit: ${esc(countdown(visit).toLowerCase() === 'today' ? 'today!' : `in ${countdown(visit).toLowerCase()}`)}</b> · ${esc(visit.title)}</a>`
+      : '<button class="btn quiet" data-act="log" data-kind="trip" style="align-self:flex-start;min-height:36px">Plan a visit</button>'}
+    ${me.home_name && them.home_name ? '' : '<a class="small muted" href="#/us">Add both home cities in Us to see how far apart you are.</a>'}
+  </div>`;
+}
+
+async function sendTap(say) {
   const p = S.partner();
   if (!S.state.online) return toast('You are offline. Taps need a connection.');
   buzz([20, 40, 20]);
   try {
-    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`);
+    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`, say ? { say } : undefined);
     toast(r.to ? `Sent to ${p?.display_name || 'your person'} ♥` : `${p?.display_name || 'They'} will feel it once they join.`);
   } catch (e) { toast(e.message); }
 }
@@ -209,7 +244,7 @@ function receiveTap(msg) {
   buzz([30, 60, 30, 60, 30]);
   const el = document.createElement('div');
   el.className = 'tap-burst';
-  el.innerHTML = `${icon('heart', 160, 'fill="currentColor"')}<p>${esc(msg.name)} is thinking of you</p>`;
+  el.innerHTML = `${icon('heart', 160, 'fill="currentColor"')}<p>${esc(msg.text || `${msg.name} is thinking of you`)}</p>`;
   document.body.append(el);
   setTimeout(() => el.remove(), 1800);
 }
@@ -230,6 +265,16 @@ function viewCalendar() {
       byDay.get(k).push(mo);
     }
   }
+  const annivs = new Map();
+  for (const mo of S.moments()) {
+    if (mo.kind !== 'milestone' || !mo.yearly || Number(dayOf(mo).slice(0, 4)) >= y) continue;
+    const k = onYear(mo, y);
+    if (Number(k.slice(5, 7)) !== m + 1) continue;
+    if (!annivs.has(k)) annivs.set(k, []);
+    annivs.get(k).push(mo);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(mo);
+  }
   const cells = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w, i) => `<span class="wk" aria-hidden="true">${w}</span>`);
   for (let i = 0; i < first.getDay(); i++) cells.push('<span></span>');
   for (let d = 1; d <= days; d++) {
@@ -240,23 +285,60 @@ function viewCalendar() {
       aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}">
       <span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
   }
-  const dayList = (byDay.get(sel) || []).sort(byStart);
+  const selAnniv = annivs.get(sel) || [];
+  const dayList = (byDay.get(sel) || []).filter((x) => !selAnniv.includes(x)).sort(byStart);
   const up = upcoming().slice(0, 5);
   return `<section class="page">
     <header class="top">
       <button class="icon-btn" data-act="month" data-d="-1" aria-label="Previous month">${icon('back', 20)}</button>
       <h2 style="flex:1;text-align:center">${MONTHS[m]}${y !== now.getFullYear() ? ` ${y}` : ''}</h2>
       <button class="icon-btn" data-act="month" data-d="1" aria-label="Next month">${icon('back', 20, 'style="transform:rotate(180deg)"')}</button>
+      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>
     </header>
     <div class="legend">${Object.values(KINDS).map((k) => `<span><i style="background:${k.color}"></i>${k.label}s</span>`).join('')}</div>
     <div class="cal">${cells.join('')}</div>
     <div class="card"><div class="row"><h3 class="grow">${esc(fmtDay(sel, { weekday: true }))}</h3>
       <button class="btn quiet" data-act="log" data-day="${sel}">${icon('plus', 18)} Add</button></div>
-      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false })).join('')}</div>` : '<p class="muted small">Nothing on this day.</p>'}
+      ${selAnniv.map((x) => `<a class="item" href="#/moment/${esc(x.id)}">${icon('heart', 18, 'style="color:var(--rose)"')}<span class="grow"><span class="t">${esc(yearsLabel(Number(sel.slice(0, 4)) - Number(dayOf(x).slice(0, 4))))} since ${esc(x.title)}</span></span></a>`).join('')}
+      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false })).join('')}</div>` : selAnniv.length ? '' : '<p class="muted small">Nothing on this day.</p>'}
     </div>
     ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
   </section>`;
 }
+
+// ---------- Search ----------
+
+const fold = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Every word must match somewhere: title, place, note, kind, who was there, comments or the date. */
+function searchMoments(text) {
+  const words = fold(text).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const comments = Object.values(S.state.comments).filter((c) => !c.deleted);
+  return S.moments().filter((m) => {
+    const hay = fold([m.title, m.place_name, m.note, KINDS[m.kind]?.label, ...(m.with || []).map(nameOf),
+      ...comments.filter((c) => c.moment_id === m.id).map((c) => c.body), fmtDay(dayOf(m), { year: true }), MONTHS[parseDay(dayOf(m)).getMonth()], dayOf(m)].join(' '));
+    return words.every((w) => hay.includes(w));
+  }).sort((a, b) => byStart(b, a));
+}
+function searchResults() {
+  if (!ui.search.trim()) return '<p class="muted small">Try a place, a name, a word from a note, or a month like “june 2024”.</p>';
+  const list = searchMoments(ui.search);
+  return list.length ? `<p class="small muted">${plural(list.length, 'moment')}</p><div class="list">${list.slice(0, 100).map((m) => momentRow(m)).join('')}</div>`
+    : '<p class="muted small">Nothing matches that.</p>';
+}
+function viewSearch() {
+  return `<section class="page">
+    <header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
+      <input type="search" id="search-q" class="grow" value="${esc(ui.search)}" placeholder="Search your moments" aria-label="Search your moments" enterkeyhint="search" autocomplete="off"></header>
+    <div class="card" id="search-results">${searchResults()}</div>
+  </section>`;
+}
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'search-q') return;
+  ui.search = e.target.value;
+  $('#search-results').innerHTML = searchResults();
+  hydratePhotos($('#search-results'));
+});
 
 // ---------- Map ----------
 
@@ -347,8 +429,9 @@ function viewUs() {
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
     <div class="card"><h3>People</h3><div class="list">
       ${ppl.map((p) => `<button class="item" data-act="person" data-id="${esc(p.id)}">${avatar(p, 'lg')}
-        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.joined ? 'Joined' : 'Not joined yet'}${p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
-    </div><div id="person-edit"></div></div>
+        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
+    </div><div id="person-edit"></div>
+    ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     ${partner && !partner.joined ? `<div class="card pink"><h3>Invite ${esc(partner.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared.</p>
       ${ui.invite ? `<p class="code" aria-label="Invite code">${esc(ui.invite.slice(0, 4))}-${esc(ui.invite.slice(4))}</p>
@@ -388,9 +471,19 @@ function viewUs() {
 function personForm(p) {
   return `<form data-form="person" data-id="${esc(p.id)}" class="card lav" style="margin-top:8px">
     <label class="f">Name<input type="text" name="name" value="${esc(p.display_name)}" maxlength="40" required></label>
+    <label class="f">Home city<input type="text" name="home" value="${esc(p.home_name || '')}" maxlength="160" placeholder="Denver" autocomplete="off"></label>
+    <label class="f">Time zone<select name="timezone">${zoneOptions(p.timezone)}</select></label>
     <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
     <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
   </form>`;
+}
+
+function zoneOptions(current) {
+  let zones = [];
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch { /* older browsers */ }
+  const here = timezone();
+  const list = [...new Set([current, here, ...zones].filter(Boolean))].sort();
+  return list.map((z) => `<option value="${esc(z)}" ${z === (current || here) ? 'selected' : ''}>${esc(z.replace(/_/g, ' '))}${z === here ? ' (this device)' : ''}</option>`).join('');
 }
 
 function importResultHtml(r) {
@@ -433,6 +526,7 @@ function viewMoment(m) {
     <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
     <div class="facts">
       <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}</span></div>
+      ${m.kind === 'milestone' && m.yearly && nextAnniversary(m) ? `<div class="row">${icon('heart', 20)}<span>Every year · ${esc(yearsLabel(nextAnniversary(m).years))} ${nextAnniversary(m).days === 0 ? 'today' : `on ${esc(fmtDay(nextAnniversary(m).day))}`}</span></div>` : ''}
       ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
     </div>
@@ -453,7 +547,7 @@ function editedLine(m) {
   if (!last) return '';
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
-const FIELD = { title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+const FIELD = { yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
@@ -499,10 +593,10 @@ function newForm(m) {
   pendingKind = pendingDay = null;
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', sticker: m.sticker,
-    note: m.note || '', favorite: m.favorite, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
+    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     files: [], removed: [], kindTouched: true,
   } : {
-    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false,
+    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false, yearly: true,
     with: S.people().map((p) => p.id), place: null, files: [], removed: [], kindTouched: !!kind,
   };
 }
@@ -524,6 +618,7 @@ function viewForm() {
     <div class="two"><label class="f">${f.kind === 'trip' ? 'From' : 'Day'}<input type="date" name="day" value="${esc(f.day)}" required></label>
       ${f.kind === 'trip' ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
         : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
+    ${f.kind === 'milestone' ? `<label class="switch"><span>Repeats every year<small class="d" style="display:block;font-weight:600">Counts down on Home and reminds you both on the day</small></span><input type="checkbox" name="yearly" ${f.yearly ? 'checked' : ''}></label>` : ''}
     ${S.people().length > 1 ? `<fieldset class="f"><legend>Who was there?</legend><div class="chips">${S.people().map((p) =>
       `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
     <fieldset class="f"><legend>Pick a sticker</legend><div class="stickers">${Object.keys(STICKERS).map((s) =>
@@ -564,6 +659,7 @@ function readForm() {
   if (d.has('time')) f.time = d.get('time') || '';
   if (d.has('end')) f.end = d.get('end') || '';
   f.note = d.get('note') ?? f.note;
+  if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
 }
 const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
 
@@ -594,7 +690,7 @@ async function saveForm() {
   const id = await S.saveMoment({
     id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: f.kind !== 'trip' && f.time ? `${f.day}T${f.time}` : f.day,
     ends_at: f.kind === 'trip' && f.end ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
-    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with,
+    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly,
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
   const files = f.files;
@@ -697,7 +793,7 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
-    case 'tap': sendTap(); break;
+    case 'tap': sendTap(el.dataset.say); break;
     case 'day': ui.cal.sel = el.dataset.day; renderTab(); break;
     case 'month': {
       const d = new Date(ui.cal.y, ui.cal.m + Number(el.dataset.d), 1);
@@ -822,6 +918,9 @@ document.addEventListener('change', async (e) => {
   } else if (act === 'import-file' && el.files[0]) {
     await previewImport(el.files[0]);
     el.value = '';
+  } else if (act === 'long-distance') {
+    try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { long_distance: el.checked }); await S.sync(); toast(el.checked ? 'Long distance is on. See Home.' : 'Long distance is off'); }
+    catch (err) { el.checked = !el.checked; toast(err.message); }
   } else if (act === 'push') {
     try { await setPush(el.checked); toast(el.checked ? 'Notifications on' : 'Notifications off'); }
     catch (err) { el.checked = !el.checked; toast(err.message, 4000); }
@@ -875,8 +974,21 @@ document.addEventListener('submit', async (e) => {
       renderSheet();
     }
     if (kind === 'person') {
-      await S.api('PUT', `/api/spaces/${S.state.spaceId}/people/${form.dataset.id}`, { name: d.get('name'), color: d.get('color') });
+      const p = S.state.people[form.dataset.id];
+      const homeText = String(d.get('home') || '').trim();
+      const update = { name: d.get('name'), color: d.get('color'), timezone: d.get('timezone') };
+      if (homeText !== (p.home_name || '')) {
+        update.home = null;
+        if (homeText) {
+          const hit = await S.api('GET', `/api/geo?q=${encodeURIComponent(homeText)}`).then((l) => l[0]).catch(() => null);
+          update.home = { name: homeText, lat: hit?.lat ?? null, lng: hit?.lng ?? null };
+          if (!hit) toast('Couldn’t find that city on the map; saved the name.', 3500);
+        }
+      }
+      await S.api('PUT', `/api/spaces/${S.state.spaceId}/people/${form.dataset.id}`, update);
+      form.remove();
       await S.sync();
+      if (tab === 'us') renderTab();
     }
   } catch (ex) {
     if (err) err.textContent = ex.message; else toast(ex.message);

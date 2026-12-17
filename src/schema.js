@@ -48,3 +48,15 @@ CREATE INDEX IF NOT EXISTS notices_account ON notices(account_id, seen);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
+
+// Columns added after the first deploy. ALTER TABLE has no IF NOT EXISTS, so each one is tried and a
+// "duplicate column" error means it is already there.
+export const MIGRATIONS = [
+  // Long-distance mode: show both clocks, the distance between homes, a visit countdown and a good time to call.
+  'ALTER TABLE spaces ADD COLUMN long_distance INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE people ADD COLUMN home_name TEXT',
+  'ALTER TABLE people ADD COLUMN home_lat REAL',
+  'ALTER TABLE people ADD COLUMN home_lng REAL',
+  // A milestone that comes round every year (an anniversary): counts down on Home and gets a reminder on the day.
+  'ALTER TABLE moments ADD COLUMN yearly INTEGER NOT NULL DEFAULT 0',
+];

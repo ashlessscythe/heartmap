@@ -44,6 +44,8 @@ const PATHS = {
   trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   cloud: '<path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
 };
 export const icon = (name, size = 22, extra = '') =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${PATHS[name] || ''}</svg>`;
@@ -85,6 +87,68 @@ export function countdown(m) {
   return n === 1 ? 'Tomorrow' : `${n} days`;
 }
 export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+// ---- anniversaries (yearly milestones) ----
+/** The day a yearly moment falls on in a year (Feb 29 becomes Feb 28 in other years). */
+export function onYear(m, year) {
+  const md = dayOf(m).slice(5);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return `${year}-${md === '02-29' && !leap ? '02-28' : md}`;
+}
+/** The next time a yearly moment comes round, today included: { day, years, days }. Null before its first year. */
+export function nextAnniversary(m, from = today()) {
+  const start = Number(dayOf(m).slice(0, 4)), y = Number(from.slice(0, 4));
+  let day = onYear(m, y);
+  if (day < from) day = onYear(m, y + 1);
+  const years = Number(day.slice(0, 4)) - start;
+  return years >= 1 ? { day, years, days: daysBetween(from, day) } : null;
+}
+export const yearsLabel = (n) => (n === 1 ? '1 year' : `${n} years`);
+
+// ---- long distance ----
+/** Great-circle distance in km. */
+export function distanceKm(a, b) {
+  const r = (x) => (x * Math.PI) / 180;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+const MILES = /-(US|GB|LR|MM)$/i.test(navigator.language || '');
+export function fmtDistance(km) {
+  const n = MILES ? km / 1.609344 : km;
+  return `${n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString()} ${MILES ? 'mi' : 'km'}`;
+}
+/** The hour (0-23) and minute it is at `at` in a time zone. */
+export function hourIn(tz, at = new Date()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en', { timeZone: tz, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(at).map((x) => [x.type, x.value]));
+  return Number(p.hour) + Number(p.minute) / 60;
+}
+export const clockIn = (tz, at = new Date()) => at.toLocaleTimeString(undefined, { timeZone: tz, hour: 'numeric', minute: '2-digit' });
+/** Hours difference between two zones right now, e.g. +7 or -1.5. */
+export function zoneGap(tzA, tzB, at = new Date()) {
+  const off = (tz) => { const d = new Date(at.toLocaleString('en-US', { timeZone: tz })); return d.getTime(); };
+  return Math.round((off(tzB) - off(tzA)) / 1800e3) / 2;
+}
+/**
+ * When both people are awake (8 am to 10 pm where each is), over the next day, in half hours.
+ * { now: true } if it's a good time now; otherwise { start, end } Dates of the next window; null if they never overlap.
+ */
+export function callWindow(zones, from = new Date(), awake = [8, 22]) {
+  const ok = (t) => zones.every((tz) => { const h = hourIn(tz, t); return h >= awake[0] && h < awake[1]; });
+  const t0 = new Date(Math.ceil(from.getTime() / 1800e3) * 1800e3);
+  if (ok(from)) {
+    let end = t0;
+    while (ok(end) && end - from < 86400e3) end = new Date(end.getTime() + 1800e3);
+    return { now: true, end };
+  }
+  for (let i = 0; i < 48; i++) {
+    const t = new Date(t0.getTime() + i * 1800e3);
+    if (!ok(t)) continue;
+    let end = t;
+    while (ok(new Date(end.getTime() + 1800e3)) && end - t < 86400e3) end = new Date(end.getTime() + 1800e3);
+    return { now: false, start: t, end: new Date(end.getTime() + 1800e3) };
+  }
+  return null;
+}
 
 export function toast(text, ms = 2600) {
   const t = document.createElement('div');

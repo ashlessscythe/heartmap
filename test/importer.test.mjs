@@ -46,3 +46,18 @@ test('toExport writes the import format', () => {
   assert.deepEqual(out.moments[0], { date: '2026-05-01', end_date: '2026-05-06', kind: 'trip', title: 'Lisbon', place: 'Lisbon', lat: 38.7, lng: -9.1, with: ['Yael'], favorite: true, photos: ['https://x.test/a.jpg'] });
   assert.equal(checkFile(out).errors.length, 0);
 });
+
+test('import: milestones repeat yearly unless the file says no; export keeps that', async () => {
+  const { checkFile, toExport } = await import('../src/importer.js');
+  const c = checkFile({ version: 1, people: [], moments: [
+    { date: '2020-05-01', kind: 'milestone', title: 'First date' },
+    { date: '2021-05-01', kind: 'milestone', title: 'Graduated', yearly: false },
+    { date: '2021-05-02', kind: 'date', title: 'Skating', yearly: true },
+  ] });
+  assert.deepEqual(c.moments.map((m) => m.yearly), [true, false, false]);
+  const out = toExport({ space: { name: 'x', shape: 'two' }, people: [], photos: [], moments: [
+    { id: '1', kind: 'milestone', title: 'A', starts_at: '2020-01-01', yearly: 1 },
+    { id: '2', kind: 'milestone', title: 'B', starts_at: '2020-01-01', yearly: 0 },
+  ] });
+  assert.deepEqual(out.moments.map((m) => m.yearly), [undefined, false]);
+});

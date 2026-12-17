@@ -2,7 +2,7 @@
 // This worker is the only API: device accounts, spaces and people, moments, photos (R2), sync, taps and reminders
 // (Web Push), import and export. Everything else is the PWA in public/, served as static assets.
 
-import { SCHEMA } from './schema.js';
+import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
 import { checkFile, planImport, toExport, dedupeKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
@@ -16,6 +16,14 @@ const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF'
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
+/** Quick sends beside "Send a tap": what the other phone shows. */
+export const SAYS = {
+  tap: ['is thinking of you', 'Tap to send one back.'],
+  miss: ['misses you', 'Send one back?'],
+  hug: ['sends a big hug', 'Squeeze ♥'],
+  morning: ['says good morning', 'Have a lovely day.'],
+  night: ['says goodnight', 'Sleep well ♥'],
+};
 
 export class HttpError extends Error {
   constructor(status, msg) { super(msg); this.status = status; }
@@ -57,6 +65,9 @@ function ensureSchema(env) {
   schemaReady ??= (async () => {
     const stmts = SCHEMA.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n').split(';').map((s) => s.trim()).filter(Boolean);
     for (const s of stmts) await env.DB.prepare(s).run();
+    for (const s of MIGRATIONS) {
+      try { await env.DB.prepare(s).run(); } catch (e) { if (!/duplicate column/i.test(String(e?.message || e))) throw e; }
+    }
   })().catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -104,6 +115,14 @@ function cleanText(v, max) {
   if (typeof v !== 'string') fail(400, 'Expected text.');
   const s = v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim();
   return s ? s.slice(0, max) : null;
+}
+/** A home city: { name, lat, lng } with an optional position, or null to clear it. */
+function cleanHome(h) {
+  if (h == null) return { name: null, lat: null, lng: null };
+  const name = cleanText(h.name, LIMITS.place);
+  if (!name) return { name: null, lat: null, lng: null };
+  const ok = typeof h.lat === 'number' && typeof h.lng === 'number' && Math.abs(h.lat) <= 90 && Math.abs(h.lng) <= 180;
+  return { name, lat: ok ? h.lat : null, lng: ok ? h.lng : null };
 }
 const cleanColor = (c, fallback) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c.toUpperCase() : fallback);
 
@@ -199,6 +218,24 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
       }, fetchImpl);
     }
   }
+  // Anniversaries: yearly milestones, on the same month and day, from the first year after.
+  const mds = [-1, 0, 1].map((o) => day(o).slice(5));
+  const yearly = await all(env, `SELECT id, space_id, title, starts_at FROM moments WHERE deleted = 0 AND kind = 'milestone' AND yearly = 1
+    AND (substr(starts_at, 6, 5) IN (?, ?, ?) OR substr(starts_at, 6, 5) = '02-29')`, ...mds);
+  for (const m of yearly) {
+    const people = await all(env, 'SELECT account_id, timezone FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL', m.space_id);
+    for (const p of people) {
+      const { date, hour } = localNow(validTimezone(p.timezone) ? p.timezone : 'UTC', now);
+      const years = Number(date.slice(0, 4)) - Number(m.starts_at.slice(0, 4));
+      const y = Number(date.slice(0, 4)), leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      const md = m.starts_at.slice(5, 10) === '02-29' && !leap ? '02-28' : m.starts_at.slice(5, 10);
+      if (hour !== 8 || years < 1 || date.slice(5) !== md) continue;
+      sent += await notify(env, [p.account_id], {
+        id: `remind:${m.id}:${date.slice(0, 4)}`, space_id: m.space_id, kind: 'reminder', title: 'Happy anniversary ♥',
+        body: `${years === 1 ? '1 year' : `${years} years`} since ${m.title}`,
+      }, fetchImpl);
+    }
+  }
   return sent;
 }
 
@@ -222,16 +259,18 @@ function cleanMoment(b, people) {
     kind, title, starts_at: starts, ends_at: ends, lat, lng,
     place_name: cleanText(b.place_name, LIMITS.place), note: cleanText(b.note, LIMITS.note),
     sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
+    yearly: kind === 'milestone' && b.yearly ? 1 : 0,
   };
 }
 
-const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite'];
+const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly'];
 const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
 /** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
 export function diffMoment(old, m) {
   const out = {};
   for (const f of EDIT_FIELDS) {
-    const a = f === 'favorite' ? !!old[f] : old[f] ?? null, b = f === 'favorite' ? !!m[f] : m[f] ?? null;
+    const flag = f === 'favorite' || f === 'yearly';
+    const a = flag ? !!old[f] : old[f] ?? null, b = flag ? !!m[f] : m[f] ?? null;
     if (a !== b) out[f] = [clip(a), clip(b)];
   }
   if (!out.place_name && (old.lat !== m.lat || old.lng !== m.lng)) out.pin = [old.lat != null, m.lat != null];
@@ -256,12 +295,12 @@ async function saveMoment(env, space, me, mid, b) {
   const now = Date.now();
   await env.DB.batch([
     logEdit(env, space, mid, me.id, changes ? 'edited' : 'created', changes || {}, now, rev),
-    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, written_by, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, written_by, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
         lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
-        favorite = excluded.favorite, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, existing?.written_by || me.id, rev, now),
+        favorite = excluded.favorite, yearly = excluded.yearly, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, existing?.written_by || me.id, rev, now),
     q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
     ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
   ]);
@@ -314,19 +353,19 @@ async function savePhoto(env, space, me, request) {
 
 async function syncSince(env, space, since) {
   const live = since > 0 ? '' : ' AND deleted = 0';
-  const s = await first(env, 'SELECT id, name, shape, rev, created_at FROM spaces WHERE id = ?', space);
+  const s = await first(env, 'SELECT id, name, shape, long_distance, rev, created_at FROM spaces WHERE id = ?', space);
   const [people, moments, photos, edits, comments] = await Promise.all([
-    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, timezone, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
-    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, space, since),
     all(env, `SELECT id, moment_id, r2_key IS NOT NULL AS stored, url, width, height, taken_at, rev, deleted FROM photos WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, 'SELECT id, moment_id, person_id, action, changes, at, rev FROM moment_edits WHERE space_id = ? AND rev > ? ORDER BY at', space, since),
     all(env, `SELECT id, moment_id, person_id, body, created_at, edited, rev, deleted FROM comments WHERE space_id = ? AND rev > ?${live}`, space, since),
   ]);
   return {
-    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, created_at: s.created_at },
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, created_at: s.created_at },
     people: people.map((p) => ({ ...p, joined: !!p.joined, deleted: !!p.deleted })),
-    moments: moments.map(({ with_ids, ...m }) => ({ ...m, favorite: !!m.favorite, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    moments: moments.map(({ with_ids, ...m }) => ({ ...m, favorite: !!m.favorite, yearly: !!m.yearly, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: photos.map((p) => ({ ...p, stored: !!p.stored, deleted: !!p.deleted })),
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
     comments: comments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
@@ -359,9 +398,9 @@ async function importFile(env, space, me, accountId, data, dry) {
   const stmts = [q(env, 'INSERT INTO import_batches (id, space_id, account_id, created_at, count) VALUES (?, ?, ?, ?, ?)', batch, space, accountId, now, plan.add.length)];
   for (const m of plan.add) {
     const mid = uid();
-    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, written_by, import_batch, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
-    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, me.id, batch, rev, now));
+    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, written_by, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
+    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, me.id, batch, rev, now));
     for (const p of m.withIds) stmts.push(q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p));
     for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
   }
@@ -526,18 +565,22 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'sync' && method === 'GET') return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0)));
   if (rest.length === 0 && method === 'PATCH') {
     const b = await body(request);
-    const name = cleanText(b.name, 60) || fail(400, 'Give your space a name.');
+    const s = await first(env, 'SELECT name, long_distance FROM spaces WHERE id = ?', space);
+    const name = 'name' in b ? cleanText(b.name, 60) || fail(400, 'Give your space a name.') : s.name;
+    const ld = 'long_distance' in b ? (b.long_distance ? 1 : 0) : s.long_distance;
     const rev = await bump(env, space);
-    await run(env, 'UPDATE spaces SET name = ? WHERE id = ?', name, space);
+    await run(env, 'UPDATE spaces SET name = ?, long_distance = ? WHERE id = ?', name, ld, space);
     return changed(rev);
   }
   if (rest[0] === 'people' && rest[1] && method === 'PUT') {
     const b = await body(request);
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
+    const home = 'home' in b ? cleanHome(b.home) : { name: p.home_name, lat: p.home_lat, lng: p.home_lng };
     const rev = await bump(env, space);
-    await run(env, 'UPDATE people SET display_name = ?, color = ?, timezone = ?, rev = ?, updated_at = ? WHERE id = ?',
-      cleanText(b.name, LIMITS.name) || p.display_name, cleanColor(b.color, p.color), validTimezone(b.timezone) ? b.timezone : p.timezone, rev, Date.now(), p.id);
+    await run(env, 'UPDATE people SET display_name = ?, color = ?, timezone = ?, home_name = ?, home_lat = ?, home_lng = ?, rev = ?, updated_at = ? WHERE id = ?',
+      cleanText(b.name, LIMITS.name) || p.display_name, cleanColor(b.color, p.color), validTimezone(b.timezone) ? b.timezone : p.timezone,
+      home.name, home.lat, home.lng, rev, Date.now(), p.id);
     return changed(rev);
   }
   if (rest[0] === 'people' && !rest[1] && method === 'POST') {
@@ -618,8 +661,12 @@ async function api(request, env, ctx, url) {
     const recent = await first(env, "SELECT COUNT(*) AS n FROM notices WHERE kind = 'tap' AND space_id = ? AND id LIKE ? AND created_at > ?", space, `tap:${person.id}:%`, Date.now() - 60e3);
     if (recent.n >= 10) fail(429, 'Easy, tiger. Try again in a minute.');
     const to = await otherAccounts(env, space, me.accountId);
-    poke(env, ctx, space, { type: 'tap', from: person.id, name: person.display_name, except: me.accountId });
-    await notify(env, to, { id: `tap:${person.id}:${Date.now()}:${randomToken(6)}`, space_id: space, kind: 'tap', title: `${person.display_name} is thinking of you`, body: 'Tap to send one back.' }, fetch, ctx);
+    const b = await body(request, 2e3);
+    const say = SAYS[b.say] ? b.say : 'tap';
+    const [line, sub] = SAYS[say];
+    const text = `${person.display_name} ${line}`;
+    poke(env, ctx, space, { type: 'tap', say, from: person.id, name: person.display_name, text, except: me.accountId });
+    await notify(env, to, { id: `tap:${person.id}:${Date.now()}:${randomToken(6)}`, space_id: space, kind: 'tap', title: text, body: sub }, fetch, ctx);
     return json({ to: to.length });
   }
   if (rest[0] === 'export' && method === 'GET') {
