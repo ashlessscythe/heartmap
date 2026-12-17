@@ -55,7 +55,20 @@ function persist() {
 
 export const people = () => Object.values(state.people).filter((p) => !p.deleted);
 export const me = () => state.people[state.meId];
-export const others = () => people().filter((p) => p.id !== state.meId);
+/** The real people besides you (not profiles on this phone). */
+export const others = () => people().filter((p) => p.id !== state.meId && !p.local);
+/** Profiles that live on this phone: a solo journal's selves, headmates, companions. */
+export const profiles = () => people().filter((p) => p.local);
+/** Who is writing on this device: you, or one of the profiles. */
+export function actingId() {
+  const id = localStorage.getItem(`heartmap-as:${state.spaceId}`);
+  return id && state.people[id]?.local && !state.people[id].deleted ? id : state.meId;
+}
+export function setActing(id) {
+  if (id && id !== state.meId) localStorage.setItem(`heartmap-as:${state.spaceId}`, id);
+  else localStorage.removeItem(`heartmap-as:${state.spaceId}`);
+  emit('change');
+}
 /** The other person, in a space of two; null in a circle. */
 export const partner = () => (others().length === 1 ? others()[0] : null);
 export const isCircle = () => others().length > 1;
@@ -68,9 +81,10 @@ export const allPhotos = () => Object.values(state.photos).filter((p) => !p.dele
 // ---------- API ----------
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-export async function api(method, path, body, { raw = false } = {}) {
+export async function api(method, path, body, { raw = false, as = null } = {}) {
   const headers = {};
   if (state.token) headers.authorization = `Bearer ${state.token}`;
+  if (as && as !== state.meId) headers['x-heartmap-as'] = as;
   let payload = body;
   if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   let r;
@@ -127,9 +141,9 @@ export async function loadMe() {
   return r;
 }
 
-export async function createSpace({ myName, names }) {
+export async function createSpace({ myName, names, local = [] }) {
   await newAccount();
-  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, others: names.map((name) => ({ name })) });
+  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, others: [...names.map((name) => ({ name })), ...local.map((name) => ({ name, local: true }))] });
   await loadMe();
   return r;
 }
@@ -183,6 +197,7 @@ export function sync() {
 // ---------- outbox: every change is saved here first, then sent ----------
 
 async function queue(op) {
+  op.as = actingId();
   await outboxAdd(op);
   state.pending++;
   persist();
@@ -220,17 +235,18 @@ export function flush() {
 
 async function send(op) {
   const base = `/api/spaces/${op.space}`;
-  if (op.type === 'moment') return api('PUT', `${base}/moments/${op.id}`, op.body);
-  if (op.type === 'deleteMoment') return api('DELETE', `${base}/moments/${op.id}`);
-  if (op.type === 'deletePhoto') return api('DELETE', `${base}/photos/${op.id}`);
-  if (op.type === 'comment') return api('PUT', `${base}/comments/${op.id}`, op.body);
-  if (op.type === 'deleteComment') return api('DELETE', `${base}/comments/${op.id}`);
+  const o = { as: op.as };
+  if (op.type === 'moment') return api('PUT', `${base}/moments/${op.id}`, op.body, o);
+  if (op.type === 'deleteMoment') return api('DELETE', `${base}/moments/${op.id}`, undefined, o);
+  if (op.type === 'deletePhoto') return api('DELETE', `${base}/photos/${op.id}`, undefined, o);
+  if (op.type === 'comment') return api('PUT', `${base}/comments/${op.id}`, op.body, o);
+  if (op.type === 'deleteComment') return api('DELETE', `${base}/comments/${op.id}`, undefined, o);
   if (op.type === 'photo') {
     const f = new FormData();
     for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
-    const r = await api('POST', `${base}/photos`, f);
+    const r = await api('POST', `${base}/photos`, f, o);
     const cache = await caches.open('heartmap-photos').catch(() => null);
     if (cache) {
       await cache.put(photoKey(op.id, 'f'), new Response(op.full));
@@ -248,7 +264,7 @@ export async function saveMoment(m) {
     favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private,
   };
   const old = state.moments[id];
-  state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || state.meId, deleted: false, pending: true };
+  state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || actingId(), deleted: false, pending: true };
   await queue({ type: 'moment', space: state.spaceId, id, body });
   return id;
 }
@@ -258,7 +274,7 @@ export async function deleteMoment(id) {
 }
 export async function saveComment(momentId, body, id = uid()) {
   const old = state.comments[id];
-  state.comments[id] = { ...old, id, moment_id: momentId, person_id: state.meId, body, created_at: old?.created_at || Date.now(), edited: !!old, deleted: false, pending: true };
+  state.comments[id] = { ...old, id, moment_id: momentId, person_id: actingId(), body, created_at: old?.created_at || Date.now(), edited: !!old, deleted: false, pending: true };
   await queue({ type: 'comment', space: state.spaceId, id, body: { moment_id: momentId, body } });
 }
 export async function deleteComment(id) {
@@ -346,5 +362,6 @@ export async function signOutHere() {
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
   await caches.delete('heartmap-photos').catch(() => {});
+  localStorage.removeItem('heartmap-lock');
   location.replace('/');
 }

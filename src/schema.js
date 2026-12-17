@@ -64,4 +64,7 @@ export const MIGRATIONS = [
   'ALTER TABLE moments ADD COLUMN yearly INTEGER NOT NULL DEFAULT 0',
   // Circles: a private moment is seen only by who was there (and whoever wrote it).
   'ALTER TABLE moments ADD COLUMN private INTEGER NOT NULL DEFAULT 0',
+  // Profiles on one phone (a solo journal's moods, headmates, companions): people who never join with their own
+  // account; anyone in the space can write as them.
+  'ALTER TABLE people ADD COLUMN local INTEGER NOT NULL DEFAULT 0',
 ];

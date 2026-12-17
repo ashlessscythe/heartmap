@@ -257,3 +257,14 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 /* circles */
 .tap-to { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; color: var(--muted); }
 .tap-to select { width: auto; min-height: 36px; padding: 4px 10px; }
+
+/* profiles on one phone */
+.writer { display: inline-flex; align-items: center; gap: 6px; border: 2px solid var(--line); background: var(--white); border-radius: 22px; padding: 3px 10px 3px 3px; font-weight: 800; font-size: 14px; min-height: 40px; }
+.writer-menu { position: absolute; right: 16px; top: 64px; z-index: 50; background: var(--white); border-radius: 20px; box-shadow: var(--shadow); padding: 12px; display: flex; flex-direction: column; gap: 4px; min-width: 220px; }
+.writer-menu button { display: flex; align-items: center; gap: 10px; border: none; background: none; padding: 8px; border-radius: 12px; text-align: left; font-weight: 700; min-height: 44px; }
+.writer-menu button[aria-checked="true"] { background: var(--pink); }
+.top { position: relative; }
+
+/* app lock */
+.lock { position: fixed; inset: 0; z-index: 100; background: var(--cream); display: grid; place-items: center; padding: 24px; }
+.lock-box { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 14px; text-align: center; align-items: stretch; }

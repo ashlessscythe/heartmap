@@ -470,3 +470,36 @@ test('people: adding a third makes it a circle; someone who has not joined can b
   s = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
   assert.deepEqual(s.people.map((p) => p.display_name).sort(), ['Riley', 'Yael']);
 });
+
+test('profiles on one phone: a solo journal with profiles; write as a profile; no invites for them', async () => {
+  const env = fresh();
+  const a = client(env);
+  await a.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Sky', timezone: 'UTC' }, others: [{ name: 'Ember', local: true }, { name: 'Moss', local: true }] });
+  assert.equal(s.body.shape, 'solo');
+  assert.deepEqual(s.body.invites, []);
+  const space = s.body.space;
+  let sy = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  const ember = sy.people.find((p) => p.display_name === 'Ember');
+  assert.equal(ember.local, true);
+  assert.equal(sy.space.name, "Sky's journal");
+  assert.equal((await a.post(`/api/spaces/${space}/invite`, { person: ember.id })).status, 400);
+  // Write as Ember
+  const as = { 'x-heartmap-as': ember.id };
+  assert.equal((await a.req('PUT', `/api/spaces/${space}/moments/mmmmmmmm-0300`, { kind: 'date', title: 'Painted', starts_at: '2026-02-01' }, as)).status, 200);
+  assert.equal((await a.req('PUT', `/api/spaces/${space}/comments/cccccccc-0300`, { moment_id: 'mmmmmmmm-0300', body: 'so calm' }, as)).status, 200);
+  sy = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.equal(sy.moments[0].written_by, ember.id);
+  assert.equal(sy.comments[0].person_id, ember.id);
+  assert.equal(sy.edits[0].person_id, ember.id);
+  // Only Ember can change Ember's comment; a member can't be impersonated
+  assert.equal((await a.req('PUT', `/api/spaces/${space}/comments/cccccccc-0300`, { moment_id: 'mmmmmmmm-0300', body: 'edit' })).status, 403);
+  assert.equal((await a.req('PUT', `/api/spaces/${space}/moments/mmmmmmmm-0301`, { kind: 'date', title: 'x', starts_at: '2026-02-01' }, { 'x-heartmap-as': s.body.me + 'x' })).status, 403);
+  // A profile with moments can't be removed; one without can
+  const moss = sy.people.find((p) => p.display_name === 'Moss');
+  assert.equal((await a.del(`/api/spaces/${space}/people/${ember.id}`)).status, 409);
+  assert.equal((await a.del(`/api/spaces/${space}/people/${moss.id}`)).status, 200);
+  // Adding a real person makes it a space of two
+  await a.post(`/api/spaces/${space}/people`, { name: 'River' });
+  assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.space.shape, 'two');
+});

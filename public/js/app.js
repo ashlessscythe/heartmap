@@ -9,6 +9,7 @@ import {
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
+import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock } from './lock.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
@@ -25,7 +26,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { shape: 'two', circleSize: 2, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
 
 // ---------- routing ----------
 
@@ -171,13 +172,13 @@ function viewHome() {
   if (next) {
     const n = Math.max(0, daysBetween(t, dayOf(next)));
     nextCard = `<a class="card pink" href="#/moment/${esc(next.id)}" style="text-decoration:none;color:inherit">
-      <p class="eyebrow">Next together</p>
+      <p class="eyebrow">${solo() ? 'Coming up' : 'Next together'}</p>
       <p class="big">${esc(countdown(next))}</p>
       <p>${[withLine(next), fmtWhen(next), esc(next.title)].filter(Boolean).join(' · ')}</p>
       ${n <= 5 ? `<div class="progress" aria-hidden="true">${[0, 1, 2, 3, 4].map((i) => `<span class="${i < 5 - n ? 'on' : ''}"></span>`).join('')}</div>` : ''}
     </a>`;
   } else {
-    nextCard = `<div class="card pink"><p class="eyebrow">Next together</p><p style="font-weight:700">Nothing planned yet.</p>
+    nextCard = `<div class="card pink"><p class="eyebrow">${solo() ? 'Coming up' : 'Next together'}</p><p style="font-weight:700">Nothing planned yet.</p>
       <button class="btn dark" data-act="log" data-kind="plan" style="align-self:flex-start;min-height:44px">${icon('plus', 18)} Plan something</button></div>`;
   }
   let memoryCard = '';
@@ -204,11 +205,11 @@ function viewHome() {
     ? `<div class="banner">${waiting.slice(0, 3).map((p) => avatar(p)).join('')}<p>${esc(waiting.length === 1 ? `${waiting[0].display_name} hasn't` : `${plural(waiting.length, 'person', 'people')} haven't`)} joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
-      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
+      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
     ${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
-    <button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
-    <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>
+    ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
+    <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
     <div class="card"><h3>Recent moments</h3>
       ${past.length ? `<div class="list">${past.slice(0, 6).map((m) => momentRow(m)).join('')}</div>`
         : `<div class="empty"><p>Log your first date, trip or milestone and it shows up here, on the calendar and on your map.</p>
@@ -227,6 +228,19 @@ function replayCard() {
   return `<a class="card replay-promo" href="#/replay/${year}" style="text-decoration:none;color:inherit">
     <span class="grow"><span class="eyebrow">Your year</span><span style="display:block;font-weight:800;font-size:18px">Replay ${year}</span>
     <span class="small muted">${plural(n, 'moment')} on the map, in order</span></span>${icon('map', 28)}</a>`;
+}
+
+const solo = () => !S.others().length;
+/** With profiles on this phone: who's writing, and a way to switch. */
+function writerButton() {
+  if (!S.profiles().length) return '';
+  const w = S.state.people[S.actingId()];
+  return `<button class="writer" data-act="switch-writer" aria-label="Writing as ${esc(w?.display_name || '')}. Switch">${avatar(w)}<span>${esc(w?.display_name || '')}</span></button>`;
+}
+function writerMenu() {
+  const list = [S.state.people[S.state.meId], ...S.profiles()].filter(Boolean);
+  return `<div class="writer-menu" role="menu" aria-label="Who's writing?"><p class="eyebrow">Who's writing?</p>${list.map((p) =>
+    `<button role="menuitemradio" aria-checked="${p.id === S.actingId()}" data-act="as" data-id="${esc(p.id)}">${avatar(p)}<span class="grow">${esc(p.display_name)}</span>${p.id === S.state.meId ? '<small class="muted">you</small>' : ''}</button>`).join('')}</div>`;
 }
 
 const QUICK = [['miss', 'Miss you'], ['hug', 'Big hug'], ['morning', 'Good morning'], ['night', 'Goodnight']];
@@ -457,9 +471,10 @@ function viewUs() {
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
     <div class="card"><h3>People</h3><div class="list">
       ${ppl.map((p) => `<button class="item" data-act="person" data-id="${esc(p.id)}">${avatar(p, 'lg')}
-        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
+        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
     </div><div id="person-edit"></div>
-    ${S.people().length < 8 ? `<button class="btn quiet" data-act="add-person" style="align-self:flex-start;min-height:40px">${icon('plus', 18)} Add someone</button>` : ''}
+    ${S.people().length < 8 ? `<div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
+      <button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button></div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
@@ -492,6 +507,11 @@ function viewUs() {
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
     </div>
+    <div class="card"><h3>App lock</h3>
+      <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. ${lockOn() ? 'It is on.' : ''}</p>
+      <div id="lock-form"></div>
+      <div class="chips">${lockOn() ? '<button class="btn ghost" data-act="lock-change">Change passcode</button><button class="btn ghost" data-act="lock-off">Turn off</button>'
+        : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
     <div class="card"><h3>Look</h3><p class="small muted">Just for this device.</p>
       <div class="chips" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg]]) =>
     `<button class="chip" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}"><span class="dot" style="background:${accent};box-shadow:0 0 0 3px ${bg}, 0 0 0 4px var(--line)"></span>${label}</button>`).join('')}</div></div>
@@ -509,7 +529,7 @@ function personForm(p) {
     <label class="f">Time zone<select name="timezone">${zoneOptions(p.timezone)}</select></label>
     <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
     <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
-    ${!p.joined && p.id !== S.state.meId && S.people().length > 2 ? `<button type="button" class="btn danger" data-act="remove-person" data-id="${esc(p.id)}">Remove ${esc(p.display_name)}</button>` : ''}
+    ${!p.joined && p.id !== S.state.meId && (S.people().length > 2 || p.local) ? `<button type="button" class="btn danger" data-act="remove-person" data-id="${esc(p.id)}">Remove ${esc(p.display_name)}</button>` : ''}
   </form>`;
 }
 
@@ -643,7 +663,7 @@ function commentsHtml(m) {
   const editing = ui.editComment;
   return `<div class="card"><h3>Comments${list.length ? ` <span class="small muted">· ${list.length}</span>` : ''}</h3>
     ${list.map((c) => {
-    const mine = c.person_id === S.state.meId;
+    const mine = c.person_id === S.actingId();
     if (editing === c.id) {
       return `<form data-form="comment" data-id="${esc(c.id)}" data-moment="${esc(m.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" aria-label="Edit comment">${esc(c.body)}</textarea>
         <div class="row"><button class="btn primary" style="min-height:44px">Save</button><button type="button" class="btn quiet" data-act="comment-cancel">Cancel</button></div></form>`;
@@ -679,7 +699,7 @@ function viewForm() {
   const editing = !!f.forId;
   const existing = editing ? S.photosOf(f.id).filter((p) => !f.removed.includes(p.id)) : [];
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button>
-    <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}</h2></header>
+    <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}</h2>${writerButton()}</header>
   <form data-form="moment" novalidate>
     <fieldset class="f"><legend>What kind of moment?</legend><div class="chips">
       ${Object.entries(KINDS).map(([k, v]) => `<button type="button" class="chip" data-act="kind" data-k="${k}" aria-pressed="${f.kind === k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('')}
@@ -788,6 +808,7 @@ function setupScreen(step = 'start') {
       <p class="muted">Keep a shared log of your time together: where you went, when, and what it was like. As a calendar, a gallery and a map of every place you've been.</p>
       <div class="list" style="gap:10px" role="group" aria-label="Shape">
         <button class="shape" data-act="shape" data-shape="two" aria-pressed="${ui.shape !== 'circle'}"><span class="avatars"><span class="avatar" style="background:#F29A5B">A</span><span class="avatar" style="background:#F2A3B5">B</span></span><span><b>Just us two</b><br><span class="small muted">You and your person, each on your own phone</span></span></button>
+        <button class="shape" data-act="shape" data-shape="me" aria-pressed="${ui.shape === 'me'}"><span class="avatars"><span class="avatar" style="background:#3FA39A">A</span></span><span><b>Just me</b><br><span class="small muted">A journal of places and days. Add profiles if more than one of you shares this phone</span></span></button>
         <button class="shape" data-act="shape" data-shape="circle" aria-pressed="${ui.shape === 'circle'}"><span class="avatars"><span class="avatar" style="background:#8E7CE0">A</span><span class="avatar" style="background:#3FA39A">B</span><span class="avatar" style="background:#E9A23B">C</span></span><span><b>A circle</b><br><span class="small muted">Up to 8 of you: partners, a polycule, close friends. Each moment can be for everyone or only who was there</span></span></button>
       </div>
       <form data-form="create">
@@ -795,7 +816,11 @@ function setupScreen(step = 'start') {
         ${ui.shape === 'circle'
     ? `${Array.from({ length: ui.circleSize }, (_, i) => `<label class="f">Person ${i + 2}<input type="text" name="other" maxlength="40" ${i < 2 ? 'required' : ''}></label>`).join('')}
           ${ui.circleSize < 7 ? '<button type="button" class="btn quiet" data-act="circle-more" style="align-self:flex-start">+ Add another</button>' : ''}`
-    : '<label class="f">Their name<input type="text" name="other" maxlength="40" required></label>'}
+    : ui.shape === 'me'
+      ? `<fieldset class="f"><legend>Others who share this phone (optional)</legend><p class="small muted" style="font-weight:600">Headmates, companions, or parts of you. Each can write as themselves; nobody is invited.</p>
+          ${Array.from({ length: ui.profileSize }, () => '<input type="text" name="profile" maxlength="40" aria-label="Profile name">').join('')}
+          ${ui.profileSize < 7 ? '<button type="button" class="btn quiet" data-act="profile-more" style="align-self:flex-start">+ Add another</button>' : ''}</fieldset>`
+      : '<label class="f">Their name<input type="text" name="other" maxlength="40" required></label>'}
         <p class="err" role="alert"></p>
         <button class="btn primary block">Start our story</button>
       </form>
@@ -934,7 +959,24 @@ document.addEventListener('click', async (e) => {
     case 'comment-cancel': ui.editComment = null; renderSheet(); break;
     case 'comment-delete': if (confirm('Delete this comment?')) await S.deleteComment(el.dataset.id); break;
     case 'have-invite': setupScreen('invite'); break;
+    case 'lock-set': case 'lock-change': case 'lock-off': {
+      const off = act === 'lock-off', old = lockOn();
+      $('#lock-form').innerHTML = `<form data-form="lock" data-mode="${off ? 'off' : 'set'}" class="card lav">
+        ${old ? '<label class="f">Current passcode<input type="password" name="old" inputmode="numeric" autocomplete="current-password" required></label>' : ''}
+        ${off ? '' : `<label class="f">New passcode (4 or more)<input type="password" name="code" inputmode="numeric" autocomplete="new-password" minlength="4" maxlength="32" required></label>
+        <label class="f">Again<input type="password" name="again" inputmode="numeric" autocomplete="new-password" required></label>`}
+        <p class="err" role="alert"></p><button class="btn primary">${off ? 'Turn off' : 'Save passcode'}</button></form>`;
+      $('#lock-form input').focus();
+      break;
+    }
     case 'shape': { const keep = [...$$('input', app)].map((i) => [i.name, i.value]); ui.shape = el.dataset.shape; setupScreen(); for (const [n, v] of keep) if (n === 'me') $('input[name=me]', app).value = v; break; }
+    case 'profile-more': {
+      const vals = $$('input[name=profile]', app).map((i) => i.value), me = $('input[name=me]', app).value;
+      ui.profileSize = Math.min(7, ui.profileSize + 1); setupScreen();
+      $('input[name=me]', app).value = me; $$('input[name=profile]', app).forEach((i, k) => { i.value = vals[k] || ''; });
+      $$('input[name=profile]', app).at(-1).focus();
+      break;
+    }
     case 'circle-more': {
       const vals = $$('input[name=other]', app).map((i) => i.value), me = $('input[name=me]', app).value;
       ui.circleSize = Math.min(7, ui.circleSize + 1); setupScreen();
@@ -969,9 +1011,23 @@ document.addEventListener('click', async (e) => {
       catch (err) { toast(err.message); }
       break;
     }
+    case 'add-profile': {
+      const name = prompt('Name of the profile (a headmate, a companion, a part of you)')?.trim();
+      if (!name) break;
+      try { await S.api('POST', `/api/spaces/${S.state.spaceId}/people`, { name, local: true }); await S.sync(); renderTab(); toast(`${name} can write here now. Tap the name at the top of Home to switch.`, 4000); }
+      catch (err) { toast(err.message); }
+      break;
+    }
+    case 'switch-writer': {
+      const open = $('.writer-menu');
+      if (open) { open.remove(); break; }
+      el.insertAdjacentHTML('afterend', writerMenu());
+      break;
+    }
+    case 'as': S.setActing(el.dataset.id); $('.writer-menu')?.remove(); if (sheetRoute) renderSheet(); toast(`Writing as ${nameOf(el.dataset.id)}`); break;
     case 'remove-person': {
       const p = S.state.people[el.dataset.id];
-      if (!confirm(`Remove ${p.display_name}? They haven't joined, so nothing of theirs is lost.`)) break;
+      if (!confirm(p.local ? `Remove the profile ${p.display_name}?` : `Remove ${p.display_name}? They haven't joined, so nothing of theirs is lost.`)) break;
       try { await S.api('DELETE', `/api/spaces/${S.state.spaceId}/people/${p.id}`); await S.sync(); renderTab(); } catch (err) { toast(err.message); }
       break;
     }
@@ -1075,12 +1131,14 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'create') {
       const myName = String(d.get('me') || '').trim();
       const names = d.getAll('other').map((x) => String(x).trim()).filter(Boolean);
-      if (!myName || !names.length) throw new Error(ui.shape === 'circle' ? 'Your name and at least two more, please.' : 'Both names, please.');
+      const local = d.getAll('profile').map((x) => String(x).trim()).filter(Boolean);
+      if (!myName) throw new Error('Your name, please.');
+      if (ui.shape !== 'me' && !names.length) throw new Error(ui.shape === 'circle' ? 'Your name and at least two more, please.' : 'Both names, please.');
       if (ui.shape === 'circle' && names.length < 2) throw new Error('A circle needs at least two more people. For two, pick “Just us two”.');
-      const r = await S.createSpace({ myName, names });
+      const r = await S.createSpace({ myName, names, local });
       for (const i of r.invites || []) ui.codes[i.person] = i.code;
-      location.hash = '#/us';
-      setTimeout(() => toast(names.length === 1 ? `Now invite ${names[0]} ♥` : 'Now send each of them their invite ♥', 3500), 300);
+      location.hash = names.length ? '#/us' : '#/home';
+      if (names.length) setTimeout(() => toast(names.length === 1 ? `Now invite ${names[0]} ♥` : 'Now send each of them their invite ♥', 3500), 300);
     }
     if (kind === 'invite') {
       const code = String(d.get('code') || '').replace(/[^A-Za-z0-9]/g, '');
@@ -1096,6 +1154,17 @@ document.addEventListener('submit', async (e) => {
       form.reset();
       document.activeElement?.blur();
       renderSheet();
+    }
+    if (kind === 'lock') {
+      if (lockOn() && !(await checkLock(String(d.get('old') || '')))) throw new Error('The current passcode isn\'t right.');
+      if (form.dataset.mode === 'off') { clearLock(); toast('App lock is off'); }
+      else {
+        const code = String(d.get('code') || '');
+        if (code.length < 4) throw new Error('Use at least 4 characters.');
+        if (code !== d.get('again')) throw new Error('The two don\'t match.');
+        await setLock(code); toast('App lock is on');
+      }
+      renderTab();
     }
     if (kind === 'person') {
       const p = S.state.people[form.dataset.id];
@@ -1123,6 +1192,9 @@ document.addEventListener('submit', async (e) => {
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  const forgot = { onForgot: () => { if (confirm('Forgot the passcode? Sign out of Heartmap on this device to reset it. Your moments stay safe; sign back in with a device code from another device or a sign-in link from someone in your space.')) { clearLock(); S.signOutHere(); } } };
+  watchLock(forgot);
+  await lockScreen(forgot);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();
   if (S.state.token) {
