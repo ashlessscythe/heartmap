@@ -2,7 +2,7 @@
 // It sets up a fictional couple (Maya and Jordan) and a fictional circle, imports a year of demo moments with
 // illustrated "photos" (store/scenes.js, no real people or stock photos), then captures each screen and frames it
 // with a caption at the sizes App Store Connect asks for:
-//   iPhone 6.9"  1320 x 2868   (store/out/iphone-69/)
+//   iPhone 6.1"/6.3" ("iPhone with Dynamic Island, medium display")  1206 x 2622   (store/out/iphone-63/)
 //   iPad 13"     2064 x 2752   (store/out/ipad-13/)   the app targets iPad too (TARGETED_DEVICE_FAMILY 1,2)
 // Raw captures go to store/out/raw/. The map needs tiles.openfreemap.org, so run it somewhere with internet access
 // (the "Heartmap store screenshots" workflow does).
@@ -16,8 +16,8 @@ const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
 const HERE = new URL('.', import.meta.url).pathname;
 const OUT = join(HERE, 'out');
-for (const d of ['raw', 'iphone-69', 'ipad-13', 'tmp']) rmSync(join(OUT, d), { recursive: true, force: true });
-for (const d of ['raw', 'iphone-69', 'ipad-13', 'tmp']) mkdirSync(join(OUT, d), { recursive: true });
+for (const d of ['raw', 'iphone-63', 'ipad-13', 'tmp']) rmSync(join(OUT, d), { recursive: true, force: true });
+for (const d of ['raw', 'iphone-63', 'ipad-13', 'tmp']) mkdirSync(join(OUT, d), { recursive: true });
 const sceneSrc = readFileSync(join(HERE, 'scenes.js'), 'utf8');
 
 // ---- Demo data, dated around today so countdowns, "on this day" and the anniversary all show ----
@@ -47,7 +47,7 @@ const moments = [
 const photoNames = [...new Set(moments.flatMap((m) => m.photos || []))];
 
 const browser = await chromium.launch();
-const phone = { ...devices['iPhone 15 Pro Max'], viewport: { width: 440, height: 956 }, deviceScaleFactor: 3 };
+const phone = { ...devices['iPhone 15 Pro Max'], viewport: { width: 402, height: 874 }, deviceScaleFactor: 3 };
 const ctxA = await browser.newContext({ ...phone, timezoneId: 'America/Denver' });
 const ctxB = await browser.newContext({ ...phone, timezoneId: 'America/Denver' });
 let A = await ctxA.newPage();
@@ -105,12 +105,13 @@ await A.waitForSelector('.comment >> nth=1');
 // ---- Capture ----
 const settle = (p, ms = 900) => p.waitForTimeout(ms);
 const raw = async (p, name, size) => { await p.evaluate(() => { document.querySelectorAll('.toast').forEach((t) => t.remove()); scrollTo(0, 0); document.querySelectorAll('.sheet').forEach((el) => { el.scrollTop = 0; }); }); await settle(p, 300); const f = join(OUT, 'raw', `${size}-${name}.png`); await p.screenshot({ path: f }); return f; };
-const SIZES = { iphone: { width: 440, height: 956 }, ipad: { width: 1032, height: 1376 } };
+const SIZES = { iphone: { width: 402, height: 874 }, ipad: { width: 1032, height: 1376 } };
 const shots = { iphone: {}, ipad: {} };
 
 async function captureCouple(size) {
   for (const p of [A, B]) await p.setViewportSize(SIZES[size]);
-  await A.goto(`${BASE}/#/home`); await A.waitForSelector('text=Next together'); await settle(A);
+  await A.goto(`${BASE}/#/home`); await A.waitForSelector('text=Next together');
+  await A.waitForFunction(() => !/Saving/.test(document.body.innerText), null, { timeout: 20000 }).catch(() => {}); await settle(A);
   shots[size].home = await raw(A, 'home', size);
   await A.click('a.item:has-text("Ice skating downtown")'); await A.waitForSelector('.hero img'); await settle(A, 1200);
   shots[size].moment = await raw(A, 'moment', size);
@@ -206,7 +207,7 @@ const FRAMES = [
   ['themes', 'Make it yours', '13 themes, from cozy to neon'],
   ['replay', 'Replay your year', 'Fly pin to pin through everything you did'],
 ];
-const OUTPUT = { iphone: { dir: 'iphone-69', w: 440, h: 956, scale: 3 }, ipad: { dir: 'ipad-13', w: 1032, h: 1376, scale: 2 } };
+const OUTPUT = { iphone: { dir: 'iphone-63', w: 402, h: 874, scale: 3 }, ipad: { dir: 'ipad-13', w: 1032, h: 1376, scale: 2 } };
 const browser2 = await chromium.launch();
 const framer = await browser2.newContext({ deviceScaleFactor: 1 });
 const F = await framer.newPage();
@@ -223,8 +224,8 @@ for (const size of ['iphone', 'ipad']) {
       @font-face{font-family:F;src:url(${fontCss[0]})} @font-face{font-family:N;src:url(${fontCss[1]})}
       html,body{margin:0;width:${o.w * s}px;height:${o.h * s}px;overflow:hidden}
       body{background:linear-gradient(170deg,#FFF7F4 0%,#FCE3E8 55%,#F6C7D2 100%);display:flex;flex-direction:column;align-items:center;font-family:N}
-      h1{font-family:F;color:#3A2E39;font-size:${(size === 'iphone' ? 34 : 52) * s}px;line-height:1.08;margin:${(size === 'iphone' ? 64 : 70) * s}px ${28 * s}px 0;text-align:center;letter-spacing:-.01em}
-      p{color:#E0607E;font-size:${(size === 'iphone' ? 18 : 24) * s}px;margin:${12 * s}px ${30 * s}px 0;text-align:center;font-weight:700}
+      h1{font-family:F;color:#3A2E39;font-size:${(size === 'iphone' ? 31 : 52) * s}px;line-height:1.08;margin:${(size === 'iphone' ? 64 : 70) * s}px ${28 * s}px 0;text-align:center;letter-spacing:-.01em}
+      p{color:#E0607E;font-size:${(size === 'iphone' ? 17 : 24) * s}px;margin:${12 * s}px ${30 * s}px 0;text-align:center;font-weight:700}
       .shot{margin-top:${(size === 'iphone' ? 34 : 40) * s}px;width:${phoneW * 100}%;border-radius:${(size === 'iphone' ? 42 : 30) * s}px;overflow:hidden;
         box-shadow:0 ${18 * s}px ${50 * s}px rgba(58,46,57,.22),0 0 0 ${7 * s}px #3A2E39;flex:none}
       .shot img{display:block;width:100%}
@@ -243,4 +244,4 @@ for (const size of ['iphone', 'ipad']) {
 
 await browser2.close();
 if (errors.length) { console.error(errors.join('\n')); process.exitCode = 1; }
-console.log(`Screenshots in ${OUT}/iphone-69 and ${OUT}/ipad-13`);
+console.log(`Screenshots in ${OUT}/iphone-63 and ${OUT}/ipad-13`);

@@ -2,7 +2,11 @@
 
 Draft for App Store Connect (app record: bundle `info.tonysapps.heartmap`). Character counts are App Store limits.
 Screenshots: `node store/shots.mjs` against `wrangler dev`, or the **Heartmap store screenshots** workflow (needs the
-internet for the map). Output: `store/out/iphone-69` (1320×2868) and `store/out/ipad-13` (2064×2752).
+internet for the map). Output: `store/out/iphone-63` (1206×2622, the "iPhone with Dynamic Island (medium display)" tab) and `store/out/ipad-13` (2064×2752).
+
+App Store Connect tabs (Dec 2026): iPhone set → **iPhone with Dynamic Island (medium display)**; iPad set →
+**iPad 13" display**. **iPhone Duo** (outer 1398×2034, inner 2007×2853) is optional for now; reported to become
+required from April 2027.
 
 ## App information
 
