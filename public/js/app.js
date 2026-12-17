@@ -1,0 +1,813 @@
+// Heartmap's screens: setup and pairing, Home, Calendar, Map, Gallery, Us, and the sheets for logging and
+// viewing a moment. Hash routes (#/home, #/moment/<id>, #/log, #/join/<code>) so the back button works.
+
+import * as S from './store.js';
+import {
+  $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
+  daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid,
+} from './util.js';
+import { showMap, hideMap, focusMoment } from './map.js';
+
+const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
+const TABS = { home: 'Home', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
+for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
+
+let tab = 'home';
+let sheetRoute = null;
+const ui = { cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+
+// ---------- routing ----------
+
+function parse() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  return { name: parts[0] || 'home', arg: decodeURIComponent(parts[1] || '') };
+}
+const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
+
+async function route() {
+  const r = parse();
+  if (r.name === 'join' && r.arg) return joinScreen(r.arg);
+  if (!S.state.spaceId) return setupScreen();
+  tabs.hidden = false;
+  if (r.name === 'moment' || r.name === 'log') {
+    if (!app.querySelector('.page, .mapwrap')) renderTab();
+    sheetRoute = r;
+    return renderSheet();
+  }
+  closeSheet();
+  tab = TABS[r.name] ? r.name : 'home';
+  renderTab();
+}
+addEventListener('hashchange', route);
+
+function renderTab() {
+  $$('a', tabs).forEach((a) => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (tab !== 'map') hideMap();
+  const views = { home: viewHome, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs };
+  if (tab === 'map' && app.querySelector('.mapwrap')) return showMap(app, mapOpts());
+  app.innerHTML = views[tab]();
+  if (tab === 'map') showMap(app, mapOpts());
+  if (tab !== 'map' && tab !== 'us') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
+  hydratePhotos(app);
+  document.title = `${TABS[tab]} · Heartmap`;
+}
+
+function renderSheet() {
+  const r = sheetRoute;
+  if (!r) return;
+  if (r.name === 'moment') {
+    const m = S.state.moments[r.arg];
+    if (!m || m.deleted) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
+  } else {
+    if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
+    sheet.innerHTML = `<div class="inner">${viewForm()}</div>`;
+  }
+  sheet.hidden = false;
+  document.body.style.overflow = 'hidden';
+  hydratePhotos(sheet);
+  if (r.name === 'log' && !r.arg) $('#f-title', sheet)?.focus({ preventScroll: true });
+}
+function closeSheet() {
+  if (sheet.hidden) return;
+  sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null;
+  document.body.style.overflow = '';
+}
+const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
+
+S.on((type, data) => {
+  if (type === 'change') {
+    if (!S.state.spaceId) return route();
+    if (sheetRoute?.name === 'moment') renderSheet();
+    if (!sheetRoute || sheetRoute.name === 'moment') {
+      const y = scrollY;
+      const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
+      if (app.querySelector('.page, .mapwrap') && !typing && !$('#person-edit form', app)) { renderTab(); scrollTo(0, y); }
+    }
+  }
+  if (type === 'net') updateStatus();
+  if (type === 'tap') receiveTap(data);
+  if (type === 'error') toast(data, 4000);
+  if (type === 'signedout') { toast('This device was signed out.'); S.signOutHere(); }
+});
+
+// ---------- photos load after render ----------
+
+function hydratePhotos(root) {
+  for (const img of $$('img[data-photo]', root)) {
+    const p = S.state.photos[img.dataset.photo];
+    if (!p) continue;
+    S.photoUrl(p, img.dataset.size || 't').then((u) => { if (u) img.src = u; });
+  }
+}
+const photoImg = (p, size = 't', alt = '') => `<img data-photo="${esc(p.id)}" data-size="${size}" alt="${esc(alt)}" decoding="async">`;
+
+// ---------- small pieces ----------
+
+const avatar = (p, cls = '') => p ? `<span class="avatar ${cls}" style="background:${esc(p.color)}" aria-hidden="true">${esc(p.display_name[0]?.toUpperCase() || '?')}</span>` : '';
+const nameOf = (id) => S.state.people[id]?.display_name || 'Someone';
+function withLine(m) {
+  const others = (m.with || []).filter((id) => id !== S.state.meId).map(nameOf);
+  return others.length ? `with ${others.map(esc).join(', ')}` : '';
+}
+function momentRow(m, { showDate = true } = {}) {
+  const k = KINDS[m.kind];
+  const ph = S.photosOf(m.id).length;
+  return `<a class="item" href="#/moment/${esc(m.id)}">
+    <span class="dot" style="background:${k.color}" aria-hidden="true"></span>
+    <span class="grow"><span class="t">${esc(m.title)}</span>${m.place_name ? `<span class="d" style="display:block">${esc(m.place_name)}</span>` : ''}</span>
+    ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
+    ${showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
+  </a>`;
+}
+const byStart = (a, b) => startMs(a) - startMs(b);
+function upcoming() {
+  const t = today(), now = Date.now();
+  return S.moments().filter((m) => dayOf(m) > t || (dayOf(m) === t && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3)))).sort(byStart);
+}
+const pastMoments = () => {
+  const up = new Set(upcoming().map((m) => m.id));
+  return S.moments().filter((m) => !up.has(m.id) && m.kind !== 'plan').sort((a, b) => byStart(b, a));
+};
+function updateStatus() {
+  const el = $('#status');
+  if (!el) return;
+  el.innerHTML = !S.state.online ? `${icon('cloud', 14)} Offline${S.state.pending ? ` · ${S.state.pending} to send` : ''}`
+    : S.state.pending ? `${icon('cloud', 14)} Saving…` : '';
+}
+
+// ---------- Home ----------
+
+function viewHome() {
+  const ppl = S.people();
+  const next = upcoming()[0];
+  const past = pastMoments();
+  const t = today();
+  const sameDay = past.filter((m) => dayOf(m).slice(5) === t.slice(5) && dayOf(m) < t);
+  const otd = sameDay[0];
+  const memory = otd || past.filter((m) => S.photosOf(m.id).length)[Math.floor((Date.now() / 86400e3) % Math.max(1, past.filter((m) => S.photosOf(m.id).length).length))];
+  const partner = S.partner();
+  let nextCard;
+  if (next) {
+    const n = Math.max(0, daysBetween(t, dayOf(next)));
+    nextCard = `<a class="card pink" href="#/moment/${esc(next.id)}" style="text-decoration:none;color:inherit">
+      <p class="eyebrow">Next together</p>
+      <p class="big">${esc(countdown(next))}</p>
+      <p>${[withLine(next), fmtWhen(next), esc(next.title)].filter(Boolean).join(' · ')}</p>
+      ${n <= 5 ? `<div class="progress" aria-hidden="true">${[0, 1, 2, 3, 4].map((i) => `<span class="${i < 5 - n ? 'on' : ''}"></span>`).join('')}</div>` : ''}
+    </a>`;
+  } else {
+    nextCard = `<div class="card pink"><p class="eyebrow">Next together</p><p style="font-weight:700">Nothing planned yet.</p>
+      <button class="btn dark" data-act="log" data-kind="plan" style="align-self:flex-start;min-height:44px">${icon('plus', 18)} Plan something</button></div>`;
+  }
+  let memoryCard = '';
+  if (memory) {
+    const ph = S.photosOf(memory.id)[0];
+    const years = new Date().getFullYear() - parseDay(dayOf(memory)).getFullYear();
+    const label = memory === otd ? `On this day · ${years === 1 ? '1 year' : `${years} years`} ago` : `A memory · ${fmtDay(dayOf(memory))}`;
+    memoryCard = `<a class="card memory" href="#/moment/${esc(memory.id)}" style="text-decoration:none;color:inherit">
+      <span class="thumb">${ph ? photoImg(ph) : sticker(memory.sticker, 34) || icon('heart', 30)}</span>
+      <span class="grow" style="display:flex;flex-direction:column;gap:3px">
+        <span class="eyebrow" style="color:var(--lav-ink)">${esc(label)}</span>
+        <span style="font-weight:700">${esc(memory.title)}</span>
+        ${memory.note ? `<span class="small muted">“${esc(memory.note.slice(0, 80))}”</span>` : ''}
+      </span></a>`;
+  }
+  const invite = partner && !partner.joined
+    ? `<div class="banner">${avatar(partner)}<p>${esc(partner.display_name)} hasn't joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
+  return `<section class="page">
+    <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span><span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span></header>
+    ${invite}${nextCard}${memoryCard}
+    <button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
+    <div class="card"><h3>Recent moments</h3>
+      ${past.length ? `<div class="list">${past.slice(0, 6).map((m) => momentRow(m)).join('')}</div>`
+        : `<div class="empty"><p>Log your first date, trip or milestone and it shows up here, on the calendar and on your map.</p>
+           <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div>`}
+    </div>
+  </section>`;
+}
+
+async function sendTap() {
+  const p = S.partner();
+  if (!S.state.online) return toast('You are offline. Taps need a connection.');
+  buzz([20, 40, 20]);
+  try {
+    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`);
+    toast(r.to ? `Sent to ${p?.display_name || 'your person'} ♥` : `${p?.display_name || 'They'} will feel it once they join.`);
+  } catch (e) { toast(e.message); }
+}
+function receiveTap(msg) {
+  buzz([30, 60, 30, 60, 30]);
+  const el = document.createElement('div');
+  el.className = 'tap-burst';
+  el.innerHTML = `${icon('heart', 160, 'fill="currentColor"')}<p>${esc(msg.name)} is thinking of you</p>`;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 1800);
+}
+
+// ---------- Calendar ----------
+
+function viewCalendar() {
+  const now = new Date();
+  ui.cal ??= { y: now.getFullYear(), m: now.getMonth(), sel: today() };
+  const { y, m, sel } = ui.cal;
+  const first = new Date(y, m, 1), days = new Date(y, m + 1, 0).getDate();
+  const byDay = new Map();
+  for (const mo of S.moments()) {
+    const start = dayOf(mo), end = mo.ends_at && mo.ends_at > start ? mo.ends_at : start;
+    for (let d = parseDay(start), i = 0; ymd(d) <= end && i < 60; d.setDate(d.getDate() + 1), i++) {
+      const k = ymd(d);
+      if (!byDay.has(k)) byDay.set(k, []);
+      byDay.get(k).push(mo);
+    }
+  }
+  const cells = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w, i) => `<span class="wk" aria-hidden="true">${w}</span>`);
+  for (let i = 0; i < first.getDay(); i++) cells.push('<span></span>');
+  for (let d = 1; d <= days; d++) {
+    const k = ymd(new Date(y, m, d));
+    const list = byDay.get(k) || [];
+    const kinds = [...new Set(list.map((x) => x.kind))].slice(0, 3);
+    cells.push(`<button data-act="day" data-day="${k}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''}" aria-pressed="${k === sel}"
+      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}">
+      <span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
+  }
+  const dayList = (byDay.get(sel) || []).sort(byStart);
+  const up = upcoming().slice(0, 5);
+  return `<section class="page">
+    <header class="top">
+      <button class="icon-btn" data-act="month" data-d="-1" aria-label="Previous month">${icon('back', 20)}</button>
+      <h2 style="flex:1;text-align:center">${MONTHS[m]}${y !== now.getFullYear() ? ` ${y}` : ''}</h2>
+      <button class="icon-btn" data-act="month" data-d="1" aria-label="Next month">${icon('back', 20, 'style="transform:rotate(180deg)"')}</button>
+    </header>
+    <div class="legend">${Object.values(KINDS).map((k) => `<span><i style="background:${k.color}"></i>${k.label}s</span>`).join('')}</div>
+    <div class="cal">${cells.join('')}</div>
+    <div class="card"><div class="row"><h3 class="grow">${esc(fmtDay(sel, { weekday: true }))}</h3>
+      <button class="btn quiet" data-act="log" data-day="${sel}">${icon('plus', 18)} Add</button></div>
+      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false })).join('')}</div>` : '<p class="muted small">Nothing on this day.</p>'}
+    </div>
+    ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
+  </section>`;
+}
+
+// ---------- Map ----------
+
+const mapOpts = () => ({
+  filter: ui.mapFilter,
+  onFilter: (f) => { ui.mapFilter = f; showMap(app, mapOpts()); },
+  onOpen: (id) => go(`#/moment/${encodeURIComponent(id)}`),
+});
+function viewMap() { return '<div class="mapwrap" data-keep><div id="map" role="application" aria-label="Memory map"></div></div>'; }
+
+// ---------- Gallery ----------
+
+function viewGallery() {
+  const photos = S.allPhotos();
+  const seg = `<div class="seg" role="group" aria-label="Show">${[['month', 'By month'], ['albums', 'Albums']].map(([k, l]) =>
+    `<button data-act="gallery" data-g="${k}" aria-pressed="${ui.gallery === k}">${l}</button>`).join('')}</div>`;
+  if (!photos.length) {
+    return `<section class="page"><header class="top"><h2>Gallery</h2></header>
+      <div class="card empty">${icon('gallery', 40)}<p>Photos you add to moments land here, sorted by month and gathered into albums.</p>
+      <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div></section>`;
+  }
+  let body;
+  if (ui.gallery === 'month') {
+    const months = new Map();
+    const sorted = photos.map((p) => ({ p, m: S.state.moments[p.moment_id] })).sort((a, b) => byStart(b.m, a.m) || String(b.p.taken_at).localeCompare(String(a.p.taken_at)));
+    for (const x of sorted) {
+      const k = dayOf(x.m).slice(0, 7);
+      if (!months.has(k)) months.set(k, []);
+      months.get(k).push(x);
+    }
+    body = [...months].map(([k, list]) => `<div style="display:flex;flex-direction:column;gap:8px">
+      <h3>${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)} <span class="small muted">· ${plural(list.length, 'photo')}</span></h3>
+      <div class="grid">${list.map(({ p, m }) => `<button data-act="photo" data-id="${esc(p.id)}" aria-label="${esc(m.title)}">${photoImg(p, 't', '')}</button>`).join('')}</div></div>`).join('');
+  } else {
+    const groups = new Map();
+    for (const p of photos) { if (!groups.has(p.moment_id)) groups.set(p.moment_id, []); groups.get(p.moment_id).push(p); }
+    const albums = [...groups].map(([mid, list]) => ({ m: S.state.moments[mid], list })).sort((a, b) =>
+      (b.m.kind === 'trip') - (a.m.kind === 'trip') || byStart(b.m, a.m));
+    const favs = photos.filter((p) => S.state.moments[p.moment_id].favorite);
+    body = `<div class="list" style="gap:10px">
+      ${favs.length ? `<button class="album" data-act="favs"><span class="cover">${photoImg(favs[0])}</span><span class="grow"><b>Favorites</b><br><span class="small muted">${plural(favs.length, 'photo')}</span></span>${icon('star', 20)}</button>` : ''}
+      ${albums.map(({ m, list }) => `<a class="album" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none"><span class="cover">${photoImg(list[0])}</span>
+        <span class="grow"><b>${esc(m.title)}</b><br><span class="small muted">${esc(fmtWhen(m))} · ${plural(list.length, 'photo')}</span></span>
+        <span class="dot" style="background:${KINDS[m.kind].color}"></span></a>`).join('')}</div>`;
+  }
+  return `<section class="page"><header class="top"><h2>Gallery</h2><span class="small muted">${plural(photos.length, 'photo')}</span></header>${seg}${body}</section>`;
+}
+
+function openViewer(list, i) {
+  const v = document.createElement('div');
+  v.className = 'viewer';
+  v.setAttribute('role', 'dialog');
+  v.setAttribute('aria-label', 'Photo');
+  const show = async () => {
+    const p = list[i], m = S.state.moments[p.moment_id];
+    v.innerHTML = `<img alt="${esc(m?.title || '')}"><button class="icon-btn" aria-label="Close">${icon('close', 20)}</button>
+      <a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>`;
+    $('img', v).src = await S.photoUrl(p, 't');
+    S.photoUrl(p, 'f').then((u) => { if (u && list[i] === p) $('img', v).src = u; });
+  };
+  const close = () => { v.remove(); removeEventListener('keydown', key); };
+  const key = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'ArrowRight' && i < list.length - 1) { i++; show(); }
+    if (e.key === 'ArrowLeft' && i > 0) { i--; show(); }
+  };
+  let x0 = null;
+  v.addEventListener('pointerdown', (e) => { x0 = e.clientX; });
+  v.addEventListener('pointerup', (e) => {
+    const dx = x0 == null ? 0 : e.clientX - x0;
+    if (Math.abs(dx) > 50) { i = Math.max(0, Math.min(list.length - 1, i + (dx < 0 ? 1 : -1))); show(); }
+    else if (e.target.closest('button') || e.target === v) close();
+  });
+  v.addEventListener('click', (e) => { if (e.target.closest('a')) close(); });
+  addEventListener('keydown', key);
+  document.body.append(v);
+  show();
+}
+
+// ---------- Us ----------
+
+function viewUs() {
+  const ppl = S.people();
+  const partner = S.partner();
+  const pushOk = 'PushManager' in window && 'serviceWorker' in navigator;
+  const ios = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
+  return `<section class="page">
+    <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
+    <div class="card"><h3>People</h3><div class="list">
+      ${ppl.map((p) => `<button class="item" data-act="person" data-id="${esc(p.id)}">${avatar(p, 'lg')}
+        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.joined ? 'Joined' : 'Not joined yet'}${p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
+    </div><div id="person-edit"></div></div>
+    ${partner && !partner.joined ? `<div class="card pink"><h3>Invite ${esc(partner.display_name)}</h3>
+      <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared.</p>
+      ${ui.invite ? `<p class="code" aria-label="Invite code">${esc(ui.invite.slice(0, 4))}-${esc(ui.invite.slice(4))}</p>
+        <button class="btn primary" data-act="share-invite">Share invite link</button>`
+        : `<button class="btn primary" data-act="invite" data-id="${esc(partner.id)}">Get an invite link</button>`}</div>` : ''}
+    <div class="card"><h3>Notifications</h3>
+      ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
+        ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
+        : '<p class="small muted">This browser can\'t show notifications. Taps still arrive while Heartmap is open.</p>'}
+    </div>
+    <div class="card"><h3>Your devices</h3>
+      <p class="small muted">Heartmap has no password. To use it on another phone or computer, get a code here and type it there.</p>
+      ${ui.link ? `<p class="code">${esc(ui.link.slice(0, 4))}-${esc(ui.link.slice(4))}</p><p class="small muted">Works once, for 10 minutes. On the other device: open Heartmap, then “I have a device code”.</p>`
+        : '<button class="btn ghost" data-act="link">Use Heartmap on another device</button>'}
+      <div id="devices"></div>
+      <button class="btn quiet" data-act="devices" style="align-self:flex-start">Show signed-in devices</button>
+    </div>
+    <div class="card"><h3>Import and export</h3>
+      <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first.</p>
+      <div class="chips">
+        <a class="btn ghost" href="/import-template.md" download="heartmap-import-template.md">Download template</a>
+        <label class="btn ghost">Import a file<input type="file" accept=".json,application/json" data-act="import-file" class="sr"></label>
+        <button class="btn ghost" data-act="export">Export everything</button>
+      </div>
+      <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
+    </div>
+    <div class="card"><h3>About</h3>
+      <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
+      <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
+    </div>
+  </section>`;
+}
+
+function personForm(p) {
+  return `<form data-form="person" data-id="${esc(p.id)}" class="card lav" style="margin-top:8px">
+    <label class="f">Name<input type="text" name="name" value="${esc(p.display_name)}" maxlength="40" required></label>
+    <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
+    <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
+  </form>`;
+}
+
+function importResultHtml(r) {
+  if (r.error) return `<p class="err">${esc(r.error)}</p>`;
+  const lines = [
+    `<b>${plural(r.found, 'moment')}</b> found in the file. <b>${r.add}</b> ${r.batch ? 'added' : 'would be added'}${r.duplicates ? `, ${r.duplicates} already here (skipped)` : ''}.`,
+    r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
+    r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
+    r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
+    r.errorCount ? `${plural(r.errorCount, 'row')} with errors left out:` : '',
+  ].filter(Boolean).map((l) => `<p class="small">${l}</p>`).join('');
+  const errs = r.errors?.length ? `<pre class="import">${r.errors.map((e) => esc(`${e.row != null ? `Moment ${e.row + 1}` : 'File'}: ${e.msg}`)).join('\n')}</pre>` : '';
+  const sample = r.sample?.length && !r.batch ? `<div class="list">${r.sample.map((m) => `<p class="small">• ${esc(fmtDay(m.date, { year: true }))} · ${esc(m.title)}${m.place ? ` · ${esc(m.place)}` : ''}</p>`).join('')}</div>` : '';
+  const actions = r.batch ? `<button class="btn ghost" data-act="undo-import" data-id="${esc(r.batch)}">Undo this import</button>`
+    : r.add ? `<div class="row"><button class="btn primary grow" data-act="confirm-import">Import ${plural(r.add, 'moment')}</button><button class="btn ghost" data-act="cancel-import">Cancel</button></div>` : '';
+  return `<div class="card lav" style="margin-top:8px">${lines}${errs}${sample}${actions}</div>`;
+}
+
+let importData = null;
+async function previewImport(file) {
+  try {
+    const text = await file.text();
+    try { importData = JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')); } catch { throw new Error('That file is not valid JSON. Ask the AI to return only the JSON object.'); }
+    ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import?dry=1`, importData);
+  } catch (e) { ui.importResult = { error: e.message }; }
+  $('#import-result').innerHTML = importResultHtml(ui.importResult);
+}
+
+// ---------- moment detail ----------
+
+function viewMoment(m) {
+  const k = KINDS[m.kind];
+  const photos = S.photosOf(m.id);
+  const ppl = (m.with || []).map((id) => S.state.people[id]).filter(Boolean);
+  return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
+      <div class="row"><button class="icon-btn" data-act="fav" data-id="${esc(m.id)}" aria-pressed="${!!m.favorite}" aria-label="${m.favorite ? 'Remove from favorites' : 'Add to favorites'}" style="color:${m.favorite ? '#E9A23B' : 'var(--muted)'}">${icon('star', 20, m.favorite ? 'fill="currentColor"' : '')}</button>
+      <a class="icon-btn" href="#/log/${esc(m.id)}" aria-label="Edit">${icon('edit', 18)}</a></div></header>
+    ${photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment">${photoImg(p, 'f', m.title)}</button>`).join('')}</div>` : ''}
+    <span class="kind-tag" style="background:${k.soft};color:var(--ink)"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
+    <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
+    <div class="facts">
+      <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}</span></div>
+      ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
+      ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
+    </div>
+    ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
+    <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
+    ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}`;
+}
+
+// ---------- log a moment ----------
+
+function newForm(m) {
+  const kind = pendingKind, day = pendingDay;
+  pendingKind = pendingDay = null;
+  return m ? {
+    forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', sticker: m.sticker,
+    note: m.note || '', favorite: m.favorite, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
+    files: [], removed: [], kindTouched: true,
+  } : {
+    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false,
+    with: S.people().map((p) => p.id), place: null, files: [], removed: [], kindTouched: !!kind,
+  };
+}
+let pendingKind = null, pendingDay = null;
+
+function viewForm() {
+  const f = ui.form;
+  const editing = !!f.forId;
+  const existing = editing ? S.photosOf(f.id).filter((p) => !f.removed.includes(p.id)) : [];
+  return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button>
+    <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}</h2></header>
+  <form data-form="moment" novalidate>
+    <fieldset class="f"><legend>What kind of moment?</legend><div class="chips">
+      ${Object.entries(KINDS).map(([k, v]) => `<button type="button" class="chip" data-act="kind" data-k="${k}" aria-pressed="${f.kind === k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('')}
+    </div></fieldset>
+    <label class="f">Title<input id="f-title" type="text" name="title" value="${esc(f.title)}" maxlength="120" placeholder="${f.kind === 'trip' ? 'Weekend in Lisbon' : f.kind === 'milestone' ? 'Moved in together' : f.kind === 'plan' ? 'Dinner at Sora' : 'Ice skating'}" required></label>
+    <div class="f" style="font-size:13px;font-weight:800;color:var(--muted);display:flex;flex-direction:column;gap:6px"><span id="where-label">Where</span>
+      <div id="place">${placeHtml()}</div></div>
+    <div class="two"><label class="f">${f.kind === 'trip' ? 'From' : 'Day'}<input type="date" name="day" value="${esc(f.day)}" required></label>
+      ${f.kind === 'trip' ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
+        : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
+    ${S.people().length > 1 ? `<fieldset class="f"><legend>Who was there?</legend><div class="chips">${S.people().map((p) =>
+      `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
+    <fieldset class="f"><legend>Pick a sticker</legend><div class="stickers">${Object.keys(STICKERS).map((s) =>
+      `<button type="button" data-act="sticker" data-s="${s}" aria-pressed="${f.sticker === s}">${sticker(s, 24)}</button>`).join('')}</div></fieldset>
+    <fieldset class="f"><legend>Photos</legend><div class="photos" id="f-photos">
+      ${existing.map((p) => `<span class="ph">${photoImg(p)}<button type="button" class="icon-btn" data-act="rm-photo" data-id="${esc(p.id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button></span>`).join('')}
+      ${f.files.map((file, i) => `<span class="ph"><img src="${file.preview}" alt=""><button type="button" class="icon-btn" data-act="rm-file" data-i="${i}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button></span>`).join('')}
+      <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
+    </div></fieldset>
+    <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="What was it like?">${esc(f.note)}</textarea></label>
+    <p class="err" id="f-err" role="alert"></p>
+    <button class="btn primary block" style="min-height:56px;font-size:17px">${editing ? 'Save changes' : 'Save to our story'}</button>
+    ${editing ? `<button type="button" class="btn danger block" data-act="delete" data-id="${esc(f.id)}">${icon('trash', 18)} Delete this moment</button>` : ''}
+  </form>`;
+}
+
+function placeHtml() {
+  const f = ui.form;
+  if (f.place) {
+    return `<div class="picked">${icon('pin', 20)}<span class="grow">${esc(f.place.name)}${f.place.lat == null ? ' <span class="small muted">(no pin yet)</span>' : ''}</span>
+      <button type="button" class="btn quiet" data-act="clear-place" style="min-height:36px">Change</button></div>`;
+  }
+  return `<div class="row"><input type="search" id="place-q" aria-labelledby="where-label" placeholder="Search a place or address" enterkeyhint="search" autocomplete="off">
+    <button type="button" class="icon-btn" data-act="place-search" aria-label="Search">${icon('pin', 20)}</button>
+    <button type="button" class="icon-btn" data-act="here" aria-label="Use where I am">${icon('locate', 20)}</button></div>
+    <div id="place-results"></div>`;
+}
+
+function readForm() {
+  const form = $('form[data-form="moment"]', sheet);
+  if (!form) return;
+  const f = ui.form, d = new FormData(form);
+  f.title = d.get('title') ?? f.title;
+  f.day = d.get('day') || f.day;
+  if (d.has('time')) f.time = d.get('time') || '';
+  if (d.has('end')) f.end = d.get('end') || '';
+  f.note = d.get('note') ?? f.note;
+}
+const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
+
+async function searchPlace(qText) {
+  const box = $('#place-results', sheet);
+  if (!qText || qText.trim().length < 2) return;
+  if (!S.state.online) { ui.form.place = { name: qText.trim(), lat: null, lng: null }; return rerenderForm(); }
+  box.innerHTML = '<p class="small muted" style="padding:8px">Searching…</p>';
+  try {
+    const list = await S.api('GET', `/api/geo?q=${encodeURIComponent(qText.trim())}`);
+    box.innerHTML = `<div class="results">${list.map((p, i) => `<button type="button" data-act="pick-place" data-i="${i}">${esc(p.name)}<small>${esc(p.label)}</small></button>`).join('')}
+      <button type="button" data-act="pick-place" data-i="-1">Use “${esc(qText.trim())}” without a pin<small>You can pin it later from the Map</small></button></div>`;
+    box._list = list; box._q = qText.trim();
+  } catch (e) {
+    box.innerHTML = `<p class="err" style="padding:4px 2px">${esc(e.message)}</p><div class="results"><button type="button" data-act="pick-place" data-i="-1">Use “${esc(qText.trim())}” without a pin<small>You can pin it later from the Map</small></button></div>`;
+    box._list = []; box._q = qText.trim();
+  }
+}
+
+async function saveForm() {
+  readForm();
+  const f = ui.form;
+  const err = $('#f-err', sheet);
+  if (!f.title.trim()) { err.textContent = 'Give it a title.'; $('#f-title', sheet).focus(); return; }
+  if (!f.day) { err.textContent = 'Pick a day.'; return; }
+  if (f.kind === 'trip' && f.end && f.end < f.day) { err.textContent = 'The trip has to end on or after it starts.'; return; }
+  const old = f.forId ? S.state.moments[f.forId] : null;
+  const id = await S.saveMoment({
+    id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: f.kind !== 'trip' && f.time ? `${f.day}T${f.time}` : f.day,
+    ends_at: f.kind === 'trip' && f.end ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
+    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with,
+  });
+  for (const pid of f.removed) await S.deletePhoto(pid);
+  const files = f.files;
+  ui.form = null;
+  history.replaceState(null, '', `#/moment/${encodeURIComponent(id)}`);
+  route();
+  toast(old ? 'Saved' : 'Added to your story ♥');
+  for (const file of files) { await S.addPhoto(id, file.file).catch(() => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
+}
+
+// ---------- setup, pairing ----------
+
+function setupScreen(step = 'start') {
+  tabs.hidden = true; closeSheet(); hideMap();
+  document.title = 'Heartmap';
+  if (step === 'start') {
+    app.innerHTML = `<section class="setup">
+      <h1 class="wordmark" style="font-size:34px">heartmap</h1>
+      <h1>Who's in your story?</h1>
+      <p class="muted">Keep a shared log of your time together: where you went, when, and what it was like. As a calendar, a gallery and a map of every place you've been.</p>
+      <div class="list" style="gap:10px" role="group" aria-label="Shape">
+        <button class="shape" aria-pressed="true"><span class="avatars"><span class="avatar" style="background:#F29A5B">A</span><span class="avatar" style="background:#F2A3B5">B</span></span><span><b>Just us two</b><br><span class="small muted">You and your person, each on your own phone</span></span></button>
+        <button class="shape" disabled><span class="avatars"><span class="avatar" style="background:#8E7CE0">+</span></span><span><b>More of us, or just me</b><br><span class="small muted">Circles, long distance and solo come later</span></span></button>
+      </div>
+      <form data-form="create">
+        <label class="f">Your name<input type="text" name="me" maxlength="40" autocomplete="given-name" required></label>
+        <label class="f">Their name<input type="text" name="partner" maxlength="40" required></label>
+        <p class="err" role="alert"></p>
+        <button class="btn primary block">Start our story</button>
+      </form>
+      <div class="row" style="justify-content:center;flex-wrap:wrap">
+        <button class="btn quiet" data-act="have-invite">I have an invite code</button>
+        <button class="btn quiet" data-act="have-link">I have a device code</button>
+      </div>
+    </section>`;
+  } else if (step === 'invite' || step === 'device') {
+    app.innerHTML = `<section class="setup">
+      <button class="icon-btn" data-act="setup-back" aria-label="Back">${icon('back', 20)}</button>
+      <h1>${step === 'invite' ? 'Join your person' : 'Use Heartmap here too'}</h1>
+      <p class="muted">${step === 'invite' ? 'Type the code from the invite they sent you.' : 'On your other device, open Us, then “Use Heartmap on another device”, and type that code here.'}</p>
+      <form data-form="${step}"><label class="f">Code<input type="text" name="code" autocomplete="one-time-code" autocapitalize="characters" maxlength="12" placeholder="ABCD-EFGH" required style="font-size:22px;letter-spacing:0.1em;text-align:center"></label>
+        <p class="err" role="alert"></p><button class="btn primary block">Continue</button></form>
+    </section>`;
+  }
+  $('input', app)?.focus();
+}
+
+async function joinScreen(code) {
+  tabs.hidden = true; closeSheet(); hideMap();
+  app.innerHTML = '<section class="setup"><p class="muted">Opening your invite…</p></section>';
+  try {
+    const inv = await S.peekInvite(code);
+    app.innerHTML = `<section class="setup">
+      <h1 class="wordmark" style="font-size:34px">heartmap</h1>
+      <h1>${esc(inv.from)} invited you</h1>
+      <p class="muted">Join <b>${esc(inv.space)}</b> as <b>${esc(inv.as)}</b> to share your calendar, photos and map of places together.</p>
+      <p class="err" role="alert"></p>
+      <button class="btn primary block" data-act="accept" data-code="${esc(code)}">Join as ${esc(inv.as)}</button>
+      ${S.state.spaceId ? '<a class="btn quiet" href="#/home">Not now</a>' : ''}
+    </section>`;
+  } catch (e) {
+    app.innerHTML = `<section class="setup"><h1>That invite didn't work</h1><p class="muted">${esc(e.message)} Ask for a new link.</p>
+      <a class="btn ghost" href="#/home">Go to Heartmap</a></section>`;
+  }
+}
+
+function inviteLink(code) { return `${location.origin}/#/join/${code}`; }
+async function shareInvite(code) {
+  const url = inviteLink(code);
+  const text = `Join me on Heartmap: ${url}`;
+  if (navigator.share) { try { await navigator.share({ title: 'Heartmap', text: 'Join me on Heartmap', url }); return; } catch { /* cancelled */ } }
+  try { await navigator.clipboard.writeText(text); toast('Invite link copied'); } catch { prompt('Copy this link', url); }
+}
+
+// ---------- push ----------
+
+const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function setPush(on) {
+  const reg = await navigator.serviceWorker.ready;
+  if (on) {
+    if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked in your settings.');
+    const { key } = await S.api('GET', '/api/push/key');
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && btoa(String.fromCharCode(...new Uint8Array(sub.options?.applicationServerKey || []))).replace(/=+$/, '') !== btoa(String.fromCharCode(...b64uBytes(key))).replace(/=+$/, '')) { await sub.unsubscribe(); sub = null; }
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+    await S.api('POST', '/api/push', { endpoint: sub.endpoint });
+  } else {
+    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    await S.api('POST', '/api/push', { endpoint: null });
+  }
+  S.state.push = on;
+}
+
+// ---------- events ----------
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.matches('input')) return;
+  const act = el.dataset.act, f = ui.form;
+  switch (act) {
+    case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
+    case 'back': back(); break;
+    case 'tap': sendTap(); break;
+    case 'day': ui.cal.sel = el.dataset.day; renderTab(); break;
+    case 'month': {
+      const d = new Date(ui.cal.y, ui.cal.m + Number(el.dataset.d), 1);
+      ui.cal = { y: d.getFullYear(), m: d.getMonth(), sel: ymd(d.getMonth() === new Date().getMonth() && d.getFullYear() === new Date().getFullYear() ? new Date() : d) };
+      renderTab(); break;
+    }
+    case 'gallery': ui.gallery = el.dataset.g; renderTab(); break;
+    case 'photo': {
+      const scope = el.dataset.scope === 'moment' ? S.photosOf(S.state.photos[el.dataset.id].moment_id) : [...$$('[data-act="photo"] img', app)].map((i) => S.state.photos[i.dataset.photo]);
+      openViewer(scope, Math.max(0, scope.findIndex((p) => p.id === el.dataset.id)));
+      break;
+    }
+    case 'favs': {
+      const favs = S.allPhotos().filter((p) => S.state.moments[p.moment_id].favorite);
+      openViewer(favs, 0); break;
+    }
+    case 'fav': { const m = S.state.moments[el.dataset.id]; await S.saveMoment({ ...m, favorite: !m.favorite }); buzz(15); break; }
+    case 'show-on-map': focusMoment(el.dataset.id); ui.mapFilter = 'all'; closeSheet(); go('#/map'); break;
+    case 'kind': f.kind = el.dataset.k; f.kindTouched = true; rerenderForm(); break;
+    case 'with': f.with = f.with.includes(el.dataset.id) ? f.with.filter((x) => x !== el.dataset.id) : [...f.with, el.dataset.id]; el.setAttribute('aria-pressed', f.with.includes(el.dataset.id)); break;
+    case 'sticker': f.sticker = f.sticker === el.dataset.s ? null : el.dataset.s; $$('[data-act="sticker"]', sheet).forEach((b) => b.setAttribute('aria-pressed', b.dataset.s === f.sticker)); break;
+    case 'rm-photo': f.removed.push(el.dataset.id); rerenderForm(); break;
+    case 'rm-file': URL.revokeObjectURL(f.files[+el.dataset.i].preview); f.files.splice(+el.dataset.i, 1); rerenderForm(); break;
+    case 'place-search': searchPlace($('#place-q', sheet).value); break;
+    case 'pick-place': {
+      const box = $('#place-results', sheet), i = +el.dataset.i;
+      readForm();
+      f.place = i < 0 ? { name: box._q, lat: null, lng: null } : { name: box._list[i].name, lat: box._list[i].lat, lng: box._list[i].lng };
+      rerenderForm(); break;
+    }
+    case 'clear-place': f.place = null; rerenderForm(); $('#place-q', sheet)?.focus(); break;
+    case 'here': {
+      if (!navigator.geolocation) return toast('This browser can\'t share your location.');
+      el.disabled = true;
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        const { latitude: lat, longitude: lng } = pos.coords;
+        let name = 'Where we were';
+        try { const r = await S.api('GET', `/api/geo?lat=${lat}&lng=${lng}`); if (r[0]) name = r[0].name; } catch { /* keep the generic name */ }
+        readForm(); f.place = { name, lat, lng }; rerenderForm();
+      }, () => { el.disabled = false; toast('Location is off for Heartmap.'); }, { enableHighAccuracy: true, timeout: 12000 });
+      break;
+    }
+    case 'delete':
+      if (!confirm('Delete this moment and its photos for both of you?')) return;
+      await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
+    case 'have-invite': setupScreen('invite'); break;
+    case 'have-link': setupScreen('device'); break;
+    case 'setup-back': setupScreen(); break;
+    case 'accept': {
+      el.disabled = true;
+      try { await S.acceptInvite(el.dataset.code); history.replaceState(null, '', '#/home'); route(); toast('You\'re in ♥'); }
+      catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
+      break;
+    }
+    case 'invite': try { ui.invite = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: el.dataset.id })).code; renderTab(); } catch (err) { toast(err.message); } break;
+    case 'share-invite': shareInvite(ui.invite); break;
+    case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
+    case 'devices': {
+      try {
+        const list = await S.api('GET', '/api/devices');
+        $('#devices').innerHTML = `<div class="list">${list.map((d) => `<div class="item"><span class="grow"><span class="t">${esc(d.label)}${d.current ? ' (this one)' : ''}</span>
+          <span class="d" style="display:block">Last used ${esc(fmtDay(ymd(new Date(d.last_used)), { year: true }))}${d.push ? ' · notifications on' : ''}</span></span>
+          ${d.current ? '' : `<button class="btn quiet" data-act="rm-device" data-id="${esc(d.id)}">Sign out</button>`}</div>`).join('')}</div>`;
+        el.remove();
+      } catch (err) { toast(err.message); }
+      break;
+    }
+    case 'rm-device': await S.api('DELETE', `/api/devices/${encodeURIComponent(el.dataset.id)}`).catch((err) => toast(err.message)); el.closest('.item').remove(); break;
+    case 'person': { const p = S.state.people[el.dataset.id]; $('#person-edit').innerHTML = personForm(p); $('#person-edit input').focus(); break; }
+    case 'person-cancel': $('#person-edit').innerHTML = ''; break;
+    case 'rename-space': {
+      const name = prompt('Name this space', S.state.space?.name || '');
+      if (name?.trim()) { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { name: name.trim() }).catch((err) => toast(err.message)); S.sync(); }
+      break;
+    }
+    case 'export': {
+      try {
+        const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/export`, undefined, { raw: true });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        a.download = `heartmap-${today()}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      } catch (err) { toast(err.message); }
+      break;
+    }
+    case 'confirm-import': {
+      el.disabled = true;
+      try { ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import`, importData); importData = null; await S.sync(); }
+      catch (err) { ui.importResult = { error: err.message }; }
+      $('#import-result').innerHTML = importResultHtml(ui.importResult);
+      break;
+    }
+    case 'cancel-import': ui.importResult = null; importData = null; $('#import-result').innerHTML = ''; break;
+    case 'undo-import': {
+      el.disabled = true;
+      try { await S.api('POST', `/api/spaces/${S.state.spaceId}/import/${el.dataset.id}/undo`); ui.importResult = null; await S.sync(); toast('Import undone'); }
+      catch (err) { toast(err.message); el.disabled = false; }
+      break;
+    }
+    case 'signout':
+      if (confirm('Sign out of Heartmap on this device? Your moments stay safe; to come back, use a device code from another device or your partner\'s invite.')) S.signOutHere();
+      break;
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  const act = el.dataset?.act;
+  if (act === 'pick-photos') {
+    readForm();
+    for (const file of el.files) ui.form.files.push({ file, preview: URL.createObjectURL(file) });
+    rerenderForm();
+  } else if (act === 'add-photos') {
+    const files = [...el.files];
+    toast(`Adding ${plural(files.length, 'photo')}…`);
+    for (const file of files) await S.addPhoto(el.dataset.id, file).catch(() => toast('One photo could not be read.'));
+  } else if (act === 'import-file' && el.files[0]) {
+    await previewImport(el.files[0]);
+    el.value = '';
+  } else if (act === 'push') {
+    try { await setPush(el.checked); toast(el.checked ? 'Notifications on' : 'Notifications off'); }
+    catch (err) { el.checked = !el.checked; toast(err.message, 4000); }
+  } else if (el.name === 'day' && ui.form && !ui.form.kindTouched) {
+    const future = el.value > today();
+    if (future && ui.form.kind === 'date') { ui.form.kind = 'plan'; rerenderForm(); }
+    else if (!future && ui.form.kind === 'plan') { ui.form.kind = 'date'; rerenderForm(); }
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'place-q') { e.preventDefault(); searchPlace(e.target.value); }
+  if (e.key === 'Escape' && !sheet.hidden && !$('.viewer')) back();
+});
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target;
+  e.preventDefault();
+  const kind = form.dataset.form;
+  const err = $('.err', form);
+  const btn = $('button:not([type=button])', form);
+  const d = new FormData(form);
+  try {
+    if (btn) btn.disabled = true;
+    if (kind === 'moment') await saveForm();
+    if (kind === 'create') {
+      const myName = String(d.get('me') || '').trim(), partnerName = String(d.get('partner') || '').trim();
+      if (!myName || !partnerName) throw new Error('Both names, please.');
+      const r = await S.createSpace({ myName, partnerName });
+      ui.invite = r.invite;
+      location.hash = '#/us';
+      setTimeout(() => toast(`Now invite ${partnerName} ♥`, 3500), 300);
+    }
+    if (kind === 'invite') {
+      const code = String(d.get('code') || '').replace(/[^A-Za-z0-9]/g, '');
+      await S.peekInvite(code);
+      go(`#/join/${code}`);
+    }
+    if (kind === 'device') { await S.claimLink(String(d.get('code') || '')); location.hash = '#/home'; route(); toast('Signed in ♥'); }
+    if (kind === 'person') {
+      await S.api('PUT', `/api/spaces/${S.state.spaceId}/people/${form.dataset.id}`, { name: d.get('name'), color: d.get('color') });
+      await S.sync();
+    }
+  } catch (ex) {
+    if (err) err.textContent = ex.message; else toast(ex.message);
+  } finally { if (btn?.isConnected) btn.disabled = false; }
+});
+
+// ---------- start ----------
+
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
+  await S.init();
+  if (S.state.token) {
+    S.loadMe().catch(() => {}).finally(() => { route(); S.flush(); });
+    if (S.state.spaceId) route();
+  } else route();
+})();

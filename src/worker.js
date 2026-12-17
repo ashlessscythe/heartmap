@@ -1,0 +1,606 @@
+// Heartmap: a shared log of time together, as a calendar, a gallery and a map of every place you've been.
+// This worker is the only API: device accounts, spaces and people, moments, photos (R2), sync, taps and reminders
+// (Web Push), import and export. Everything else is the PWA in public/, served as static assets.
+
+import { SCHEMA } from './schema.js';
+import { SpaceHub } from './hub.js';
+import { generateVapid, sendPush, validEndpoint } from './push.js';
+import { checkFile, planImport, toExport, dedupeKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
+
+export { SpaceHub };
+
+const MAX_PEOPLE = 8;
+const LINK_TTL = 10 * 60e3;
+const INVITE_TTL = 14 * 86400e3;
+const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
+const ID = /^[A-Za-z0-9_-]{8,40}$/;
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+const NOMINATIM = 'https://nominatim.openstreetmap.org';
+
+export class HttpError extends Error {
+  constructor(status, msg) { super(msg); this.status = status; }
+}
+const fail = (status, msg) => { throw new HttpError(status, msg); };
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+
+const te = new TextEncoder();
+const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+export const randomToken = (n = 32) => b64u(crypto.getRandomValues(new Uint8Array(n)));
+export async function sha256(s) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s)));
+  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+export function makeCode(len = 8) {
+  const r = crypto.getRandomValues(new Uint8Array(len));
+  return [...r].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
+}
+export const normCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1').slice(0, 16);
+const uid = () => crypto.randomUUID();
+
+export function validTimezone(tz) {
+  if (typeof tz !== 'string' || !tz || tz.length > 64) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; }
+}
+/** { date: 'YYYY-MM-DD', hour: 0-23 } in a time zone. */
+export function localNow(tz, now = Date.now()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(now)).map((p) => [p.type, p.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+// ---------- database ----------
+
+let schemaReady = null;
+function ensureSchema(env) {
+  schemaReady ??= (async () => {
+    const stmts = SCHEMA.split('\n').filter((l) => !l.trim().startsWith('--')).join('\n').split(';').map((s) => s.trim()).filter(Boolean);
+    for (const s of stmts) await env.DB.prepare(s).run();
+  })().catch((e) => { schemaReady = null; throw e; });
+  return schemaReady;
+}
+export const resetSchemaCache = () => { schemaReady = null; };
+
+const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
+const first = (env, sql, ...args) => q(env, sql, ...args).first();
+const all = async (env, sql, ...args) => (await q(env, sql, ...args).all()).results;
+const run = (env, sql, ...args) => q(env, sql, ...args).run();
+
+async function bump(env, spaceId) {
+  const r = await first(env, 'UPDATE spaces SET rev = rev + 1 WHERE id = ? RETURNING rev', spaceId);
+  if (!r) fail(404, 'No such space.');
+  return r.rev;
+}
+
+async function auth(request, env, token) {
+  token ??= (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!token || token.length > 100) fail(401, 'Sign in first.');
+  const d = await first(env, 'SELECT id, account_id, last_used FROM devices WHERE token_hash = ?', await sha256(token));
+  if (!d) fail(401, 'This device is signed out.');
+  const now = Date.now();
+  if (now - d.last_used > 3600e3) await run(env, 'UPDATE devices SET last_used = ? WHERE id = ?', now, d.id);
+  return { deviceId: d.id, accountId: d.account_id };
+}
+
+/** The caller's person in a space, or 403. */
+async function member(env, accountId, spaceId) {
+  if (!ID.test(spaceId || '')) fail(404, 'No such space.');
+  const p = await first(env, 'SELECT * FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', spaceId, accountId);
+  if (!p) fail(403, 'You are not in this space.');
+  return p;
+}
+
+async function newDevice(env, accountId, label) {
+  const token = randomToken();
+  const now = Date.now();
+  await run(env, 'INSERT INTO devices (id, account_id, token_hash, label, created_at, last_used) VALUES (?, ?, ?, ?, ?, ?)',
+    uid(), accountId, await sha256(token), cleanText(label, 60) || 'A device', now, now);
+  return token;
+}
+
+function cleanText(v, max) {
+  if (v == null) return null;
+  if (typeof v !== 'string') fail(400, 'Expected text.');
+  const s = v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim();
+  return s ? s.slice(0, max) : null;
+}
+const cleanColor = (c, fallback) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c.toUpperCase() : fallback);
+
+async function body(request, max = 64e3) {
+  const len = Number(request.headers.get('content-length') || 0);
+  if (len > max) fail(413, 'Too big.');
+  const text = await request.text();
+  if (text.length > max) fail(413, 'Too big.');
+  if (!text) return {};
+  try { return JSON.parse(text); } catch { fail(400, 'Expected JSON.'); }
+}
+
+async function newCode(env, kind, fields, ttl) {
+  for (let i = 0; i < 5; i++) {
+    const code = makeCode(8);
+    const r = await run(env, 'INSERT OR IGNORE INTO codes (code, kind, account_id, space_id, person_id, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+      code, kind, fields.account_id ?? null, fields.space_id ?? null, fields.person_id ?? null, Date.now() + ttl);
+    if (r.meta.changes) return code;
+  }
+  fail(500, 'Could not make a code, try again.');
+}
+async function takeCode(env, kind, raw, consume = true) {
+  const code = normCode(raw);
+  const c = code && await first(env, 'SELECT * FROM codes WHERE code = ? AND kind = ?', code, kind);
+  if (!c || c.expires_at < Date.now()) fail(404, 'That code is wrong or has expired.');
+  if (consume) await run(env, 'DELETE FROM codes WHERE code = ?', code);
+  return c;
+}
+
+// ---------- live sync and push ----------
+
+function poke(env, ctx, spaceId, msg) {
+  if (!env.HUB) return;
+  const stub = env.HUB.get(env.HUB.idFromName(spaceId));
+  const p = stub.fetch('https://hub/poke', { method: 'POST', body: JSON.stringify(msg) }).catch(() => {});
+  ctx?.waitUntil ? ctx.waitUntil(p) : p;
+}
+
+async function vapidKeys(env) {
+  const row = await first(env, "SELECT v FROM config WHERE k = 'vapid'");
+  if (row) return JSON.parse(row.v);
+  await run(env, "INSERT OR IGNORE INTO config (k, v) VALUES ('vapid', ?)", JSON.stringify(await generateVapid()));
+  return JSON.parse((await first(env, "SELECT v FROM config WHERE k = 'vapid'")).v);
+}
+
+/** Stores a notice for each account and sends each of their devices an empty push. Never throws. */
+export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = null) {
+  try {
+    const now = Date.now();
+    const fresh = [];
+    for (const a of accountIds) {
+      const id = notice.id ? `${notice.id}:${a}` : uid();
+      const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, a, notice.space_id ?? null, notice.kind, notice.title, notice.body ?? null, now);
+      if (r.meta.changes) fresh.push(a);
+    }
+    if (!fresh.length) return 0;
+    const devices = await all(env, `SELECT id, push_endpoint FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh);
+    if (!devices.length) return 0;
+    const keys = await vapidKeys(env);
+    let sent = 0;
+    const pushes = Promise.all(devices.map(async (d) => {
+      const status = await sendPush(d.push_endpoint, keys, env.PUBLIC_ORIGIN || 'https://heartmap.tonysapps.info', fetchImpl);
+      if (status === 404 || status === 410) await run(env, 'UPDATE devices SET push_endpoint = NULL WHERE id = ?', d.id);
+      if (status >= 200 && status < 300) sent++;
+    })).catch(() => {});
+    // With a ctx, the notices are stored before this returns and the pushes finish in the background.
+    if (ctx?.waitUntil) { ctx.waitUntil(pushes); return devices.length; }
+    await pushes;
+    return sent;
+  } catch { return 0; }
+}
+
+const otherAccounts = async (env, spaceId, exceptAccount) =>
+  (await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL AND account_id != ?', spaceId, exceptAccount))
+    .map((r) => r.account_id);
+
+/** Hourly: a reminder at 8 in the morning, each person's own time, for anything planned that day. */
+export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
+  await ensureSchema(env);
+  const day = (o) => new Date(now + o * 86400e3).toISOString().slice(0, 10);
+  const moments = await all(env, "SELECT id, space_id, title, place_name, starts_at FROM moments WHERE deleted = 0 AND kind != 'milestone' AND substr(starts_at, 1, 10) BETWEEN ? AND ?", day(-1), day(1));
+  let sent = 0;
+  for (const m of moments) {
+    const people = await all(env, 'SELECT account_id, timezone FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL', m.space_id);
+    for (const p of people) {
+      const { date, hour } = localNow(validTimezone(p.timezone) ? p.timezone : 'UTC', now);
+      if (date !== m.starts_at.slice(0, 10) || hour !== 8) continue;
+      const time = m.starts_at.slice(11, 16);
+      sent += await notify(env, [p.account_id], {
+        id: `remind:${m.id}`, space_id: m.space_id, kind: 'reminder', title: `Today: ${m.title}`,
+        body: [time && `at ${time}`, m.place_name].filter(Boolean).join(' · ') || 'Have a lovely time.',
+      }, fetchImpl);
+    }
+  }
+  return sent;
+}
+
+// ---------- moments and photos ----------
+
+function cleanMoment(b, people) {
+  const kind = KINDS.includes(b.kind) ? b.kind : fail(400, 'Pick a kind of moment.');
+  const title = cleanText(b.title, LIMITS.title) || fail(400, 'Give it a title.');
+  const starts = typeof b.starts_at === 'string' ? b.starts_at : '';
+  const m = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d))?$/.exec(starts);
+  if (!m || !validDate(m[1])) fail(400, 'Pick a day.');
+  const ends = b.ends_at ? String(b.ends_at) : null;
+  if (ends && (!validDate(ends) || ends < m[1])) fail(400, 'The end day must be on or after the start.');
+  let lat = b.lat ?? null, lng = b.lng ?? null;
+  if (lat != null || lng != null) {
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) fail(400, 'That place has a bad position.');
+  }
+  const ids = new Set(people.map((p) => p.id));
+  const withIds = [...new Set(Array.isArray(b.with) ? b.with : [])].filter((id) => ids.has(id));
+  return {
+    kind, title, starts_at: starts, ends_at: ends, lat, lng,
+    place_name: cleanText(b.place_name, LIMITS.place), note: cleanText(b.note, LIMITS.note),
+    sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
+  };
+}
+
+async function saveMoment(env, space, me, mid, b) {
+  if (!ID.test(mid)) fail(400, 'Bad id.');
+  const people = await all(env, 'SELECT id FROM people WHERE space_id = ? AND deleted = 0', space);
+  const m = cleanMoment(b, people);
+  const existing = await first(env, 'SELECT space_id, written_by FROM moments WHERE id = ?', mid);
+  if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
+  const rev = await bump(env, space);
+  const now = Date.now();
+  await env.DB.batch([
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, written_by, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
+        lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
+        favorite = excluded.favorite, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, existing?.written_by || me.id, rev, now),
+    q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
+    ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
+  ]);
+  return rev;
+}
+
+async function deleteMoment(env, space, mid) {
+  const m = await first(env, 'SELECT id FROM moments WHERE id = ? AND space_id = ?', mid, space);
+  if (!m) return null;
+  const rev = await bump(env, space);
+  const photos = await all(env, 'SELECT r2_key FROM photos WHERE moment_id = ? AND deleted = 0 AND r2_key IS NOT NULL', mid);
+  await env.DB.batch([
+    q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), mid),
+    q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
+  ]);
+  const keys = photos.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
+  if (keys.length) await env.PHOTOS.delete(keys);
+  return rev;
+}
+
+const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
+async function savePhoto(env, space, request) {
+  if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
+  const form = await request.formData();
+  const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || '');
+  if (!ID.test(id) || !ID.test(moment)) fail(400, 'Bad id.');
+  const full = form.get('full'), thumb = form.get('thumb');
+  for (const [f, max] of [[full, 5e6], [thumb, 8e5]]) {
+    if (!f || typeof f === 'string' || !PHOTO_TYPES.includes(f.type) || f.size > max) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
+  }
+  const m = await first(env, 'SELECT id FROM moments WHERE id = ? AND space_id = ? AND deleted = 0', moment, space);
+  if (!m) fail(404, 'That moment is gone.');
+  const existing = await first(env, 'SELECT space_id FROM photos WHERE id = ?', id);
+  if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
+  const key = `s/${space}/${id}.jpg`;
+  await env.PHOTOS.put(key, await full.arrayBuffer(), { httpMetadata: { contentType: full.type } });
+  await env.PHOTOS.put(key.replace(/\.jpg$/, '-t.jpg'), await thumb.arrayBuffer(), { httpMetadata: { contentType: thumb.type } });
+  const int = (k) => Math.max(0, Math.min(20000, parseInt(form.get(k), 10) || 0)) || null;
+  const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
+  const rev = await bump(env, space);
+  await run(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+  id, space, moment, key, int('width'), int('height'), taken, rev, Date.now());
+  return rev;
+}
+
+async function syncSince(env, space, since) {
+  const live = since > 0 ? '' : ' AND deleted = 0';
+  const s = await first(env, 'SELECT id, name, shape, rev, created_at FROM spaces WHERE id = ?', space);
+  const [people, moments, photos] = await Promise.all([
+    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, timezone, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+      (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, space, since),
+    all(env, `SELECT id, moment_id, r2_key IS NOT NULL AS stored, url, width, height, taken_at, rev, deleted FROM photos WHERE space_id = ? AND rev > ?${live}`, space, since),
+  ]);
+  return {
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, created_at: s.created_at },
+    people: people.map((p) => ({ ...p, joined: !!p.joined, deleted: !!p.deleted })),
+    moments: moments.map(({ with_ids, ...m }) => ({ ...m, favorite: !!m.favorite, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    photos: photos.map((p) => ({ ...p, stored: !!p.stored, deleted: !!p.deleted })),
+  };
+}
+
+// ---------- import and export ----------
+
+async function existingKeys(env, space) {
+  const rows = await all(env, `SELECT m.starts_at, m.place_name, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids
+    FROM moments m WHERE m.space_id = ? AND m.deleted = 0`, space);
+  return new Set(rows.map((r) => dedupeKey(r.starts_at.slice(0, 10), r.place_name, (r.with_ids || '').split(',').filter(Boolean).sort())));
+}
+
+async function importFile(env, space, me, accountId, data, dry) {
+  const checked = checkFile(data);
+  const people = await all(env, 'SELECT id, display_name FROM people WHERE space_id = ? AND deleted = 0', space);
+  const plan = planImport(checked, people, await existingKeys(env, space));
+  const summary = {
+    found: checked.moments.length, add: plan.add.length, duplicates: plan.duplicates.length,
+    matched: plan.matched.map((m) => people.find((p) => p.id === m.id)?.display_name).filter(Boolean),
+    unmatched: plan.unmatched, toGeocode: plan.toGeocode.slice(0, 50), toGeocodeCount: plan.toGeocode.length,
+    errors: checked.errors.slice(0, 50), errorCount: checked.errors.length, warnings: checked.warnings.slice(0, 20),
+    sample: plan.add.slice(0, 5).map((m) => ({ date: m.date, kind: m.kind, title: m.title, place: m.place })),
+  };
+  if (dry || !plan.add.length) return { ...summary, batch: null };
+  const batch = uid();
+  const rev = await bump(env, space);
+  const now = Date.now();
+  const stmts = [q(env, 'INSERT INTO import_batches (id, space_id, account_id, created_at, count) VALUES (?, ?, ?, ?, ?)', batch, space, accountId, now, plan.add.length)];
+  for (const m of plan.add) {
+    const mid = uid();
+    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, written_by, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
+    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, me.id, batch, rev, now));
+    for (const p of m.withIds) stmts.push(q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p));
+    for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
+  }
+  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
+  return { ...summary, batch };
+}
+
+async function undoImport(env, space, batch) {
+  const b = await first(env, 'SELECT * FROM import_batches WHERE id = ? AND space_id = ?', batch, space);
+  if (!b) fail(404, 'No such import.');
+  if (b.undone) return null;
+  const rev = await bump(env, space);
+  const now = Date.now();
+  await env.DB.batch([
+    q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE deleted = 0 AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', rev, now, batch, space),
+    q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE import_batch = ? AND space_id = ? AND deleted = 0', rev, now, batch, space),
+    q(env, 'UPDATE import_batches SET undone = 1 WHERE id = ?', batch),
+  ]);
+  return rev;
+}
+
+// ---------- places ----------
+
+async function geo(url, env) {
+  const qs = url.searchParams.get('q');
+  const lat = Number(url.searchParams.get('lat')), lng = Number(url.searchParams.get('lng'));
+  let target;
+  if (qs) {
+    const term = qs.trim().slice(0, 160);
+    if (term.length < 2) return [];
+    target = `${NOMINATIM}/search?format=jsonv2&limit=6&addressdetails=0&q=${encodeURIComponent(term)}`;
+  } else if (Number.isFinite(lat) && Number.isFinite(lng) && url.searchParams.has('lat')) {
+    target = `${NOMINATIM}/reverse?format=jsonv2&zoom=17&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}`;
+  } else fail(400, 'Search for a place.');
+  const cache = typeof caches !== 'undefined' ? caches.default : null;
+  const key = new Request(target);
+  let res = cache && await cache.match(key);
+  if (!res) {
+    const r = await fetch(target, { headers: { 'User-Agent': `Heartmap/1.0 (+${env.PUBLIC_ORIGIN || 'https://heartmap.tonysapps.info'})`, 'Accept-Language': 'en' } });
+    if (!r.ok) fail(502, 'Place search is busy, try again in a moment.');
+    res = new Response(await r.text(), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=604800' } });
+    if (cache) await cache.put(key, res.clone());
+  }
+  const data = await res.json();
+  const list = Array.isArray(data) ? data : data && !data.error ? [data] : [];
+  return list.map((p) => {
+    const parts = String(p.display_name || '').split(', ');
+    const name = p.name || parts[0] || 'Pinned place';
+    return { name, label: parts.filter((x) => x !== name).slice(0, 3).join(', '), lat: Number(p.lat), lng: Number(p.lon) };
+  }).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+}
+
+// ---------- routes ----------
+
+async function api(request, env, ctx, url) {
+  const path = url.pathname.replace(/\/+$/, '');
+  const method = request.method;
+  const seg = path.split('/').slice(2); // after /api
+  await ensureSchema(env);
+
+  if (path === '/api/account' && method === 'POST') {
+    const b = await body(request);
+    const id = uid();
+    await run(env, 'INSERT INTO accounts (id, created_at) VALUES (?, ?)', id, Date.now());
+    return json({ account: id, token: await newDevice(env, id, b.label) }, 201);
+  }
+  if (path === '/api/link/claim' && method === 'POST') {
+    const b = await body(request);
+    const c = await takeCode(env, 'link', b.code);
+    return json({ account: c.account_id, token: await newDevice(env, c.account_id, b.label) }, 201);
+  }
+  if (seg[0] === 'invites' && seg[1] && seg.length === 2 && method === 'GET') {
+    const c = await takeCode(env, 'invite', seg[1], false);
+    const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', c.space_id);
+    const p = await first(env, 'SELECT display_name, account_id FROM people WHERE id = ?', c.person_id);
+    const from = await first(env, 'SELECT display_name FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, c.account_id);
+    if (!s || !p || p.account_id) fail(404, 'That invite has already been used.');
+    return json({ space: s.name, as: p.display_name, from: from?.display_name || 'Someone' });
+  }
+
+  const me = await auth(request, env, seg[0] === 'spaces' && seg[2] === 'live'
+    ? (request.headers.get('sec-websocket-protocol') || '').split(',').map((s) => s.trim()).find((s) => s !== 'heartmap')
+    : undefined);
+
+  if (path === '/api/me' && method === 'GET') {
+    const spaces = await all(env, `SELECT s.id, s.name, s.shape, p.id AS me FROM people p JOIN spaces s ON s.id = p.space_id
+      WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
+    const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
+    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, spaces });
+  }
+  if (path === '/api/link' && method === 'POST') {
+    const code = await newCode(env, 'link', { account_id: me.accountId }, LINK_TTL);
+    return json({ code, expires_at: Date.now() + LINK_TTL });
+  }
+  if (path === '/api/devices' && method === 'GET') {
+    const list = await all(env, 'SELECT id, label, created_at, last_used, push_endpoint IS NOT NULL AS push FROM devices WHERE account_id = ? ORDER BY last_used DESC', me.accountId);
+    return json(list.map((d) => ({ ...d, push: !!d.push, current: d.id === me.deviceId })));
+  }
+  if (seg[0] === 'devices' && seg[1] && method === 'DELETE') {
+    const id = seg[1] === 'this' ? me.deviceId : seg[1];
+    await run(env, 'DELETE FROM devices WHERE id = ? AND account_id = ?', id, me.accountId);
+    return json({ ok: true });
+  }
+  if (path === '/api/push/key' && method === 'GET') return json({ key: (await vapidKeys(env)).pub });
+  if (path === '/api/push' && method === 'POST') {
+    const b = await body(request);
+    if (b.endpoint != null && !validEndpoint(b.endpoint)) fail(400, 'That push service is not supported.');
+    await run(env, 'UPDATE devices SET push_endpoint = ? WHERE id = ?', b.endpoint ?? null, me.deviceId);
+    return json({ ok: true });
+  }
+  if (path === '/api/notices' && method === 'GET') {
+    const list = await all(env, 'SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND seen = 0 ORDER BY created_at DESC LIMIT 10', me.accountId);
+    await run(env, 'UPDATE notices SET seen = 1 WHERE account_id = ? AND seen = 0', me.accountId);
+    await run(env, 'DELETE FROM notices WHERE account_id = ? AND created_at < ?', me.accountId, Date.now() - 30 * 86400e3);
+    return json(list);
+  }
+  if (path === '/api/geo' && method === 'GET') return json(await geo(url, env), 200, { 'cache-control': 'private, max-age=3600' });
+
+  if (path === '/api/invites/' + seg[1] + '/accept' && seg[0] === 'invites' && method === 'POST') {
+    const b = await body(request);
+    const c = await takeCode(env, 'invite', seg[1], false);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0', c.person_id);
+    if (!p || p.account_id) fail(404, 'That invite has already been used.');
+    if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
+    await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
+    const rev = await bump(env, c.space_id);
+    await run(env, 'UPDATE people SET account_id = ?, timezone = COALESCE(?, timezone), rev = ?, updated_at = ? WHERE id = ?',
+      me.accountId, validTimezone(b.timezone) ? b.timezone : null, rev, Date.now(), p.id);
+    poke(env, ctx, c.space_id, { type: 'changed', rev });
+    await notify(env, [c.account_id], { space_id: c.space_id, kind: 'joined', title: `${p.display_name} joined Heartmap`, body: 'Your space is shared now.' }, fetch, ctx);
+    return json({ space: c.space_id, me: p.id });
+  }
+
+  if (path === '/api/spaces' && method === 'POST') {
+    const b = await body(request);
+    const name = cleanText(b.me?.name, LIMITS.name) || fail(400, 'Tell us your name.');
+    const partner = cleanText(b.partner?.name, LIMITS.name);
+    const tz = validTimezone(b.me?.timezone) ? b.me.timezone : 'UTC';
+    const space = uid(), meId = uid(), partnerId = partner ? uid() : null, now = Date.now();
+    await env.DB.batch([
+      q(env, 'INSERT INTO spaces (id, name, shape, rev, created_at) VALUES (?, ?, ?, 1, ?)', space, cleanText(b.name, 60) || (partner ? `${name} & ${partner}` : name), 'two', now),
+      q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', meId, space, name, cleanColor(b.me?.color, COLORS[0]), me.accountId, tz, now),
+      ...(partner ? [q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, 1, ?)', partnerId, space, partner, cleanColor(b.partner?.color, COLORS[1]), tz, now)] : []),
+    ]);
+    const invite = partner ? await newCode(env, 'invite', { account_id: me.accountId, space_id: space, person_id: partnerId }, INVITE_TTL) : null;
+    return json({ space, me: meId, invite }, 201);
+  }
+
+  if (seg[0] !== 'spaces' || !seg[1]) fail(404, 'Not found.');
+  const space = seg[1];
+  const person = await member(env, me.accountId, space);
+  const rest = seg.slice(2);
+  const changed = (rev, extra = {}) => { poke(env, ctx, space, { type: 'changed', rev, ...extra }); return json({ rev }); };
+
+  if (rest[0] === 'live') {
+    if (request.headers.get('upgrade') !== 'websocket') fail(426, 'WebSocket only.');
+    const stub = env.HUB.get(env.HUB.idFromName(space));
+    const h = new Headers(request.headers);
+    h.set('x-account', me.accountId); h.set('x-person', person.id);
+    return stub.fetch(new Request(request, { headers: h }));
+  }
+  if (rest[0] === 'sync' && method === 'GET') return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0)));
+  if (rest.length === 0 && method === 'PATCH') {
+    const b = await body(request);
+    const name = cleanText(b.name, 60) || fail(400, 'Give your space a name.');
+    const rev = await bump(env, space);
+    await run(env, 'UPDATE spaces SET name = ? WHERE id = ?', name, space);
+    return changed(rev);
+  }
+  if (rest[0] === 'people' && rest[1] && method === 'PUT') {
+    const b = await body(request);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p) fail(404, 'No such person.');
+    const rev = await bump(env, space);
+    await run(env, 'UPDATE people SET display_name = ?, color = ?, timezone = ?, rev = ?, updated_at = ? WHERE id = ?',
+      cleanText(b.name, LIMITS.name) || p.display_name, cleanColor(b.color, p.color), validTimezone(b.timezone) ? b.timezone : p.timezone, rev, Date.now(), p.id);
+    return changed(rev);
+  }
+  if (rest[0] === 'people' && !rest[1] && method === 'POST') {
+    const b = await body(request);
+    const n = await first(env, 'SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND deleted = 0', space);
+    if (n.n >= MAX_PEOPLE) fail(400, `A space holds up to ${MAX_PEOPLE} people.`);
+    const id = uid();
+    const rev = await bump(env, space);
+    await run(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)',
+      id, space, cleanText(b.name, LIMITS.name) || fail(400, 'Give them a name.'), cleanColor(b.color, COLORS[n.n % COLORS.length]), person.timezone, rev, Date.now());
+    poke(env, ctx, space, { type: 'changed', rev });
+    return json({ rev, id }, 201);
+  }
+  if (rest[0] === 'invite' && method === 'POST') {
+    const b = await body(request);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', b.person, space);
+    if (!p) fail(404, 'No such person.');
+    if (p.account_id) fail(409, `${p.display_name} has already joined.`);
+    await run(env, "DELETE FROM codes WHERE kind = 'invite' AND person_id = ?", p.id);
+    const code = await newCode(env, 'invite', { account_id: me.accountId, space_id: space, person_id: p.id }, INVITE_TTL);
+    return json({ code, expires_at: Date.now() + INVITE_TTL });
+  }
+  if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request)));
+  if (rest[0] === 'moments' && rest[1] && method === 'DELETE') {
+    const rev = await deleteMoment(env, space, rest[1]);
+    return rev ? changed(rev) : json({ rev: null });
+  }
+  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, request));
+  if (rest[0] === 'photos' && rest[1] && method === 'GET') {
+    const p = await first(env, 'SELECT r2_key FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p?.r2_key) fail(404, 'No such photo.');
+    const key = url.searchParams.get('size') === 't' ? p.r2_key.replace(/\.jpg$/, '-t.jpg') : p.r2_key;
+    const obj = await env.PHOTOS.get(key);
+    if (!obj) fail(404, 'No such photo.');
+    return new Response(obj.body, { headers: { 'content-type': obj.httpMetadata?.contentType || 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+  }
+  if (rest[0] === 'photos' && rest[1] && method === 'DELETE') {
+    const p = await first(env, 'SELECT r2_key FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p) return json({ rev: null });
+    const rev = await bump(env, space);
+    await run(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]);
+    if (p.r2_key) await env.PHOTOS.delete([p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
+    return changed(rev);
+  }
+  if (rest[0] === 'tap' && method === 'POST') {
+    const recent = await first(env, "SELECT COUNT(*) AS n FROM notices WHERE kind = 'tap' AND space_id = ? AND id LIKE ? AND created_at > ?", space, `tap:${person.id}:%`, Date.now() - 60e3);
+    if (recent.n >= 10) fail(429, 'Easy, tiger. Try again in a minute.');
+    const to = await otherAccounts(env, space, me.accountId);
+    poke(env, ctx, space, { type: 'tap', from: person.id, name: person.display_name, except: me.accountId });
+    await notify(env, to, { id: `tap:${person.id}:${Date.now()}:${randomToken(6)}`, space_id: space, kind: 'tap', title: `${person.display_name} is thinking of you`, body: 'Tap to send one back.' }, fetch, ctx);
+    return json({ to: to.length });
+  }
+  if (rest[0] === 'export' && method === 'GET') {
+    const [s, people, moments, photos] = await Promise.all([
+      first(env, 'SELECT name, shape FROM spaces WHERE id = ?', space),
+      all(env, 'SELECT id, display_name, color FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
+      all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
+        WHERE m.space_id = ? AND m.deleted = 0 ORDER BY m.starts_at`, space),
+      all(env, 'SELECT moment_id, url FROM photos WHERE space_id = ? AND deleted = 0', space),
+    ]);
+    const file = toExport({ space: s, people, moments, photos });
+    return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
+  }
+  if (rest[0] === 'import' && !rest[1] && method === 'POST') {
+    const data = await body(request, 5e6);
+    const result = await importFile(env, space, person, me.accountId, data, url.searchParams.get('dry') === '1');
+    if (result.batch) {
+      const rev = (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
+      poke(env, ctx, space, { type: 'changed', rev });
+      return json({ ...result, rev });
+    }
+    return json(result);
+  }
+  if (rest[0] === 'import' && rest[1] && rest[2] === 'undo' && method === 'POST') {
+    const rev = await undoImport(env, space, rest[1]);
+    return rev ? changed(rev) : json({ rev: null });
+  }
+  fail(404, 'Not found.');
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      return await api(request, env, ctx, url);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Something went wrong on our side.' }, 500);
+    }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sendReminders(env, event.scheduledTime || Date.now()));
+  },
+};

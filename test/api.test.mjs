@@ -1,0 +1,230 @@
+// End-to-end tests of the API: the real worker against an in-memory SQLite stand-in for D1, a Map for R2 and a
+// stub hub. Run: node --test test/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import worker, { sendReminders, localNow, normCode, resetSchemaCache } from '../src/worker.js';
+
+function fakeD1() {
+  const db = new DatabaseSync(':memory:');
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, a),
+    async first() { return db.prepare(sql).get(...args) ?? null; },
+    async all() { return { results: db.prepare(sql).all(...args) }; },
+    async run() { const r = db.prepare(sql).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  return {
+    prepare: (sql) => stmt(sql),
+    async batch(list) {
+      db.exec('BEGIN');
+      try { const out = []; for (const s of list) out.push(await s.run()); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+    raw: db,
+  };
+}
+function fakeR2() {
+  const m = new Map();
+  return {
+    m,
+    async put(k, v, o) { m.set(k, { bytes: v, httpMetadata: o?.httpMetadata }); },
+    async get(k) { const o = m.get(k); return o ? { body: new Blob([o.bytes]).stream(), httpMetadata: o.httpMetadata } : null; },
+    async delete(keys) { for (const k of [].concat(keys)) m.delete(k); },
+  };
+}
+function fakeHub() {
+  const pokes = [];
+  return {
+    pokes,
+    idFromName: (n) => n,
+    get: (id) => ({ fetch: async (u, init) => { pokes.push({ space: id, ...JSON.parse(init.body) }); return new Response('{}'); } }),
+  };
+}
+const fresh = () => { resetSchemaCache(); return { DB: fakeD1(), PHOTOS: fakeR2(), HUB: fakeHub(), ASSETS: { fetch: async () => new Response('asset') } }; };
+const ctx = { waitUntil: () => {} };
+
+function client(env) {
+  let token = null;
+  const c = {
+    get token() { return token; },
+    set token(t) { token = t; },
+    async req(method, path, data, headers = {}) {
+      const init = { method, headers: { ...(token && { authorization: `Bearer ${token}` }), ...headers } };
+      if (data instanceof FormData) init.body = data;
+      else if (data !== undefined) { init.body = JSON.stringify(data); init.headers['content-type'] = 'application/json'; }
+      const r = await worker.fetch(new Request('https://heartmap.test' + path, init), env, ctx);
+      const type = r.headers.get('content-type') || '';
+      return { status: r.status, body: type.includes('json') ? await r.json() : await r.arrayBuffer(), r };
+    },
+    get: (p) => c.req('GET', p), post: (p, d = {}) => c.req('POST', p, d), put: (p, d) => c.req('PUT', p, d), del: (p) => c.req('DELETE', p),
+    async signUp() { const r = await c.post('/api/account', { label: 'Test phone' }); assert.equal(r.status, 201); token = r.body.token; return r.body; },
+  };
+  return c;
+}
+
+async function couple(env = fresh()) {
+  const a = client(env), b = client(env);
+  await a.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Yael', timezone: 'America/Denver' }, partner: { name: 'Riley' } });
+  assert.equal(s.status, 201);
+  assert.match(s.body.invite, /^[A-Z0-9]{8}$/);
+  await b.signUp();
+  const peek = await b.get(`/api/invites/${s.body.invite.toLowerCase()}`);
+  assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael' });
+  const j = await b.post(`/api/invites/${s.body.invite}/accept`, { timezone: 'Europe/Berlin' });
+  assert.equal(j.status, 200);
+  return { env, a, b, space: s.body.space, yael: s.body.me, riley: j.body.me };
+}
+
+test('static files go to assets; unknown api is 404; no token is 401', async () => {
+  const env = fresh();
+  const c = client(env);
+  assert.equal(await (await worker.fetch(new Request('https://heartmap.test/'), env, ctx)).text(), 'asset');
+  assert.equal((await c.get('/api/me')).status, 401);
+  await c.signUp();
+  assert.equal((await c.get('/api/nope')).status, 404);
+  c.token = 'bogus';
+  assert.equal((await c.get('/api/me')).status, 401);
+});
+
+test('pairing: create a space, invite the partner, both see it; the invite works once', async () => {
+  const { env, a, b, space, riley } = await couple();
+  for (const c of [a, b]) {
+    const me = await c.get('/api/me');
+    assert.equal(me.body.spaces.length, 1);
+    assert.equal(me.body.spaces[0].id, space);
+  }
+  const s = await b.get(`/api/spaces/${space}/sync?since=0`);
+  assert.equal(s.body.people.length, 2);
+  assert.ok(s.body.people.find((p) => p.id === riley).joined);
+  assert.equal(s.body.people.find((p) => p.id === riley).timezone, 'Europe/Berlin');
+  const stranger = client(env);
+  await stranger.signUp();
+  assert.equal((await stranger.get(`/api/spaces/${space}/sync`)).status, 403);
+  const again = await a.post(`/api/spaces/${space}/invite`, { person: riley });
+  assert.equal(again.status, 409);
+});
+
+test('link another device: the code signs in as the same account, once', async () => {
+  const env = fresh();
+  const a = client(env), a2 = client(env);
+  const acct = await a.signUp();
+  const { body } = await a.post('/api/link');
+  const claim = await a2.post('/api/link/claim', { code: body.code.slice(0, 4) + '-' + body.code.slice(4), label: 'Laptop' });
+  assert.equal(claim.status, 201);
+  assert.equal(claim.body.account, acct.account);
+  a2.token = claim.body.token;
+  assert.equal((await a2.get('/api/me')).body.account, acct.account);
+  assert.equal((await client(env).post('/api/link/claim', { code: body.code })).status, 404);
+  const devices = (await a.get('/api/devices')).body;
+  assert.equal(devices.length, 2);
+  await a2.del('/api/devices/this');
+  assert.equal((await a2.get('/api/me')).status, 401);
+  assert.equal(normCode('abcd-efgh'), 'ABCDEFGH');
+});
+
+test('moments: save, edit, sync since a rev, delete; bad input is refused', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const m = { kind: 'date', title: 'Ice skating', place_name: 'Civic Park ice rink', lat: 39.73, lng: -104.98, starts_at: '2025-12-12T19:00', sticker: 'heart', note: 'Riley fell twice', with: [yael, riley, 'nobody'] };
+  const r1 = await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0001`, m);
+  assert.equal(r1.status, 200);
+  assert.ok(env.HUB.pokes.some((p) => p.rev === r1.body.rev));
+  const s1 = await b.get(`/api/spaces/${space}/sync?since=0`);
+  assert.equal(s1.body.moments.length, 1);
+  assert.deepEqual(s1.body.moments[0].with.sort(), [yael, riley].sort());
+  assert.equal(s1.body.moments[0].written_by, yael);
+  const r2 = await b.put(`/api/spaces/${space}/moments/mmmmmmmm-0001`, { ...m, title: 'Ice skating!', favorite: true });
+  const s2 = await a.get(`/api/spaces/${space}/sync?since=${r1.body.rev}`);
+  assert.equal(s2.body.moments.length, 1);
+  assert.equal(s2.body.moments[0].title, 'Ice skating!');
+  assert.equal(s2.body.moments[0].favorite, true);
+  assert.equal(s2.body.moments[0].written_by, yael, 'the writer stays the first author');
+  await a.del(`/api/spaces/${space}/moments/mmmmmmmm-0001`);
+  const s3 = await b.get(`/api/spaces/${space}/sync?since=${r2.body.rev}`);
+  assert.equal(s3.body.moments[0].deleted, true);
+  assert.equal((await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.length, 0);
+  for (const bad of [{ ...m, kind: 'party' }, { ...m, title: '  ' }, { ...m, starts_at: '2025-02-30' }, { ...m, lat: 200 }, { ...m, ends_at: '2025-01-01' }]) {
+    assert.equal((await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0002`, bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await a.put(`/api/spaces/${space}/moments/x`, m)).status, 400);
+});
+
+test('photos: upload with thumbnail, fetch, delete; only members can see them', async () => {
+  const { env, a, b, space } = await couple();
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0003`, { kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01', ends_at: '2026-05-06' });
+  const f = new FormData();
+  f.set('id', 'pppppppp-0001'); f.set('moment_id', 'mmmmmmmm-0003'); f.set('width', '1600'); f.set('height', '1200');
+  f.set('full', new Blob([new Uint8Array(2000)], { type: 'image/jpeg' }), 'p.jpg');
+  f.set('thumb', new Blob([new Uint8Array(200)], { type: 'image/jpeg' }), 't.jpg');
+  const up = await a.req('POST', `/api/spaces/${space}/photos`, f);
+  assert.equal(up.status, 200, JSON.stringify(up.body));
+  assert.equal(env.PHOTOS.m.size, 2);
+  const full = await b.get(`/api/spaces/${space}/photos/pppppppp-0001`);
+  assert.equal(full.body.byteLength, 2000);
+  assert.equal((await b.get(`/api/spaces/${space}/photos/pppppppp-0001?size=t`)).body.byteLength, 200);
+  const s = await b.get(`/api/spaces/${space}/sync?since=0`);
+  assert.equal(s.body.photos[0].moment_id, 'mmmmmmmm-0003');
+  assert.equal(s.body.photos[0].stored, true);
+  await b.del(`/api/spaces/${space}/moments/mmmmmmmm-0003`);
+  assert.equal(env.PHOTOS.m.size, 0, 'deleting a moment removes its photos');
+});
+
+test('import: preview, commit, skip duplicates, undo; export round-trips', async () => {
+  const { a, space } = await couple();
+  const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
+  const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1]);
+  const dry = await a.post(`/api/spaces/${space}/import?dry=1`, example);
+  assert.equal(dry.status, 200);
+  assert.equal(dry.body.batch, null);
+  assert.equal(dry.body.add, example.moments.length);
+  assert.deepEqual(dry.body.unmatched, []);
+  assert.ok(dry.body.toGeocodeCount >= 1);
+  const done = await a.post(`/api/spaces/${space}/import`, example);
+  assert.ok(done.body.batch);
+  assert.equal(done.body.add, example.moments.length);
+  const again = await a.post(`/api/spaces/${space}/import`, example);
+  assert.equal(again.body.add, 0);
+  assert.equal(again.body.duplicates, example.moments.length);
+  const exp = await a.get(`/api/spaces/${space}/export`);
+  assert.equal(exp.body.version, 1);
+  assert.equal(exp.body.moments.length, example.moments.length);
+  assert.ok(exp.body.moments.some((m) => m.with?.includes('Riley')));
+  assert.equal((await a.post(`/api/spaces/${space}/import?dry=1`, exp.body)).body.duplicates, example.moments.length, 'an export is a valid import');
+  await a.post(`/api/spaces/${space}/import/${done.body.batch}/undo`);
+  assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.moments.length, 0);
+  const bad = await a.post(`/api/spaces/${space}/import?dry=1`, { version: 1, moments: [{ date: '2025-13-01', title: 'x' }, { date: '2025-01-01', title: 'ok', with: ['Sam'] }] });
+  assert.equal(bad.body.errorCount, 1);
+  assert.deepEqual(bad.body.unmatched, ['Sam']);
+});
+
+test('taps notify the partner and are rate limited; notices are read once', async () => {
+  const { env, a, b, space } = await couple();
+  const t = await a.post(`/api/spaces/${space}/tap`);
+  assert.equal(t.body.to, 1);
+  assert.ok(env.HUB.pokes.some((p) => p.type === 'tap' && p.name === 'Yael'));
+  const n = await b.get('/api/notices');
+  assert.ok(n.body.some((x) => x.kind === 'tap' && /Yael/.test(x.title)));
+  assert.ok(n.body.some((x) => x.kind === 'joined') === false, 'joined notice goes to the inviter');
+  assert.equal((await b.get('/api/notices')).body.length, 0);
+  for (let i = 0; i < 9; i++) await a.post(`/api/spaces/${space}/tap`);
+  assert.equal((await a.post(`/api/spaces/${space}/tap`)).status, 429);
+});
+
+test('push: key, subscribe to a known service only, reminders at 8 local time', async () => {
+  const { env, a, b, space } = await couple();
+  const key = await a.get('/api/push/key');
+  assert.match(key.body.key, /^[A-Za-z0-9_-]{80,}$/);
+  assert.equal((await a.post('/api/push', { endpoint: 'https://evil.example/push' })).status, 400);
+  assert.equal((await b.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' })).status, 200);
+  // Riley is in Berlin: 07:00 UTC on 2026-12-18 is 08:00 there.
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0009`, { kind: 'plan', title: 'Dinner at Sora', starts_at: '2026-12-18T19:00', place_name: 'Sora' });
+  const calls = [];
+  const fakeFetch = async (u) => { calls.push(u); return new Response(null, { status: 201 }); };
+  const at = Date.parse('2026-12-18T07:00:00Z');
+  assert.equal(localNow('Europe/Berlin', at).hour, 8);
+  assert.equal(await sendReminders(env, at, fakeFetch), 1);
+  assert.equal(calls.length, 1);
+  assert.equal(await sendReminders(env, at, fakeFetch), 0, 'once per moment and person');
+  const n = await b.get('/api/notices');
+  assert.ok(n.body.some((x) => x.title === 'Today: Dinner at Sora' && /19:00/.test(x.body)));
+});

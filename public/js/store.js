@@ -1,0 +1,323 @@
+// The app's data: a copy of the space kept in IndexedDB, an outbox of changes made offline, sync with the worker,
+// and the live socket that tells this phone when the other one changed something.
+
+import { shrinkPhoto, uid, timezone } from './util.js';
+
+const DB_NAME = 'heartmap';
+let dbp = null;
+function idb() {
+  dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('kv');
+      r.result.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbp;
+}
+async function tx(storeName, mode, fn) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const t = db.transaction(storeName, mode);
+    const out = fn(t.objectStore(storeName));
+    t.oncomplete = () => res(out instanceof IDBRequest ? out.result : out);
+    t.onerror = () => rej(t.error);
+  });
+}
+export const kvGet = (k) => tx('kv', 'readonly', (s) => s.get(k));
+export const kvSet = (k, v) => tx('kv', 'readwrite', (s) => s.put(v, k));
+const outboxAll = () => tx('outbox', 'readonly', (s) => s.getAll());
+const outboxAdd = (op) => tx('outbox', 'readwrite', (s) => s.add(op));
+const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
+
+// ---------- state ----------
+
+export const state = {
+  token: null, account: null, spaceId: null, meId: null, rev: 0,
+  space: null, people: {}, moments: {}, photos: {},
+  pending: 0, online: navigator.onLine, syncing: false, loaded: false,
+};
+const listeners = new Set();
+export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
+
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const { token, account, spaceId, meId, rev, space, people, moments, photos } = state;
+    kvSet('state', { account, spaceId, meId, rev, space, people, moments, photos }).catch(() => {});
+    if (token) kvSet('token', token).catch(() => {});
+  }, 150);
+}
+
+export const people = () => Object.values(state.people).filter((p) => !p.deleted);
+export const me = () => state.people[state.meId];
+export const partner = () => people().find((p) => p.id !== state.meId);
+export const moments = () => Object.values(state.moments).filter((m) => !m.deleted);
+export const photosOf = (mid) => Object.values(state.photos).filter((p) => !p.deleted && p.moment_id === mid);
+export const allPhotos = () => Object.values(state.photos).filter((p) => !p.deleted && state.moments[p.moment_id] && !state.moments[p.moment_id].deleted);
+
+// ---------- API ----------
+
+export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+export async function api(method, path, body, { raw = false } = {}) {
+  const headers = {};
+  if (state.token) headers.authorization = `Bearer ${state.token}`;
+  let payload = body;
+  if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
+  let r;
+  try { r = await fetch(path, { method, headers, body: payload }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
+  if (raw && r.ok) return r;
+  const data = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
+  if (!r.ok) {
+    if (r.status === 401 && state.token) emit('signedout');
+    throw new ApiError(r.status, data?.error || `Something went wrong (${r.status}).`);
+  }
+  return data;
+}
+
+export async function init() {
+  state.token = await kvGet('token').catch(() => null) || null;
+  const saved = await kvGet('state').catch(() => null);
+  if (saved && state.token) Object.assign(state, saved);
+  state.pending = (await outboxAll().catch(() => [])).length;
+  state.loaded = true;
+  addEventListener('online', () => { state.online = true; emit('net'); flush(); sync(); });
+  addEventListener('offline', () => { state.online = false; emit('net'); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); } });
+}
+
+async function useAccount({ account, token }) {
+  state.token = token; state.account = account;
+  await kvSet('token', token);
+}
+export async function newAccount() {
+  if (state.token) return;
+  await useAccount(await api('POST', '/api/account', { label: deviceLabel() }));
+}
+export async function claimLink(code) {
+  await useAccount(await api('POST', '/api/link/claim', { code, label: deviceLabel() }));
+  await loadMe();
+}
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Browser';
+  return os;
+}
+
+/** Picks the space this device shows (the newest one the account is in). */
+export async function loadMe() {
+  const r = await api('GET', '/api/me');
+  state.account = r.account;
+  state.push = r.push;
+  const s = r.spaces.at(-1);
+  if (!s) { state.spaceId = null; persist(); return r; }
+  if (s.id !== state.spaceId) Object.assign(state, { spaceId: s.id, meId: s.me, rev: 0, people: {}, moments: {}, photos: {} });
+  persist();
+  await sync();
+  connectLive();
+  return r;
+}
+
+export async function createSpace({ myName, partnerName }) {
+  await newAccount();
+  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, partner: partnerName ? { name: partnerName } : null });
+  await loadMe();
+  return r;
+}
+export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
+export async function acceptInvite(code) {
+  await newAccount();
+  await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone() });
+  await loadMe();
+}
+
+// ---------- sync ----------
+
+let syncing = null, syncAgain = false;
+export function sync() {
+  if (!state.spaceId || !state.token) return Promise.resolve();
+  // A change that lands while a sync is in flight may be newer than what that sync asked for: go once more after it.
+  if (syncing) { syncAgain = true; return syncing; }
+  syncing = (async () => {
+    state.syncing = true; emit('net');
+    try {
+      const pendingIds = new Set((await outboxAll()).map((o) => o.id));
+      const r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
+      if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; }
+      state.space = r.space;
+      for (const p of r.people) state.people[p.id] = p;
+      for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
+      for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
+      state.rev = r.rev;
+      persist();
+      emit('change');
+    } catch (e) {
+      if (e.status === 403) { state.spaceId = null; persist(); emit('change'); }
+    } finally {
+      state.syncing = false; syncing = null; emit('net');
+      if (syncAgain) { syncAgain = false; sync(); }
+    }
+  })();
+  return syncing;
+}
+
+// ---------- outbox: every change is saved here first, then sent ----------
+
+async function queue(op) {
+  await outboxAdd(op);
+  state.pending++;
+  persist();
+  emit('change');
+  flush();
+}
+
+let flushing = null;
+export function flush() {
+  if (!state.token || !state.spaceId) return Promise.resolve();
+  flushing ??= (async () => {
+    try {
+      for (const op of await outboxAll()) {
+        try {
+          await send(op);
+        } catch (e) {
+          if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
+          emit('error', `Couldn't save a change: ${e.message}`);
+          if (op.type === 'moment' || op.type === 'photo') { delete state[op.type === 'moment' ? 'moments' : 'photos'][op.id]; state.rev = 0; }
+        }
+        await outboxDel(op.seq);
+        state.pending = Math.max(0, state.pending - 1);
+        if (op.type === 'moment' && state.moments[op.id]) state.moments[op.id].pending = false;
+        if (op.type === 'photo' && state.photos[op.id]) state.photos[op.id].pending = false;
+      }
+    } finally {
+      flushing = null;
+      emit('change');
+      await sync();
+    }
+  })();
+  return flushing;
+}
+
+async function send(op) {
+  const base = `/api/spaces/${op.space}`;
+  if (op.type === 'moment') return api('PUT', `${base}/moments/${op.id}`, op.body);
+  if (op.type === 'deleteMoment') return api('DELETE', `${base}/moments/${op.id}`);
+  if (op.type === 'deletePhoto') return api('DELETE', `${base}/photos/${op.id}`);
+  if (op.type === 'photo') {
+    const f = new FormData();
+    for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
+    f.set('full', op.full, 'photo.jpg');
+    f.set('thumb', op.thumb, 'thumb.jpg');
+    const r = await api('POST', `${base}/photos`, f);
+    const cache = await caches.open('heartmap-photos').catch(() => null);
+    if (cache) {
+      await cache.put(photoKey(op.id, 'f'), new Response(op.full));
+      await cache.put(photoKey(op.id, 't'), new Response(op.thumb));
+    }
+    return r;
+  }
+}
+
+export async function saveMoment(m) {
+  const id = m.id || uid();
+  const body = {
+    kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
+    starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
+    favorite: !!m.favorite, with: m.with || [],
+  };
+  const old = state.moments[id];
+  state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || state.meId, deleted: false, pending: true };
+  await queue({ type: 'moment', space: state.spaceId, id, body });
+  return id;
+}
+export async function deleteMoment(id) {
+  if (state.moments[id]) state.moments[id].deleted = true;
+  await queue({ type: 'deleteMoment', space: state.spaceId, id });
+}
+export async function addPhoto(momentId, file) {
+  const s = await shrinkPhoto(file);
+  const id = uid();
+  state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
+  localBlobs.set(id + 't', URL.createObjectURL(s.thumb));
+  localBlobs.set(id + 'f', URL.createObjectURL(s.full));
+  await queue({ type: 'photo', space: state.spaceId, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+  return id;
+}
+export async function deletePhoto(id) {
+  if (state.photos[id]) state.photos[id].deleted = true;
+  await queue({ type: 'deletePhoto', space: state.spaceId, id });
+}
+
+// ---------- photos on screen ----------
+
+const localBlobs = new Map();
+const photoKey = (id, size) => `/api/spaces/${state.spaceId}/photos/${id}${size === 't' ? '?size=t' : ''}`;
+const inflight = new Map();
+/** An URL an <img> can show: the outside link, a blob from this phone, or the photo fetched once and cached. */
+export function photoUrl(p, size = 't') {
+  if (p.url) return Promise.resolve(p.url);
+  const k = p.id + size;
+  if (localBlobs.has(k)) return Promise.resolve(localBlobs.get(k));
+  if (inflight.has(k)) return inflight.get(k);
+  const job = (async () => {
+    const cache = await caches.open('heartmap-photos').catch(() => null);
+    let res = cache && await cache.match(photoKey(p.id, size));
+    if (!res) {
+      res = await api('GET', photoKey(p.id, size), undefined, { raw: true });
+      if (cache) await cache.put(photoKey(p.id, size), res.clone());
+    }
+    const url = URL.createObjectURL(await res.blob());
+    localBlobs.set(k, url);
+    return url;
+  })().catch(async () => {
+    // The outbox may still hold the blob for a photo taken offline.
+    const op = (await outboxAll()).find((o) => o.type === 'photo' && o.id === p.id);
+    if (op) { const url = URL.createObjectURL(size === 't' ? op.thumb : op.full); localBlobs.set(k, url); return url; }
+    return '';
+  }).finally(() => inflight.delete(k));
+  inflight.set(k, job);
+  return job;
+}
+
+// ---------- live ----------
+
+let ws = null, wsTimer = null, wsBackoff = 1000, pingTimer = null;
+export function connectLive() {
+  if (!state.spaceId || !state.token || (ws && ws.readyState <= 1)) return;
+  clearTimeout(wsTimer);
+  try {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/api/spaces/${state.spaceId}/live`, ['heartmap', state.token]);
+  } catch { return; }
+  ws.onopen = () => { wsBackoff = 1000; clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send('ping'), 25e3); sync(); };
+  ws.onmessage = (e) => {
+    if (e.data === 'pong') return;
+    let msg; try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === 'changed' && msg.rev > state.rev) sync();
+    if (msg.type === 'tap') emit('tap', msg);
+  };
+  ws.onclose = () => {
+    clearInterval(pingTimer);
+    ws = null;
+    if (document.visibilityState !== 'visible') return;
+    wsTimer = setTimeout(connectLive, wsBackoff);
+    wsBackoff = Math.min(wsBackoff * 2, 60e3);
+  };
+}
+
+let signingOut = false;
+export async function signOutHere() {
+  if (signingOut) return;
+  signingOut = true;
+  try { await api('DELETE', '/api/devices/this'); } catch { /* signed out anyway */ }
+  state.token = null;
+  ws?.close();
+  await tx('kv', 'readwrite', (s) => s.clear());
+  await tx('outbox', 'readwrite', (s) => s.clear());
+  await caches.delete('heartmap-photos').catch(() => {});
+  location.replace('/');
+}

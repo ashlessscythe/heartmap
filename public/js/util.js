@@ -1,0 +1,119 @@
+// Small helpers shared by every screen.
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+export const $ = (sel, root = document) => root.querySelector(sel);
+export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+
+export const KINDS = {
+  date: { label: 'Date', color: '#E0607E', soft: '#FBE1E7' },
+  trip: { label: 'Trip', color: '#D98A1F', soft: '#FCEBD2' },
+  milestone: { label: 'Milestone', color: '#3FA39A', soft: '#D7F0EC' },
+  plan: { label: 'Plan', color: '#8E7CE0', soft: '#E6E0FA' },
+};
+export const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
+
+const H = 'M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z';
+export const STICKERS = {
+  heart: { label: 'Heart', svg: `<path d="${H}" fill="#E0607E"/>` },
+  star: { label: 'Star', svg: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z" fill="#E9A23B"/>' },
+  laugh: { label: 'Laughing', svg: '<g fill="none" stroke="#3FA39A" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 14c1 2 2.5 3 4 3s3-1 4-3M9 9.5h.01M15 9.5h.01"/></g>' },
+  cozy: { label: 'Cozy', svg: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="#8E7CE0" stroke-width="2.2" stroke-linecap="round"/>' },
+  spicy: { label: 'Spicy', svg: '<path d="M12 21c4 0 6-3 6-6 0-4-4-6-4-11-3 2-5 5-5 8-1-1-2-2-2-3-1 2-1 3-1 5 0 4 2 7 6 7z" fill="none" stroke="#E07A3F" stroke-width="2.2" stroke-linejoin="round"/>' },
+  sparkle: { label: 'Sparkle', svg: '<path d="M12 3c.6 4.2 1.8 5.4 6 6-4.2.6-5.4 1.8-6 6-.6-4.2-1.8-5.4-6-6 4.2-.6 5.4-1.8 6-6zM18.5 15c.3 1.7.8 2.2 2.5 2.5-1.7.3-2.2.8-2.5 2.5-.3-1.7-.8-2.2-2.5-2.5 1.7-.3 2.2-.8 2.5-2.5z" fill="#5B8DEF"/>' },
+  flower: { label: 'Flower', svg: '<g fill="#F2A3B5"><circle cx="12" cy="6.5" r="3.5"/><circle cx="17.2" cy="10.3" r="3.5"/><circle cx="15.2" cy="16.4" r="3.5"/><circle cx="8.8" cy="16.4" r="3.5"/><circle cx="6.8" cy="10.3" r="3.5"/></g><circle cx="12" cy="12" r="2.6" fill="#E9A23B"/>' },
+  coffee: { label: 'Coffee', svg: '<g fill="none" stroke="#8A5A44" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16M9 3.5c0 1 1 1.5 1 2.5M12.5 3.5c0 1 1 1.5 1 2.5"/></g>' },
+};
+export const sticker = (name, size = 24) => STICKERS[name]
+  ? `<svg width="${size}" height="${size}" viewBox="0 0 24 24" role="img" aria-label="${STICKERS[name].label}">${STICKERS[name].svg}</svg>` : '';
+
+const PATHS = {
+  home: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+  map: '<path d="M9 4L4 6v14l5-2 6 2 5-2V4l-5 2z"/><path d="M9 4v14M15 6v14"/>',
+  gallery: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9.5" cy="9.5" r="1.8"/><path d="M20 15l-4.5-4.5L6 20"/>',
+  us: '<circle cx="9" cy="9" r="3.2"/><circle cx="16.5" cy="10" r="2.6"/><path d="M3.5 19c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8M14.5 14.6c2.6-.4 5 .9 5.8 4.4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  heart: `<path d="${H}"/>`,
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  pin: '<path d="M12 21s-6-5.6-6-11a6 6 0 1 1 12 0c0 5.4-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  star: '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>',
+  locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="7"/>',
+  trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  cloud: '<path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/>',
+};
+export const icon = (name, size = 22, extra = '') =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${PATHS[name] || ''}</svg>`;
+
+// ---- dates (moments use local wall time: YYYY-MM-DD or YYYY-MM-DDTHH:MM) ----
+const pad = (n) => String(n).padStart(2, '0');
+export const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const today = () => ymd(new Date());
+export const parseDay = (s) => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+export const dayOf = (m) => m.starts_at.slice(0, 10);
+export const timeOf = (m) => m.starts_at.slice(11, 16) || '';
+export const startMs = (m) => { const d = parseDay(m.starts_at); const t = timeOf(m); if (t) d.setHours(+t.slice(0, 2), +t.slice(3)); else d.setHours(12); return d.getTime(); };
+export const daysBetween = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 86400e3);
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+export function fmtDay(s, opts = {}) {
+  const d = parseDay(s);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, { weekday: opts.weekday ? 'short' : undefined, month: 'short', day: 'numeric', year: sameYear && !opts.year ? undefined : 'numeric' });
+}
+export function fmtTime(t) {
+  if (!t) return '';
+  const d = new Date(2000, 0, 1, +t.slice(0, 2), +t.slice(3));
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+export function fmtWhen(m) {
+  const parts = [fmtDay(dayOf(m), { weekday: true })];
+  if (timeOf(m)) parts.push(fmtTime(timeOf(m)));
+  if (m.ends_at && m.ends_at !== dayOf(m)) parts[0] += ` – ${fmtDay(m.ends_at)}`;
+  return parts.join(' · ');
+}
+export function countdown(m) {
+  const n = daysBetween(today(), dayOf(m));
+  if (n <= 0) {
+    if (!timeOf(m)) return 'Today';
+    const h = Math.round((startMs(m) - Date.now()) / 3600e3);
+    return h <= 0 ? 'Now' : h === 1 ? '1 hour' : `${h} hours`;
+  }
+  return n === 1 ? 'Tomorrow' : `${n} days`;
+}
+export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+export function toast(text, ms = 2600) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.setAttribute('role', 'status');
+  t.textContent = text;
+  document.body.append(t);
+  setTimeout(() => t.classList.add('out'), ms);
+  setTimeout(() => t.remove(), ms + 400);
+}
+
+export const buzz = (p = 30) => { try { navigator.vibrate?.(p); } catch { /* not supported */ } };
+export const timezone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
+
+/** Shrinks a photo on the phone: { full, thumb, width, height } as JPEG blobs. */
+export async function shrinkPhoto(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+  const src = bmp || await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const w0 = src.width, h0 = src.height;
+  const draw = (max, q) => {
+    const k = Math.min(1, max / Math.max(w0, h0));
+    const c = document.createElement('canvas');
+    c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
+    const g = c.getContext('2d');
+    g.fillStyle = '#FFFFFF'; // JPEG has no transparency
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(src, 0, 0, c.width, c.height);
+    return new Promise((res) => c.toBlob((b) => res({ blob: b, w: c.width, h: c.height }), 'image/jpeg', q));
+  };
+  const full = await draw(1600, 0.84), thumb = await draw(480, 0.78);
+  return { full: full.blob, thumb: thumb.blob, width: full.w, height: full.h, taken_at: file.lastModified ? new Date(file.lastModified).toISOString() : null };
+}

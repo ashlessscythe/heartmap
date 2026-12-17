@@ -1,0 +1,25 @@
+{
+  // Heartmap: a shared log of time together (calendar, gallery, memory map) for two people, built so other
+  // relationship shapes can switch on later. PWA (public/) plus a Worker (src/worker.js), D1 `heartmap`,
+  // R2 `heartmap-photos` and one SpaceHub Durable Object per space for live sync. No secrets: the VAPID key pair for
+  // Web Push is made by the worker on first use and kept in D1. Served at heartmap.tonysapps.info (custom domain,
+  // set in Cloudflare). Deploy: npx wrangler deploy
+  "name": "heartmap",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-31",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "heartmap", "database_id": "db5c788d-168f-4bd3-bfd7-aac98da1dde5" }],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "heartmap-photos" }],
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "SpaceHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpaceHub"] }],
+  // Morning-of reminders: every hour, for whoever it is 8 am for.
+  "triggers": { "crons": ["0 * * * *"] },
+  "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info" },
+  "preview_urls": false,
+  "observability": { "enabled": false }
+}

@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkFile, planImport, dedupeKey, toExport, validDate } from '../src/importer.js';
+
+test('checkFile keeps good rows and explains bad ones', () => {
+  const r = checkFile({ version: 1, people: [{ name: 'Riley' }, { name: 'riley' }, {}], moments: [
+    { date: '2025-12-12', time: '19:00', kind: 'date', title: 'Ice skating', with: ['Riley'], photos: ['https://x.test/a.jpg', 'http://x.test/b.jpg'] },
+    { date: '2025-02-29', title: 'Not a day' },
+    { date: '2025-03-01', kind: 'party', title: 'x' },
+    { date: '2025-03-01', title: '' },
+    { date: '2025-03-01', title: 'Trip', kind: 'trip', end_date: '2025-02-01' },
+    { date: '2025-03-02', title: 'Bad pin', lat: 'north', lng: 4 },
+  ] });
+  assert.equal(r.people.length, 1);
+  assert.equal(r.moments.length, 2);
+  assert.deepEqual(r.moments[0].photos, ['https://x.test/a.jpg']);
+  assert.equal(r.moments[1].lat, null);
+  assert.deepEqual(r.errors.map((e) => e.field), ['date', 'kind', 'title', 'end_date']);
+  assert.equal(checkFile([]).errors[0].field, 'file');
+  assert.equal(checkFile({ version: 2, moments: [] }).errors[0].field, 'version');
+  assert.equal(validDate('2024-02-29'), true);
+});
+
+test('planImport matches names, skips duplicates inside the file and against the space', () => {
+  const people = [{ id: 'p1', display_name: 'Yael' }, { id: 'p2', display_name: 'Riley' }];
+  const checked = checkFile({ version: 1, moments: [
+    { date: '2025-01-01', title: 'A', place: 'Menya Ramen', with: ['riley', 'YAEL'] },
+    { date: '2025-01-01', title: 'A again', place: 'menya  ramen!', with: ['Yael', 'Riley'] },
+    { date: '2025-01-02', title: 'B', place: 'Park', with: ['Sam'] },
+  ] });
+  const existing = new Set([dedupeKey('2025-01-02', 'park', [])]);
+  const plan = planImport(checked, people, existing);
+  assert.equal(plan.add.length, 1);
+  assert.deepEqual(plan.add[0].withIds, ['p1', 'p2']);
+  assert.equal(plan.duplicates.length, 2);
+  assert.deepEqual(plan.unmatched, ['Sam']);
+  assert.deepEqual(plan.toGeocode, ['Menya Ramen']);
+});
+
+test('toExport writes the import format', () => {
+  const out = toExport({
+    space: { name: 'Us', shape: 'two' }, people: [{ id: 'p1', display_name: 'Yael', color: '#F29A5B' }],
+    moments: [{ id: 'm1', kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01', ends_at: '2026-05-06', place_name: 'Lisbon', lat: 38.7, lng: -9.1, with_ids: 'p1', favorite: 1 }],
+    photos: [{ moment_id: 'm1', url: 'https://x.test/a.jpg' }],
+  });
+  assert.deepEqual(out.moments[0], { date: '2026-05-01', end_date: '2026-05-06', kind: 'trip', title: 'Lisbon', place: 'Lisbon', lat: 38.7, lng: -9.1, with: ['Yael'], favorite: true, photos: ['https://x.test/a.jpg'] });
+  assert.equal(checkFile(out).errors.length, 0);
+});

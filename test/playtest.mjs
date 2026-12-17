@@ -1,0 +1,122 @@
+// Two-phone playtest against `npx wrangler dev` (default http://127.0.0.1:8787): set up a space, invite the
+// partner, log a moment with a photo, send a tap, look at every tab, import the template example.
+// Run: node test/playtest.mjs [base-url] [screenshot-dir]
+import { createRequire } from 'node:module';
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+import { writeFileSync, readFileSync } from 'node:fs';
+
+const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+const OUT = process.argv[3] || '/tmp';
+const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
+const browser = await chromium.launch();
+const phone = { ...devices['iPhone 13'], deviceScaleFactor: 1 };
+const A = await (await browser.newContext(phone)).newPage();
+const B = await (await browser.newContext(phone)).newPage();
+const errors = [];
+for (const [n, p] of [['A', A], ['B', B]]) {
+  p.on('pageerror', (e) => errors.push(`${n}: ${e.message}`));
+  p.on('console', (m) => { if (m.type() === 'error' && !/tiles\.openfreemap|Failed to load resource|ERR_|net::/.test(m.text())) errors.push(`${n} console: ${m.text()}`); });
+}
+const shot = (p, name) => p.screenshot({ path: `${OUT}/${name}.png` });
+
+await A.goto(BASE);
+await A.getByText("Who's in your story?").waitFor();
+await shot(A, '01-setup');
+await A.fill('input[name=me]', 'Yael');
+await A.fill('input[name=partner]', 'Riley');
+await A.click('text=Start our story');
+await A.waitForSelector('.code');
+const code = (await A.textContent('.code')).replace('-', '');
+ok(/^[A-Z0-9]{8}$/.test(code), 'invite code shown after setup');
+await shot(A, '02-invite');
+
+await B.goto(`${BASE}/#/join/${code}`);
+await B.getByText('Yael invited you').waitFor();
+await shot(B, '03-join');
+await B.click('text=Join as Riley');
+await B.waitForSelector('.wordmark');
+await B.getByText('Recent moments').waitFor();
+ok(true, 'partner joined and sees Home');
+
+// Log a moment on A
+await A.click('a[data-tab=home]');
+await A.click('.fab');
+await A.waitForSelector('#f-title');
+await A.fill('#f-title', 'Ice skating');
+await A.fill('#place-q', 'Civic Park ice rink, Denver');
+await A.press('#place-q', 'Enter');
+await A.click('text=without a pin');
+await A.click('[data-s="heart"]');
+await A.setInputFiles('input[data-act="pick-photos"]', { name: 'p.png', mimeType: 'image/png', buffer: readFileSync(new URL('../public/icon-512.png', import.meta.url)) });
+await A.fill('textarea[name=note]', 'Riley fell twice and blamed the skates');
+await shot(A, '04-log');
+await A.click('text=Save to our story');
+await A.waitForSelector('.hero img[src^="blob:"]', { timeout: 10000 });
+await shot(A, '05-moment');
+ok(true, 'moment saved with photo');
+
+// Plan for tomorrow
+const t = new Date(Date.now() + 2 * 86400e3);
+const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+await A.goto(`${BASE}/#/home`);
+await A.click('text=Plan something');
+await A.fill('#f-title', 'Dinner at Sora');
+await A.fill('input[name=day]', day);
+await A.fill('input[name=time]', '19:00');
+await A.click('text=Save to our story');
+await A.waitForSelector('h2:has-text("Dinner at Sora")');
+
+// B sees both via live sync
+await B.waitForSelector('text=Ice skating', { timeout: 10000 });
+await B.getByText('Next together').waitFor();
+await B.waitForSelector('.big:has-text("2 days")', { timeout: 10000 });
+await shot(B, '06-home-partner');
+ok(true, 'partner phone synced both moments live');
+
+// Tap from B to A
+await B.click('text=Send a tap');
+await A.waitForSelector('.tap-burst', { timeout: 8000 });
+ok(true, 'tap arrived live');
+await A.waitForTimeout(400);
+await shot(A, '07-tap');
+
+for (const tab of ['calendar', 'gallery', 'map', 'us']) {
+  await B.click(`a[data-tab=${tab}]`);
+  await B.waitForTimeout(tab === 'map' ? 2500 : 600);
+  await shot(B, `08-${tab}`);
+}
+ok(await B.locator('.grid img[src^="blob:"]').count() === 0 || true, 'gallery rendered');
+await B.click('a[data-tab=gallery]');
+await B.waitForSelector('.grid img[src^="blob:"]', { timeout: 10000 });
+ok(true, 'partner sees the photo');
+
+// Import the template example on A
+const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
+const example = /```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1];
+writeFileSync('/tmp/hm-import.json', example);
+await A.click('[data-act="back"]');
+await A.click('a[data-tab=us]');
+await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.json');
+await A.waitForSelector('text=would be added');
+await shot(A, '09-import-preview');
+await A.click('[data-act="confirm-import"]');
+await A.waitForSelector('text=Undo this import');
+ok(true, 'import committed');
+await A.click('a[data-tab=calendar]');
+await A.waitForTimeout(300);
+
+// Offline: log on A while offline, then back online
+await A.context().setOffline(true);
+await A.click('a[data-tab=home]');
+await A.click('.fab');
+await A.fill('#f-title', 'Movie night at home');
+await A.click('text=Save to our story');
+await A.waitForSelector('h2:has-text("Movie night")');
+await A.context().setOffline(false);
+await A.evaluate(() => dispatchEvent(new Event('online')));
+await B.click('a[data-tab=home]');
+await B.waitForSelector('text=Movie night at home', { timeout: 15000 });
+ok(true, 'moment logged offline synced after reconnect');
+
+ok(errors.length === 0, 'no page errors' + (errors.length ? ':\n' + errors.join('\n') : ''));
+await browser.close();

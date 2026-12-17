@@ -1,0 +1,42 @@
+// D1 schema. The worker runs these once per isolate (CREATE ... IF NOT EXISTS), so a new database needs no setup.
+// Every synced row carries `rev` (the space's change counter when it was written) and `deleted`, so phones ask for
+// "everything since rev N" and get edits and deletions alike.
+
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+-- One row per signed-in device. Only a SHA-256 of the device's bearer token is stored.
+CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  label TEXT, push_endpoint TEXT, created_at INTEGER NOT NULL, last_used INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS devices_account ON devices(account_id);
+-- Short-lived codes: "link another device" (kind link) and partner invites (kind invite).
+CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, kind TEXT NOT NULL, account_id TEXT, space_id TEXT, person_id TEXT,
+  expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, shape TEXT NOT NULL DEFAULT 'two',
+  rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+-- A person is not an account: account_id is empty for a partner who hasn't joined yet (or, later, a headmate or companion).
+CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, display_name TEXT NOT NULL, color TEXT NOT NULL,
+  account_id TEXT, timezone TEXT, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS people_space ON people(space_id, rev);
+CREATE INDEX IF NOT EXISTS people_account ON people(account_id);
+-- kind: date, trip, milestone or plan. starts_at is local wall time: YYYY-MM-DD or YYYY-MM-DDTHH:MM.
+CREATE TABLE IF NOT EXISTS moments (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+  place_name TEXT, lat REAL, lng REAL, starts_at TEXT NOT NULL, ends_at TEXT, sticker TEXT, note TEXT,
+  favorite INTEGER NOT NULL DEFAULT 0, written_by TEXT, import_batch TEXT,
+  rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS moments_space ON moments(space_id, rev);
+CREATE INDEX IF NOT EXISTS moments_start ON moments(starts_at);
+-- Who was there.
+CREATE TABLE IF NOT EXISTS moment_people (moment_id TEXT NOT NULL, person_id TEXT NOT NULL, PRIMARY KEY (moment_id, person_id));
+-- Photos live in R2 at s/<space>/<id>.jpg (up to 1600px) and s/<space>/<id>-t.jpg (480px), or at an outside URL from an import.
+CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, r2_key TEXT, url TEXT,
+  width INTEGER, height INTEGER, taken_at TEXT, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS photos_space ON photos(space_id, rev);
+CREATE TABLE IF NOT EXISTS import_batches (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, account_id TEXT, created_at INTEGER NOT NULL,
+  count INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
+-- What a push notification says. Pushes carry no content; the service worker fetches these.
+CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, space_id TEXT, kind TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT, created_at INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS notices_account ON notices(account_id, seen);
+-- Worker settings it makes itself (the VAPID key pair).
+CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+`;

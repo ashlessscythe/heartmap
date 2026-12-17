@@ -1,0 +1,46 @@
+# heartmap
+
+**Heartmap** is a free shared log of time together: where you went, when, and what it was like, shown as a calendar,
+a gallery and a map of every place you've been. This is the MVP from the planning doc (formerly "Ourbit"): two
+people, each on their own phone, stored the flexible way (a person is not an account) so circles, long distance and
+solo profiles can switch on later without a migration.
+
+- Live (once deployed and the custom domain is added): https://heartmap.tonysapps.info
+- License: MIT (see `LICENSE`). Self-contained so it can move to its own repo.
+
+## What works
+- **Setup and pairing**: "Who's in your story?" (two-person shape), then an invite link/code (`#/join/<code>`, 14 days).
+  No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
+  one-time 10-minute code. Sign in with Apple comes with the iPhone shell.
+- **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
+  without a pin), day and time (trips get an end day), who was there, a sticker, photos (shrunk on the phone to 1600px
+  plus a 480px thumbnail) and a note. Future days default to "plan".
+- **Home**: countdown to the next time together, "on this day" (or a past memory with a photo), Send a tap, recent moments.
+- **Calendar**: month grid with a dot per kind, the chosen day's moments, coming up.
+- **Map**: MapLibre with OpenFreeMap tiles, a pin per place (nearby moments share a pin), filters (all, favorites,
+  trips, this year), counts, most visited, and "Find pins" for imported places without coordinates.
+- **Gallery**: every photo by month, and albums (one per moment with photos, trips first, plus Favorites).
+- **Send a tap**: live over the space's WebSocket (heart burst and vibration) and as a Web Push notification.
+- **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day.
+- **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
+  rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
+- **Import and export**: `public/import-template.md` (LLM prompt, format, example). Import shows a preview (moments found,
+  people matched, places to pin, rows with errors), skips duplicates (same day, place and people), and one tap undoes a
+  whole import. Export writes the same format.
+
+## Bindings
+- `DB`: D1 `heartmap` (tables in `src/schema.js`; the worker creates them on first use).
+- `PHOTOS`: R2 `heartmap-photos`, keys `s/<space>/<photo>.jpg` and `-t.jpg`.
+- `HUB`: Durable Object `SpaceHub` (one per space, WebSockets only, stores nothing).
+- Var `PUBLIC_ORIGIN`. Cron `0 * * * *`. No secrets: the VAPID key pair is made on first use and kept in D1 `config`.
+
+## Develop
+```
+npx wrangler dev                      # http://127.0.0.1:8787
+node --test test/importer.test.mjs test/api.test.mjs   # the real worker against node:sqlite and a fake R2
+node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
+```
+
+## Not in the MVP yet
+Capacitor iPhone shell, Sign in with Apple and APNs; circle, long-distance and solo shapes; touch together; replay year;
+photos inside import zips; a donation link.
