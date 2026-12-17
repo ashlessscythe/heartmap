@@ -67,7 +67,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '6';
+const SCHEMA_VERSION = '7';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -271,9 +271,76 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
 
 /** solo, two or circle, by how many real people (not profiles on a phone) are in the space. Long distance is for two. */
 const reshape = (env, space) => q(env, `UPDATE spaces SET
-  shape = CASE (SELECT COUNT(*) FROM people WHERE space_id = ?1 AND deleted = 0 AND local = 0) WHEN 1 THEN 'solo' WHEN 2 THEN 'two' ELSE 'circle' END,
-  long_distance = CASE (SELECT COUNT(*) FROM people WHERE space_id = ?1 AND deleted = 0 AND local = 0) WHEN 2 THEN long_distance ELSE 0 END
+  shape = CASE (SELECT COUNT(*) FROM people WHERE space_id = ?1 AND deleted = 0 AND gone = 0 AND local = 0) WHEN 1 THEN 'solo' WHEN 2 THEN 'two' ELSE 'circle' END,
+  long_distance = CASE (SELECT COUNT(*) FROM people WHERE space_id = ?1 AND deleted = 0 AND gone = 0 AND local = 0) WHEN 2 THEN long_distance ELSE 0 END
   WHERE id = ?1`, space);
+
+// ---------- leaving and removing ----------
+
+const REMOVE_RULES = ['creator', 'majority', 'all'];
+const VOTE_TTL = 7 * 86400e3;
+/** Who started the space (still in it and joined), or null. A creator who left hands the rule to the majority. */
+async function creatorOf(env, space) {
+  const s = await first(env, 'SELECT created_by FROM spaces WHERE id = ?', space);
+  const id = s?.created_by || (await first(env, 'SELECT id FROM people WHERE space_id = ? AND local = 0 ORDER BY rowid LIMIT 1', space))?.id;
+  return id ? first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', id) : null;
+}
+/** The people who vote on removing `target`: everyone else who has joined. */
+const votersOn = (env, space, target) => all(env, `SELECT id, account_id, display_name FROM people WHERE space_id = ? AND id != ?
+  AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL`, space, target);
+const votesNeeded = (rule, n) => (rule === 'all' ? n : Math.floor(n / 2) + 1);
+
+/** Takes someone out of a space. They keep nothing: no account on the person, no codes, no votes. Their words stay. */
+async function removePerson(env, ctx, space, p, how, by) {
+  const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
+  const rev = await bump(env, space);
+  await env.DB.batch([
+    q(env, 'UPDATE people SET account_id = NULL, gone = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
+    q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
+    q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
+    reshape(env, space),
+  ]);
+  poke(env, ctx, space, { type: 'changed', rev });
+  const rest = (await votersOn(env, space, p.id)).map((r) => r.account_id).filter((a) => a !== by);
+  if (how === 'left') {
+    await notify(env, rest, { space_id: space, kind: 'left', title: `${p.display_name} left ${s.name}` }, fetch, ctx);
+  } else {
+    if (p.account_id) await notify(env, [p.account_id], { space_id: null, kind: 'removed', title: `You're no longer in ${s.name}`, body: how }, fetch, ctx);
+    await notify(env, rest, { space_id: space, kind: 'removed', title: `${p.display_name} was removed from ${s.name}`, body: how }, fetch, ctx);
+  }
+  await settleVotes(env, ctx, space);
+  return rev;
+}
+/** Fewer voters can mean a vote already has enough: carry those out. */
+async function settleVotes(env, ctx, space) {
+  for (let i = 0; i < 8; i++) {
+    const s = await first(env, 'SELECT remove_rule FROM spaces WHERE id = ?', space);
+    const open = await all(env, 'SELECT DISTINCT target FROM removal_votes WHERE space_id = ? AND at > ?', space, Date.now() - VOTE_TTL);
+    let done = false;
+    for (const { target } of open) {
+      const t = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', target, space);
+      if (!t) continue;
+      const voters = await votersOn(env, space, target);
+      const votes = await first(env, `SELECT COUNT(*) AS n FROM removal_votes WHERE space_id = ? AND target = ? AND at > ?
+        AND voter IN (${voters.map(() => '?').join(',') || "''"})`, space, target, Date.now() - VOTE_TTL, ...voters.map((v) => v.id));
+      if (voters.length && votes.n >= votesNeeded(s.remove_rule, voters.length)) {
+        await removePerson(env, ctx, space, t, s.remove_rule === 'all' ? 'Everyone else agreed.' : 'Most of the circle agreed.');
+        done = true; break;
+      }
+    }
+    if (!done) return;
+  }
+}
+/** Open votes, for everyone but the person they're about. */
+async function openRemovals(env, space, me) {
+  const s = await first(env, 'SELECT remove_rule FROM spaces WHERE id = ?', space);
+  const rows = await all(env, `SELECT target, voter, at FROM removal_votes WHERE space_id = ? AND target != ? AND at > ? ORDER BY at`, space, me, Date.now() - VOTE_TTL);
+  const by = {};
+  for (const r of rows) (by[r.target] ??= { person: r.target, voters: [], started_at: r.at }).voters.push(r.voter);
+  const out = [];
+  for (const r of Object.values(by)) out.push({ ...r, needed: votesNeeded(s.remove_rule, (await votersOn(env, space, r.person)).length), expires_at: r.started_at + VOTE_TTL });
+  return out;
+}
 
 // ---------- who can see a moment ----------
 
@@ -410,9 +477,10 @@ async function savePhoto(env, space, me, request, actor = me) {
 async function syncSince(env, space, since, me) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
-  const s = await first(env, 'SELECT id, name, shape, long_distance, rev, created_at FROM spaces WHERE id = ?', space);
+  const s = await first(env, 'SELECT id, name, shape, long_distance, remove_rule, rev, created_at FROM spaces WHERE id = ?', space);
+  const [creator, removals] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid)]);
   const [people, moments, photos, edits, comments] = await Promise.all([
-    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.rev, p.deleted, ${VISIBLE} AS vis
@@ -426,8 +494,9 @@ async function syncSince(env, space, since, me) {
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
   return {
-    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, created_at: s.created_at },
-    people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, deleted: !!p.deleted })),
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at },
+    removals,
+    people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted })),
     moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, deleted: !!p.deleted })),
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
@@ -609,7 +678,7 @@ async function api(request, env, ctx, url) {
     const b = await body(request);
     const c = await takeCode(env, 'invite', seg[1], { consume: false, ip: clientIp(request) });
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0', c.person_id);
-    if (!p || p.account_id) fail(404, 'That invite has already been used.');
+    if (!p || p.account_id || p.gone) fail(404, 'That invite has already been used.');
     if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
     await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
     const rev = await bump(env, c.space_id);
@@ -633,7 +702,7 @@ async function api(request, env, ctx, url) {
     const ids = others.map(() => uid());
     const title = cleanText(b.name, 60) || (shape === 'circle' ? `${name}'s circle` : shape === 'two' ? `${name} & ${others.find((o) => !o.local).name}` : `${name}'s journal`);
     await env.DB.batch([
-      q(env, 'INSERT INTO spaces (id, name, shape, rev, created_at) VALUES (?, ?, ?, 1, ?)', space, title, shape, now),
+      q(env, 'INSERT INTO spaces (id, name, shape, rev, created_at, created_by) VALUES (?, ?, ?, 1, ?, ?)', space, title, shape, now, meId),
       q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', meId, space, name, cleanColor(b.me?.color, COLORS[0]), me.accountId, tz, now),
       ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, now)),
     ]);
@@ -663,16 +732,24 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'sync' && method === 'GET') return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0), person));
   if (rest.length === 0 && method === 'PATCH') {
     const b = await body(request);
-    const s = await first(env, 'SELECT name, long_distance FROM spaces WHERE id = ?', space);
+    const s = await first(env, 'SELECT name, long_distance, remove_rule FROM spaces WHERE id = ?', space);
     const name = 'name' in b ? cleanText(b.name, 60) || fail(400, 'Give your space a name.') : s.name;
     const ld = 'long_distance' in b ? (b.long_distance ? 1 : 0) : s.long_distance;
+    let rule = s.remove_rule;
+    if ('remove_rule' in b && b.remove_rule !== rule) {
+      if (!REMOVE_RULES.includes(b.remove_rule)) fail(400, 'Pick creator, majority or all.');
+      const c = await creatorOf(env, space);
+      if (c && c.id !== person.id) fail(403, `Only ${c.display_name}, who started this space, can change how people are removed.`);
+      rule = b.remove_rule;
+    }
     const rev = await bump(env, space);
-    await run(env, 'UPDATE spaces SET name = ?, long_distance = ? WHERE id = ?', name, ld, space);
+    await run(env, 'UPDATE spaces SET name = ?, long_distance = ?, remove_rule = ? WHERE id = ?', name, ld, rule, space);
+    if (rule !== s.remove_rule) await settleVotes(env, ctx, space);
     return changed(rev);
   }
   if (rest[0] === 'people' && rest[1] && method === 'PUT') {
     const b = await body(request);
-    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
     const home = 'home' in b ? cleanHome(b.home) : { name: p.home_name, lat: p.home_lat, lng: p.home_lng };
     const rev = await bump(env, space);
@@ -683,7 +760,7 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'people' && !rest[1] && method === 'POST') {
     const b = await body(request);
-    const n = await first(env, 'SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND deleted = 0', space);
+    const n = await first(env, 'SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0', space);
     if (n.n >= MAX_PEOPLE) fail(400, `A space holds up to ${MAX_PEOPLE} people.`);
     const id = uid();
     const rev = await bump(env, space);
@@ -695,8 +772,50 @@ async function api(request, env, ctx, url) {
     poke(env, ctx, space, { type: 'changed', rev });
     return json({ rev, id }, 201);
   }
+  // Leaving: always yours to do.
+  if (rest[0] === 'leave' && method === 'POST') {
+    if (actor !== person) fail(400, 'Switch back to yourself to leave.');
+    return json({ rev: await removePerson(env, ctx, space, person, 'left', me.accountId) });
+  }
+  // Removing someone who joined: by the space's rule. A vote (POST) or taking your vote back (DELETE).
+  if (rest[0] === 'people' && rest[1] && rest[2] === 'remove' && (method === 'POST' || method === 'DELETE')) {
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
+    if (!p) fail(404, 'No such person.');
+    if (p.id === person.id) fail(400, 'To go, leave the space instead.');
+    if (!p.account_id || p.local) fail(400, `${p.display_name} hasn't joined; remove them from their page instead.`);
+    const s = await first(env, 'SELECT remove_rule FROM spaces WHERE id = ?', space);
+    if (method === 'DELETE') {
+      await run(env, 'DELETE FROM removal_votes WHERE space_id = ? AND target = ? AND voter = ?', space, p.id, person.id);
+      return changed(await bump(env, space));
+    }
+    const creator = s.remove_rule === 'creator' ? await creatorOf(env, space) : null;
+    if (creator) {
+      if (creator.id !== person.id) fail(403, `In this space only ${creator.display_name} can remove people.`);
+      return json({ removed: true, rev: await removePerson(env, ctx, space, p, `${person.display_name} removed you.`, me.accountId) });
+    }
+    const now = Date.now();
+    await run(env, 'DELETE FROM removal_votes WHERE space_id = ? AND at <= ?', space, now - VOTE_TTL);
+    const before = await first(env, 'SELECT COUNT(*) AS n FROM removal_votes WHERE space_id = ? AND target = ?', space, p.id);
+    await run(env, 'INSERT OR REPLACE INTO removal_votes (space_id, target, voter, at) VALUES (?, ?, ?, COALESCE((SELECT MIN(at) FROM removal_votes WHERE space_id = ? AND target = ?), ?))',
+      space, p.id, person.id, space, p.id, now);
+    const voters = await votersOn(env, space, p.id);
+    const needed = votesNeeded(s.remove_rule, voters.length);
+    const votes = (await all(env, 'SELECT voter FROM removal_votes WHERE space_id = ? AND target = ?', space, p.id)).filter((v) => voters.some((x) => x.id === v.voter)).length;
+    if (votes >= needed) {
+      return json({ removed: true, rev: await removePerson(env, ctx, space, p, s.remove_rule === 'all' ? 'Everyone else agreed.' : 'Most of the circle agreed.', me.accountId) });
+    }
+    const rev = await bump(env, space);
+    poke(env, ctx, space, { type: 'changed', rev, except: p.account_id });
+    if (!before.n) {
+      await notify(env, voters.map((v) => v.account_id).filter((a) => a !== me.accountId), {
+        space_id: space, kind: 'vote', title: `${person.display_name} wants to remove ${p.display_name}`,
+        body: `${needed === voters.length ? 'Everyone else' : `${needed} of ${voters.length}`} need to agree within 7 days. Open Heartmap to decide.`,
+      }, fetch, ctx);
+    }
+    return json({ removed: false, votes, needed, rev });
+  }
   if (rest[0] === 'people' && rest[1] && method === 'DELETE') {
-    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) return json({ rev: null });
     if (p.account_id) fail(409, `${p.display_name} has joined; only people who haven't joined yet can be removed.`);
     if (p.local && await first(env, 'SELECT 1 FROM moments WHERE written_by = ? AND deleted = 0 LIMIT 1', p.id)) fail(409, `${p.display_name} has written moments. Delete or move those first.`);
@@ -711,7 +830,7 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'invite' && method === 'POST') {
     const b = await body(request);
-    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0', b.person, space);
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', b.person, space);
     if (!p) fail(404, 'No such person.');
     if (p.account_id === me.accountId) fail(400, 'To use Heartmap on another device of yours, get a device code.');
     if (p.local) fail(400, `${p.display_name} is a profile on this phone; there is nobody to invite.`);
@@ -781,7 +900,7 @@ async function api(request, env, ctx, url) {
     const b = await body(request, 2e3);
     let only = null;
     if (b.to) {
-      only = await first(env, 'SELECT id, account_id FROM people WHERE id = ? AND space_id = ? AND deleted = 0', b.to, space);
+      only = await first(env, 'SELECT id, account_id FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', b.to, space);
       if (!only || only.id === person.id) fail(404, 'No such person.');
       to = only.account_id ? [only.account_id] : [];
     }

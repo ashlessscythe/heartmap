@@ -53,7 +53,8 @@ function persist() {
   }, 150);
 }
 
-export const people = () => Object.values(state.people).filter((p) => !p.deleted);
+/** Everyone in the space now. Someone who left stays in state.people so their moments and comments keep a name. */
+export const people = () => Object.values(state.people).filter((p) => !p.deleted && !p.gone);
 export const me = () => state.people[state.meId];
 /** The real people besides you (not profiles on this phone). */
 export const others = () => people().filter((p) => p.id !== state.meId && !p.local);
@@ -176,6 +177,7 @@ export function sync() {
       if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; }
       state.edits ??= {}; state.comments ??= {};
       state.space = r.space;
+      state.removals = r.removals || [];
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
@@ -185,7 +187,7 @@ export function sync() {
       persist();
       emit('change');
     } catch (e) {
-      if (e.status === 403) { state.spaceId = null; persist(); emit('change'); }
+      if (e.status === 403) { dropSpace(); emit('removed'); loadMe().catch(() => {}); }
     } finally {
       state.syncing = false; syncing = null; emit('net');
       if (syncAgain) { syncAgain = false; sync(); }
@@ -353,6 +355,29 @@ export function connectLive() {
 }
 
 let signingOut = false;
+/** Forgets this space on this device: its copy, unsent changes and cached photos. */
+function dropSpace() {
+  Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, pending: 0 });
+  tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
+  caches.delete('heartmap-photos').catch(() => {});
+  persist();
+  emit('change');
+}
+/** Leaves the space for good. Your moments and comments stay with the others. */
+export async function leaveSpace() {
+  await api('POST', `/api/spaces/${state.spaceId}/leave`);
+  ws?.close();
+  dropSpace();
+  await loadMe();
+}
+/** A vote to remove someone (or, with undo, taking it back). Returns {removed, votes, needed}. */
+export async function voteRemove(id, undo = false) {
+  const r = await api(undo ? 'DELETE' : 'POST', `/api/spaces/${state.spaceId}/people/${id}/remove`);
+  await sync();
+  return r;
+}
+export const removals = () => (state.removals || []).filter((r) => state.people[r.person] && !state.people[r.person].gone);
+
 export async function signOutHere() {
   if (signingOut) return;
   signingOut = true;

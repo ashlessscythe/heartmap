@@ -503,3 +503,79 @@ test('profiles on one phone: a solo journal with profiles; write as a profile; n
   await a.post(`/api/spaces/${space}/people`, { name: 'River' });
   assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.space.shape, 'two');
 });
+
+async function circleOf(n) {
+  const env = fresh();
+  const cls = Array.from({ length: n }, () => client(env));
+  await cls[0].signUp();
+  const names = ['Ana', 'Ben', 'Cy', 'Dee', 'Eli'].slice(0, n);
+  const s = await cls[0].post('/api/spaces', { me: { name: 'Ana', timezone: 'UTC' }, others: names.slice(1).map((name) => ({ name })) });
+  const ids = [s.body.me];
+  for (const [i, inv] of s.body.invites.entries()) {
+    await cls[i + 1].signUp();
+    assert.equal((await cls[i + 1].post(`/api/invites/${inv.code}/accept`, {})).status, 200);
+    ids.push(inv.person);
+  }
+  return { env, cls, ids, space: s.body.space, url: (p) => `/api/spaces/${s.body.space}${p}` };
+}
+
+test('leaving: anyone can leave; their moments and name stay, the space is gone for them', async () => {
+  const { cls: [a, b, c], ids: [, ben], url } = await circleOf(3);
+  await b.put(url('/moments/mmmmmmmm-0300'), { kind: 'date', title: 'Ben was here', starts_at: '2026-01-02' });
+  assert.equal((await b.post(url('/leave'))).status, 200);
+  assert.equal((await b.get(url('/sync?since=0'))).status, 403);
+  assert.deepEqual((await b.get('/api/me')).body.spaces, []);
+  const s = (await a.get(url('/sync?since=0'))).body;
+  assert.equal(s.people.find((p) => p.id === ben).gone, true);
+  assert.equal(s.space.shape, 'two');
+  assert.ok(s.moments.some((m) => m.title === 'Ben was here'));
+  assert.equal((await a.post(url('/invite'), { person: ben })).status, 404);
+  assert.ok((await c.get('/api/notices')).body.some((n) => n.title.startsWith('Ben left')));
+});
+
+test('removing someone who joined: majority by default, votes are hidden from them, and expire', async () => {
+  const { env, cls: [a, b, c, d, e], ids: [, ben, cy, dee, eli], url } = await circleOf(5);
+  // Removing Eli: 4 others vote, 3 needed.
+  let r = await a.post(url(`/people/${eli}/remove`));
+  assert.deepEqual([r.body.removed, r.body.votes, r.body.needed], [false, 1, 3]);
+  assert.ok((await b.get('/api/notices')).body.some((n) => n.title === 'Ana wants to remove Eli'));
+  assert.equal((await e.get('/api/notices')).body.length, 0);
+  assert.deepEqual((await e.get(url('/sync?since=0'))).body.removals, []);
+  assert.deepEqual((await b.get(url('/sync?since=0'))).body.removals.map((x) => [x.person, x.voters.length, x.needed]), [[eli, 1, 3]]);
+  assert.equal((await e.post(url(`/people/${eli}/remove`))).status, 400); // not yourself
+  assert.equal((await b.post(url(`/people/${eli}/remove`))).body.votes, 2);
+  await b.del(url(`/people/${eli}/remove`));
+  assert.equal((await c.post(url(`/people/${eli}/remove`))).body.votes, 2);
+  r = await d.post(url(`/people/${eli}/remove`));
+  assert.equal(r.body.removed, true);
+  assert.equal((await e.get(url('/sync?since=0'))).status, 403);
+  assert.ok((await e.get('/api/notices')).body.some((n) => n.title.startsWith("You're no longer in")));
+  // A vote older than 7 days no longer counts.
+  await a.post(url(`/people/${dee}/remove`));
+  env.DB.raw.prepare('UPDATE removal_votes SET at = at - ?').run(8 * 86400e3);
+  assert.deepEqual((await b.get(url('/sync?since=0'))).body.removals, []);
+  assert.equal((await b.post(url(`/people/${dee}/remove`))).body.votes, 1);
+  void ben; void cy;
+});
+
+test('removal rules: unanimous needs everyone else; creator decides alone and only the creator changes the rule', async () => {
+  const { cls: [a, b, c, d], ids: [ana, ben, cy, dee], url } = await circleOf(4);
+  assert.equal((await b.req('PATCH', url(''), { remove_rule: 'all' })).status, 403);
+  assert.equal((await a.req('PATCH', url(''), { remove_rule: 'nope' })).status, 400);
+  assert.equal((await a.req('PATCH', url(''), { remove_rule: 'all' })).status, 200);
+  assert.equal((await b.get(url('/sync?since=0'))).body.space.remove_rule, 'all');
+  assert.equal((await a.post(url(`/people/${dee}/remove`))).body.needed, 3);
+  await b.post(url(`/people/${dee}/remove`));
+  assert.equal((await d.get(url('/sync?since=0'))).status, 200);
+  assert.equal((await c.post(url(`/people/${dee}/remove`))).body.removed, true);
+  // Creator rule: only Ana can remove, at once.
+  await a.req('PATCH', url(''), { remove_rule: 'creator' });
+  assert.equal((await b.post(url(`/people/${cy}/remove`))).status, 403);
+  assert.equal((await a.post(url(`/people/${cy}/remove`))).body.removed, true);
+  // When the creator leaves, the rule falls back to the majority and anyone can change it.
+  await a.post(url('/leave'));
+  const s = (await b.get(url('/sync?since=0'))).body;
+  assert.equal(s.space.creator, null);
+  assert.equal(s.space.shape, 'solo');
+  void ana; void ben;
+});

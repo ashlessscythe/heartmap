@@ -109,6 +109,7 @@ S.on((type, data) => {
   if (type === 'net') updateStatus();
   if (type === 'tap') receiveTap(data);
   if (type === 'error') toast(data, 4000);
+  if (type === 'removed') toast("You're no longer in that space.", 5000);
   if (type === 'signedout') { toast('This device was signed out.'); S.signOutHere(); }
 });
 
@@ -203,10 +204,12 @@ function viewHome() {
   const waiting = S.others().filter((p) => !p.joined);
   const invite = waiting.length
     ? `<div class="banner">${waiting.slice(0, 3).map((p) => avatar(p)).join('')}<p>${esc(waiting.length === 1 ? `${waiting[0].display_name} hasn't` : `${plural(waiting.length, 'person', 'people')} haven't`)} joined yet.</p><a class="btn quiet" href="#/us">Invite</a></div>` : '';
+  const votes = S.removals().filter((r) => !r.voters.includes(S.state.meId) && localStorage.getItem(`heartmap-keep:${r.person}:${r.started_at}`) == null)
+    .map((r) => voteCard(r)).join('');
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
+    ${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -460,6 +463,42 @@ function openViewer(list, i) {
   show();
 }
 
+// ---------- leaving and removing ----------
+
+const RULES = { creator: 'Whoever started it decides', majority: 'Most of the others agree', all: 'Everyone else agrees' };
+const ruleNow = () => (S.state.space?.remove_rule === 'creator' && !S.state.space?.creator ? 'majority' : S.state.space?.remove_rule || 'majority');
+function voteLine(r) {
+  const days = Math.max(1, Math.ceil((r.expires_at - Date.now()) / 86400e3));
+  return `${r.voters.length} of ${r.needed} agree so far · ${plural(days, 'day')} left${r.voters.length ? ` · asked by ${esc(r.voters.map((v) => (v === S.state.meId ? 'you' : nameOf(v))).join(', '))}` : ''}`;
+}
+function voteCard(r) {
+  const p = S.state.people[r.person];
+  return `<div class="card lav vote" data-vote="${esc(r.person)}"><p class="eyebrow" style="color:var(--lav-ink)">Vote</p>
+    <h3>${esc(nameOf(r.voters[0]))} wants to remove ${esc(p.display_name)}</h3>
+    <p class="small">${voteLine(r)}. ${esc(p.display_name)} doesn't see this vote. Their moments and comments stay either way.</p>
+    <div class="row"><button class="btn danger grow" data-act="vote-remove" data-id="${esc(p.id)}">Agree to remove</button>
+      <button class="btn ghost" data-act="vote-keep" data-id="${esc(p.id)}" data-at="${r.started_at}">Keep ${esc(p.display_name)}</button></div></div>`;
+}
+function circleRulesCard() {
+  if (!S.isCircle()) return '';
+  const rule = ruleNow(), mine = !S.state.space?.creator || S.state.space.creator === S.state.meId;
+  const open = S.removals();
+  return `<div class="card"><h3>Removing someone</h3>
+    <p class="small muted">Anyone can leave any time. To remove someone who joined: ${esc(RULES[rule].toLowerCase())}${rule === 'creator' ? ` (${esc(nameOf(S.state.space.creator))})` : ''}. Votes last 7 days, and the person doesn't vote on themselves.</p>
+    ${mine ? `<div class="chips" role="group" aria-label="How people are removed">${Object.entries(RULES).map(([k, label]) =>
+    `<button class="chip" data-act="remove-rule" data-rule="${k}" aria-pressed="${rule === k}">${label}</button>`).join('')}</div>` : ''}
+    ${open.map((r) => `<div class="row">${avatar(S.state.people[r.person])}<p class="small grow"><b>Remove ${esc(S.state.people[r.person].display_name)}?</b> ${voteLine(r)}</p>
+      ${r.voters.includes(S.state.meId) ? `<button class="btn quiet" data-act="vote-undo" data-id="${esc(r.person)}">Take back my vote</button>`
+    : `<button class="btn danger" data-act="vote-remove" data-id="${esc(r.person)}">Agree</button>`}</div>`).join('')}</div>`;
+}
+function removeButton(p) {
+  if (!p.joined || p.local || p.id === S.state.meId || !S.isCircle()) return '';
+  const rule = ruleNow();
+  if (rule === 'creator' && S.state.space.creator !== S.state.meId) return '';
+  if (S.removals().some((r) => r.person === p.id && r.voters.includes(S.state.meId))) return '';
+  return `<button type="button" class="btn danger" data-act="propose-remove" data-id="${esc(p.id)}">${rule === 'creator' ? 'Remove' : 'Ask to remove'} ${esc(p.display_name)}</button>`;
+}
+
 // ---------- Us ----------
 
 function viewUs() {
@@ -486,6 +525,7 @@ function viewUs() {
       ${S.others().filter((p) => p.joined).map((p) => ui.signin[p.id]
         ? `<div class="row">${avatar(p)}<p class="code grow" style="font-size:20px" aria-label="Sign-in code for ${esc(p.display_name)}">${esc(fmtCode(ui.signin[p.id]))}</p><button class="btn primary" data-act="share-rejoin" data-id="${esc(p.id)}">Share</button></div>`
         : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(p.id)}">${avatar(p)} Sign-in link for ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
+    ${circleRulesCard()}
     <div class="card"><h3>Notifications</h3>
       ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
@@ -518,6 +558,7 @@ function viewUs() {
     <div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
+      ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.state.space?.name || 'this space')}</button>` : ''}
     </div>
   </section>`;
 }
@@ -530,6 +571,7 @@ function personForm(p) {
     <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
     <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
     ${!p.joined && p.id !== S.state.meId && (S.people().length > 2 || p.local) ? `<button type="button" class="btn danger" data-act="remove-person" data-id="${esc(p.id)}">Remove ${esc(p.display_name)}</button>` : ''}
+    ${removeButton(p)}
   </form>`;
 }
 
@@ -1031,6 +1073,30 @@ document.addEventListener('click', async (e) => {
       try { await S.api('DELETE', `/api/spaces/${S.state.spaceId}/people/${p.id}`); await S.sync(); renderTab(); } catch (err) { toast(err.message); }
       break;
     }
+    case 'propose-remove': {
+      const p = S.state.people[el.dataset.id], rule = ruleNow();
+      const others = S.others().filter((o) => o.joined && o.id !== p.id).length + 1;
+      const needed = rule === 'all' ? others : Math.floor(others / 2) + 1;
+      if (!confirm(rule === 'creator' ? `Remove ${p.display_name}? They lose this space on all their devices. Their moments and comments stay.`
+        : `Ask to remove ${p.display_name}? ${needed === 1 ? 'Your vote is enough.' : `${needed} of the ${others} people besides ${p.display_name} need to agree within 7 days, you included.`} ${p.display_name} won't see the vote.`)) break;
+      try { const r = await S.voteRemove(p.id); toast(r.removed ? `${p.display_name} was removed` : `Asked. ${r.votes} of ${r.needed} so far.`); renderTab(); } catch (err) { toast(err.message); }
+      break;
+    }
+    case 'vote-remove': {
+      const p = S.state.people[el.dataset.id];
+      if (!confirm(`Agree to remove ${p.display_name}?`)) break;
+      try { const r = await S.voteRemove(p.id); toast(r.removed ? `${p.display_name} was removed` : `Noted. ${r.votes} of ${r.needed} so far.`); renderTab(); } catch (err) { toast(err.message); }
+      break;
+    }
+    case 'vote-undo': try { await S.voteRemove(el.dataset.id, true); toast('Vote taken back'); renderTab(); } catch (err) { toast(err.message); } break;
+    case 'vote-keep': localStorage.setItem(`heartmap-keep:${el.dataset.id}:${el.dataset.at}`, '1'); renderTab(); break;
+    case 'remove-rule':
+      try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { remove_rule: el.dataset.rule }); await S.sync(); renderTab(); toast('Saved'); } catch (err) { toast(err.message); }
+      break;
+    case 'leave':
+      if (!confirm(`Leave ${S.state.space?.name || 'this space'}? It disappears from all your devices. Your moments and comments stay with the others. To come back, someone has to add and invite you again.`)) break;
+      try { await S.leaveSpace(); toast('You left.'); } catch (err) { toast(err.message); }
+      break;
     case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
     case 'devices': {
       try {

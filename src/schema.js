@@ -48,6 +48,9 @@ CREATE INDEX IF NOT EXISTS notices_account ON notices(account_id, seen);
 -- Wrong codes, by network, to slow down guessing. Rows older than a day are cleared on the next miss.
 CREATE TABLE IF NOT EXISTS code_misses (ip TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS code_misses_ip ON code_misses(ip, at);
+-- Votes to remove someone who joined a circle. A vote counts for 7 days.
+CREATE TABLE IF NOT EXISTS removal_votes (space_id TEXT NOT NULL, target TEXT NOT NULL, voter TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, target, voter));
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -67,4 +70,9 @@ export const MIGRATIONS = [
   // Profiles on one phone (a solo journal's moods, headmates, companions): people who never join with their own
   // account; anyone in the space can write as them.
   'ALTER TABLE people ADD COLUMN local INTEGER NOT NULL DEFAULT 0',
+  // Leaving and removing: a person who left (or was removed) stays, so their moments and comments keep a name,
+  // but has no account any more. remove_rule says how a circle removes someone: creator, majority or all.
+  'ALTER TABLE people ADD COLUMN gone INTEGER NOT NULL DEFAULT 0',
+  "ALTER TABLE spaces ADD COLUMN remove_rule TEXT NOT NULL DEFAULT 'majority'",
+  'ALTER TABLE spaces ADD COLUMN created_by TEXT',
 ];

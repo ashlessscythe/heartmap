@@ -1,6 +1,7 @@
 // Circle playtest: five people, each in their own browser, against `npx wrangler dev`. Ana starts a circle with
 // Ben, Cy, Dee and Eli; three join; then private moments, comments, edits, taps to one or all, changing who can see a
-// moment, removing someone who never joined, and a sign-in link after someone signs out.
+// moment, removing someone who never joined, a sign-in link after someone signs out, a vote to remove someone who
+// joined, the removal rule, and leaving.
 // Run: node test/circle-playtest.mjs [base-url] [screenshot-dir]
 import { createRequire } from 'node:module';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
@@ -167,7 +168,8 @@ ok(await never(cy, 'Our anniversary dinner'), 'taken off again, it disappears fr
 // 9. Eli never joined: Ana removes Eli; joined people can't be removed
 await ana.goto(`${BASE}/#/us`);
 await ana.click('[data-act="person"]:has-text("Ben")');
-ok(await ana.locator('[data-act="remove-person"]').count() === 0, 'there is no Remove for someone who joined');
+ok(await ana.locator('[data-act="remove-person"]').count() === 0 && await ana.locator('[data-act="propose-remove"]:has-text("Ask to remove Ben")').count() === 1,
+  'someone who joined has no plain Remove, only "Ask to remove"');
 await ana.click('[data-act="person-cancel"]');
 await ana.click('[data-act="person"]:has-text("Eli")');
 await ana.click('[data-act="remove-person"]');
@@ -192,6 +194,44 @@ await dee2.waitForSelector('.wordmark');
 await sees(dee2, 'Game night at Dee');
 ok(await never(dee2, 'Our anniversary dinner', 1500), 'Dee is back in as Dee, with the shared moments and still not the private one');
 await shot(dee2, 'c04-dee-back');
+
+// 11. A vote to remove Dee: four joined, so 2 of the other 3 must agree (majority is the default)
+await ana.goto(`${BASE}/#/us`);
+await ana.click('[data-act="person"]:has-text("Dee")');
+await ana.click('[data-act="propose-remove"]');
+await sees(ana, 'Asked. 1 of 2 so far.');
+await home(ben); await sync(ben);
+await ben.waitForSelector('.vote:has-text("Ana wants to remove Dee")');
+await home(cy); await sync(cy);
+await cy.waitForSelector('.vote:has-text("Ana wants to remove Dee")');
+await home(dee2); await sync(dee2);
+ok(await never(dee2, 'wants to remove', 500), 'Ben and Cy get a vote card on Home; Dee does not see the vote');
+await shot(ben, 'c05-vote');
+await ben.click('[data-act="vote-keep"]');
+ok(await ben.locator('.vote').count() === 0, 'Ben chooses to keep Dee and the card goes away for Ben');
+await cy.click('[data-act="vote-remove"]');
+await sees(cy, 'Dee was removed');
+await sync(dee2).catch(() => {});
+await dee2.waitForSelector("text=Who's in your story?", { timeout: 10000 });
+ok(true, 'Cy agrees, Dee is removed, and Dee\'s phone drops the space');
+await home(ana); await sync(ana);
+await sees(ana, 'Game night at Dee');
+await ana.goto(`${BASE}/#/us`);
+ok(await ana.locator('[data-act="person"]:has-text("Dee")').count() === 0, 'Dee is gone from People, and the moments from before stay');
+
+// 12. The rule: only Ana, who started the circle, can change it
+await ana.click('[data-act="remove-rule"][data-rule="all"]');
+await ana.waitForSelector('[data-act="remove-rule"][data-rule="all"][aria-pressed="true"]');
+await cy.goto(`${BASE}/#/us`); await sync(cy);
+await sees(cy, 'everyone else agrees');
+ok(await cy.locator('[data-act="remove-rule"]').count() === 0, 'Ana sets "everyone else agrees"; Cy sees the rule but cannot change it');
+
+// 13. Cy leaves; the circle becomes two
+await cy.click('[data-act="leave"]');
+await cy.waitForSelector("text=Who's in your story?");
+await home(ana); await sync(ana);
+ok(await ana.locator('#tap-to').count() === 0, 'Cy leaves; Ana and Ben are a pair now');
+await shot(ana, 'c06-after');
 
 ok(errors.length === 0, 'no page errors' + (errors.length ? ':\n' + errors.join('\n') : ''));
 await browser.close();
