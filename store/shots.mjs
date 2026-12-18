@@ -140,13 +140,16 @@ await A.goto(`${BASE}/#/us`);
 await A.waitForSelector('input[data-act="long-distance"]');
 await A.check('input[data-act="long-distance"]', { force: true });
 await A.waitForSelector('text=Long distance is on');
-await A.locator('[data-act="person"]:has-text("Maya")').filter({ visible: true }).first().click({ force: true });
+// Each person's details are edited on their own page (tap them on Us, then Edit details).
+await A.locator('a.item:has-text("Maya")').filter({ visible: true }).first().click({ force: true });
+await A.locator('[data-act="person"]:has-text("Edit details")').filter({ visible: true }).first().click({ force: true });
 await A.fill('#person-edit input[name=home]', 'Denver');
 await A.selectOption('#person-edit select[name=timezone]', 'America/Denver');
 await A.click('#person-edit button:has-text("Save")', { force: true });
 await A.waitForSelector('.item:has-text("Denver")', { timeout: 10000 });
 await B.goto(`${BASE}/#/us`);
-await B.locator('[data-act="person"]:has-text("Jordan")').filter({ visible: true }).first().click({ force: true });
+await B.locator('a.item:has-text("Jordan")').filter({ visible: true }).first().click({ force: true });
+await B.locator('[data-act="person"]:has-text("Edit details")').filter({ visible: true }).first().click({ force: true });
 await B.fill('#person-edit input[name=home]', 'Lisbon');
 await B.selectOption('#person-edit select[name=timezone]', 'Europe/Lisbon');
 await B.click('#person-edit button:has-text("Save")', { force: true });

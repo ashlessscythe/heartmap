@@ -447,7 +447,7 @@ export function connectLive() {
 let signingOut = false;
 /** Forgets this space on this device: its copy, unsent changes and cached photos. */
 function dropSpace() {
-  if (state.spaceId) { keys.delete(state.spaceId); tx('kv', 'readwrite', (s) => s.delete(`e2e:${state.spaceId}`)).catch(() => {}); }
+  forgetKey(state.spaceId);
   Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, pending: 0 });
   tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
   globalThis.caches?.delete('heartmap-photos').catch(() => {});
@@ -472,6 +472,7 @@ export const removals = () => (state.removals || []).filter((r) => state.people[
 /** Deletes this person's account and data on the server, then clears this device. */
 export async function deleteMyData() {
   await api('DELETE', '/api/me');
+  await forgetKey(state.spaceId);
   signingOut = false;
   state.token = null;
   ws?.close();
@@ -485,6 +486,7 @@ export async function signOutHere() {
   if (signingOut) return;
   signingOut = true;
   try { await api('DELETE', '/api/devices/this'); } catch { /* signed out anyway */ }
+  await forgetKey(state.spaceId);
   state.token = null;
   ws?.close();
   await tx('kv', 'readwrite', (s) => s.clear());
@@ -500,14 +502,30 @@ export async function signOutHere() {
 
 const keys = new Map();
 let pendingKey = null; // handed over with a join approval; kept once the space's key_check matches
+// In the iPhone app the key is also kept in the iOS Keychain, which survives iOS clearing the web view's storage.
+const keychain = () => globalThis.HeartmapNative?.keychain || null;
 export async function spaceKey(id = state.spaceId) {
   if (!id) return null;
   if (keys.has(id)) return keys.get(id);
-  const k = (await kvGet(`e2e:${id}`).catch(() => null)) || null;
+  let k = (await kvGet(`e2e:${id}`).catch(() => null)) || null;
+  if (!k && keychain()) {
+    const text = await keychain().get(`e2e:${id}`).catch(() => null);
+    if (text) { k = await E.keyFromText(text).catch(() => null); if (k) await kvSet(`e2e:${id}`, k).catch(() => {}); }
+  }
   if (k) keys.set(id, k);
   return k;
 }
-async function saveKey(id, key) { keys.set(id, key); await kvSet(`e2e:${id}`, key); }
+async function saveKey(id, key) {
+  keys.set(id, key);
+  await kvSet(`e2e:${id}`, key);
+  if (keychain()) await keychain().set(`e2e:${id}`, await E.keyToText(key)).catch(() => {});
+}
+async function forgetKey(id) {
+  if (!id) return;
+  keys.delete(id);
+  await tx('kv', 'readwrite', (s) => s.delete(`e2e:${id}`)).catch(() => {});
+  await keychain()?.remove(`e2e:${id}`).catch(() => {});
+}
 async function deviceKeys() {
   let d = await kvGet('device-ecdh').catch(() => null);
   if (!d) { d = await E.newDeviceKeys(); await kvSet('device-ecdh', d); }
@@ -590,8 +608,7 @@ export async function startPrivate() {
   try {
     await api('POST', `/api/spaces/${state.spaceId}/privacy/start`, { key_check: await E.keyCheck(key) });
   } catch (e) {
-    keys.delete(state.spaceId);
-    await tx('kv', 'readwrite', (s) => s.delete(`e2e:${state.spaceId}`)).catch(() => {});
+    await forgetKey(state.spaceId);
     throw e;
   }
   await sync();

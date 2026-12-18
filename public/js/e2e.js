@@ -77,6 +77,9 @@ const rawOf = async (key) => new Uint8Array(await crypto.subtle.exportKey('raw',
 const importRaw = (raw) => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 /** A short fingerprint of the key the server keeps, so a device can tell it has the right one. Reveals nothing. */
+/** The key as base64, for the iOS Keychain; and back. */
+export const keyToText = async (key) => b64(await rawOf(key));
+export const keyFromText = (text) => importRaw(unb64(text));
 export async function keyCheck(key) {
   const raw = await rawOf(key);
   const data = new Uint8Array(19 + raw.length);

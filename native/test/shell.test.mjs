@@ -53,3 +53,15 @@ test('automatic backups land in a folder the Files app shows', () => {
   assert.match(entry, /directory: 'DOCUMENTS'/);
   assert.match(entry, /\n  backup,\n/);
 });
+
+test('the Keychain plugin is built into the app and is what the web app uses for private-space keys', () => {
+  const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
+  assert.equal(pbx.match(/KeychainPlugin\.swift in Sources/g)?.length, 2, 'in the build phase and its file list');
+  assert.match(read(here, 'ios', 'App', 'App', 'Base.lproj', 'Main.storyboard'), /customClass="MainViewController" customModule="App"/);
+  const swift = read(here, 'ios', 'App', 'App', 'KeychainPlugin.swift');
+  assert.match(swift, /jsName = "Keychain"/);
+  assert.match(swift, /registerPluginInstance\(KeychainPlugin\(\)\)/);
+  assert.match(swift, /kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly/);
+  assert.match(read(here, 'native-entry.js'), /registerPlugin\('Keychain'\)/);
+  assert.match(read(pub, 'js', 'store.js'), /HeartmapNative\?\.keychain/);
+});

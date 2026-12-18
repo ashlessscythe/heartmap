@@ -7,6 +7,7 @@
 //  - The app syncs when it comes back to the front.
 //  - Files (the import template, Export everything, the year picture) go to the share sheet: a download link in the
 //    web view would open the file full screen with no way back.
+//  - Private spaces' keys are also kept in the iOS Keychain (KeychainPlugin.swift), which outlives the web view's storage.
 //  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -16,6 +17,7 @@ const Keyboard = registerPlugin('Keyboard');
 const App = registerPlugin('App');
 const Filesystem = registerPlugin('Filesystem');
 const Share = registerPlugin('Share');
+const Keychain = registerPlugin('Keychain');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -61,6 +63,11 @@ globalThis.HeartmapNative = {
   platform: Capacitor.getPlatform(),
   saveFile,
   backup,
+  keychain: {
+    get: async (key) => (await Keychain.get({ key })).value ?? null,
+    set: (key, value) => Keychain.set({ key, value }),
+    remove: (key) => Keychain.remove({ key }),
+  },
 };
 
 if (Capacitor.getPlatform() === 'ios') Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {});

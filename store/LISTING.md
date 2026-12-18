@@ -69,6 +69,7 @@ FOR RELATIONSHIPS OF ANY SHAPE
 PRIVATE BY DESIGN
 • No ads, no tracking, no analytics, no passwords and no email address.
 • Only people you invite, and let in, can see your space.
+• Photos and words are stored encrypted. Want more? Make a space private: everything personal is end-to-end encrypted on your phones, so not even Heartmap can see it.
 • Hide moments and photos when you're showing your phone to someone else.
 • Lock the app with a passcode.
 • Export everything at any time. Heartmap is open source.
@@ -122,6 +123,9 @@ Data linked to you, all for **App Functionality** only:
 | User Content → Photos or Videos | Yes | Photos added to moments |
 | User Content → Other User Content | Yes | Moment titles, notes, comments, edit history |
 | Identifiers → User ID | Yes | Random account ID per person |
+
+In a private space (end-to-end encrypted) photos and words can't be read by Heartmap, which Apple counts as not
+collected; the label above still lists them because Standard, the default, can be read by the server.
 
 Not collected: email, phone, address, contacts, health, financial, browsing or search history, purchases, device ID,
 advertising data, usage data, diagnostics (no analytics or crash reporting; Cloudflare's short-lived server logs are

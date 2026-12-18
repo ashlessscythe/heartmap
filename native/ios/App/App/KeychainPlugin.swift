@@ -1,0 +1,58 @@
+import Capacitor
+import Security
+
+/// Keeps private spaces' keys in the iOS Keychain (this device only, readable after the first unlock), so a key
+/// survives iOS clearing the web view's storage. The web app reaches it as HeartmapNative.keychain (native-entry.js).
+/// The Keychain is part of iOS, so the app still uses only the system's own encryption.
+@objc(KeychainPlugin)
+public class KeychainPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "KeychainPlugin"
+    public let jsName = "Keychain"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "get", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "set", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
+    ]
+    private let service = "info.tonysapps.heartmap.keys"
+
+    private func query(_ key: String) -> [String: Any] {
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+    }
+
+    @objc func get(_ call: CAPPluginCall) {
+        guard let key = call.getString("key") else { call.reject("key is required"); return }
+        var q = query(key)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: AnyObject?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { call.resolve(["value": NSNull()]); return }
+        guard status == errSecSuccess, let data = out as? Data, let value = String(data: data, encoding: .utf8) else {
+            call.reject("Keychain read failed (\(status))"); return
+        }
+        call.resolve(["value": value])
+    }
+
+    @objc func set(_ call: CAPPluginCall) {
+        guard let key = call.getString("key"), let value = call.getString("value") else { call.reject("key and value are required"); return }
+        SecItemDelete(query(key) as CFDictionary)
+        var q = query(key)
+        q[kSecValueData as String] = Data(value.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(q as CFDictionary, nil)
+        if status == errSecSuccess { call.resolve() } else { call.reject("Keychain write failed (\(status))") }
+    }
+
+    @objc func remove(_ call: CAPPluginCall) {
+        guard let key = call.getString("key") else { call.reject("key is required"); return }
+        SecItemDelete(query(key) as CFDictionary)
+        call.resolve()
+    }
+}
+
+/// The app's web view controller: Capacitor's own, plus the plugins that live in this app (Main.storyboard uses it).
+class MainViewController: CAPBridgeViewController {
+    override open func capacitorDidLoad() {
+        bridge?.registerPluginInstance(KeychainPlugin())
+    }
+}
