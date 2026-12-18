@@ -12,6 +12,9 @@ import { readZip } from './unzip.js';
 import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock } from './lock.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
+/** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
+const KOFI_URL = 'https://ko-fi.com/tonyagua';
+
 const app = $('#app'), tabs = $('#tabs'), sheet = $('#sheet');
 // [label, accent, background, text, heading font]. Colours and fonts must match themes.css (test/themes.test.mjs checks).
 const THEMES = {
@@ -668,6 +671,7 @@ function viewUs() {
         : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
     <div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. <a href="https://heartmap.tonysapps.info/privacy/" target="_blank" rel="noopener">Privacy</a> · <a href="https://heartmap.tonysapps.info/support/" target="_blank" rel="noopener">Help</a>. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
+      ${globalThis.HeartmapNative ? '' : `<p class="small">Enjoying it? You can <a href="${KOFI_URL}" target="_blank" rel="noopener">support Heartmap on Ko-fi</a>.</p>`}
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
       <button class="btn quiet" data-act="delete-me" style="align-self:flex-start;min-height:44px">Delete my data</button>
       ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.state.space?.name || 'this space')}</button>` : ''}
