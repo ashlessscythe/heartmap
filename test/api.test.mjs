@@ -30,6 +30,7 @@ function fakeR2() {
     async put(k, v, o) { m.set(k, { bytes: v, httpMetadata: o?.httpMetadata }); },
     async get(k) { const o = m.get(k); return o ? { body: new Blob([o.bytes]).stream(), httpMetadata: o.httpMetadata } : null; },
     async delete(keys) { for (const k of [].concat(keys)) m.delete(k); },
+    async list({ prefix = '' } = {}) { return { objects: [...m.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false }; },
   };
 }
 function fakeHub() {
@@ -551,6 +552,33 @@ test('leaving: anyone can leave; their moments and name stay, the space is gone 
   assert.ok(s.moments.some((m) => m.title === 'Ben was here'));
   assert.equal((await a.post(url('/invite'), { person: ben })).status, 404);
   assert.ok((await c.get('/api/notices')).body.some((n) => n.title.startsWith('Ben left')));
+});
+
+test('delete my data: a shared space keeps its moments but loses my comments; a space only I joined is erased', async () => {
+  const { env, a, b, space, riley } = await couple();
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0900`, { kind: 'date', title: 'Picnic', starts_at: '2026-04-02' });
+  await b.put(`/api/spaces/${space}/comments/cccccccc-0900`, { moment_id: 'mmmmmmmm-0900', body: 'So sunny' });
+  // Riley also keeps a journal nobody else joined, with a photo
+  const solo = (await b.post('/api/spaces', { me: { name: 'Riley', timezone: 'Europe/Berlin' } })).body.space;
+  await b.put(`/api/spaces/${solo}/moments/mmmmmmmm-0901`, { kind: 'date', title: 'Alone time', starts_at: '2026-04-03' });
+  const f = new FormData();
+  f.set('id', 'pppppppp-0901'); f.set('moment_id', 'mmmmmmmm-0901'); f.set('width', '10'); f.set('height', '10');
+  f.set('full', new Blob([new Uint8Array(20)], { type: 'image/jpeg' }), 'p.jpg');
+  f.set('thumb', new Blob([new Uint8Array(5)], { type: 'image/jpeg' }), 't.jpg');
+  assert.equal((await b.req('POST', `/api/spaces/${solo}/photos`, f)).status, 200);
+  assert.ok([...env.PHOTOS.m.keys()].some((k) => k.startsWith(`s/${solo}/`)));
+
+  assert.equal((await b.del('/api/me')).status, 200);
+  assert.equal((await b.get('/api/me')).status, 401, 'every device is signed out');
+  const s = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.ok(s.moments.some((m) => m.title === 'Picnic' && !m.deleted), 'shared moments stay');
+  assert.ok(!s.comments.some((c) => c.id === 'cccccccc-0900' && !c.deleted), 'my comments go');
+  assert.equal(env.DB.raw.prepare("SELECT body FROM comments WHERE id = 'cccccccc-0900'").get().body, '', 'and their words with them');
+  assert.equal(s.people.find((p) => p.id === riley).gone, true);
+  assert.ok(![...env.PHOTOS.m.keys()].some((k) => k.startsWith(`s/${solo}/`)), 'photos of the erased space are gone');
+  for (const t of ['spaces', 'moments', 'people', 'photos']) {
+    assert.equal(env.DB.raw.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${t === 'spaces' ? 'id' : 'space_id'} = ?`).get(solo).n, 0, `${t} erased`);
+  }
 });
 
 test('removing someone who joined: majority by default, votes are hidden from them, and expire', async () => {

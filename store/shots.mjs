@@ -3,7 +3,7 @@
 // illustrated "photos" (store/scenes.js, no real people or stock photos), then captures each screen and frames it
 // with a caption at the sizes App Store Connect asks for:
 //   iPhone 6.1"/6.3" ("iPhone with Dynamic Island, medium display")  1206 x 2622   (store/out/iphone-63/)
-//   iPad 13"     2064 x 2752   (store/out/ipad-13/)   the app targets iPad too (TARGETED_DEVICE_FAMILY 1,2)
+//   (iPhone only: the app doesn't target iPad, TARGETED_DEVICE_FAMILY 1, so no iPad set is needed)
 // Raw captures go to store/out/raw/. The map needs tiles.openfreemap.org, so run it somewhere with internet access
 // (the "Heartmap store screenshots" workflow does).
 // Run: node store/shots.mjs [base-url]
@@ -16,8 +16,8 @@ const { chromium, devices } = createRequire(import.meta.url)('playwright');
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
 const HERE = new URL('.', import.meta.url).pathname;
 const OUT = join(HERE, 'out');
-for (const d of ['raw', 'iphone-63', 'ipad-13', 'tmp']) rmSync(join(OUT, d), { recursive: true, force: true });
-for (const d of ['raw', 'iphone-63', 'ipad-13', 'tmp']) mkdirSync(join(OUT, d), { recursive: true });
+for (const d of ['raw', 'iphone-63', 'tmp']) rmSync(join(OUT, d), { recursive: true, force: true });
+for (const d of ['raw', 'iphone-63', 'tmp']) mkdirSync(join(OUT, d), { recursive: true });
 const sceneSrc = readFileSync(join(HERE, 'scenes.js'), 'utf8');
 
 // ---- Demo data, dated around today so countdowns, "on this day" and the anniversary all show ----
@@ -132,7 +132,6 @@ async function captureCouple(size) {
   await A.evaluate(() => localStorage.setItem('heartmap-theme', 'blush')); await A.reload(); await settle(A);
 }
 await captureCouple('iphone');
-await captureCouple('ipad');
 
 // Long distance: Maya in Denver, Jordan in Lisbon (shown on Jordan's phone). Clicks are forced: on CI's slow
 // software rendering the Us list never counts as "stable".
@@ -152,7 +151,7 @@ await B.fill('#person-edit input[name=home]', 'Lisbon');
 await B.selectOption('#person-edit select[name=timezone]', 'Europe/Lisbon');
 await B.click('#person-edit button:has-text("Save")', { force: true });
 await B.waitForSelector('.item:has-text("Lisbon")', { timeout: 10000 });
-for (const size of ['iphone', 'ipad']) {
+for (const size of ['iphone']) {
   await B.setViewportSize(SIZES[size]);
   await B.goto(`${BASE}/#/home`); await B.waitForSelector('.card.apart .clock >> nth=1'); await settle(B);
   shots[size].apart = await raw(B, 'apart', size);
@@ -172,7 +171,7 @@ const others = ['Alex', 'Priya', 'Noor', 'Kai'];
 for (let i = 0; i < others.length; i++) await C.locator('input[name=other]').nth(i).fill(others[i]);
 await C.click('text=Start our story');
 await C.waitForSelector('[data-tab=us]');
-for (const size of ['iphone', 'ipad']) {
+for (const size of ['iphone']) {
   await C.setViewportSize(SIZES[size]);
   await C.goto(`${BASE}/#/us`); await settle(C);
   shots[size].circle = await raw(C, 'circle', size);
@@ -180,7 +179,7 @@ for (const size of ['iphone', 'ipad']) {
 
 // Replay the year (pauses on a moment with a photo). Last, because its map animation can tie up the browser's
 // GPU process on CI (software WebGL), which stalls screenshots in every tab.
-for (const size of ['iphone', 'ipad']) {
+for (const size of ['iphone']) {
   await A.setViewportSize(SIZES[size]);
   await A.goto(`${BASE}/#/replay/${today.getFullYear()}`);
   // Stop on a moment that has a photo (Santa Fe, mid-year), with the map behind it
@@ -211,7 +210,7 @@ const OUTPUT = { iphone: { dir: 'iphone-63', w: 402, h: 874, scale: 3 }, ipad: {
 const browser2 = await chromium.launch();
 const framer = await browser2.newContext({ deviceScaleFactor: 1 });
 const F = await framer.newPage();
-for (const size of ['iphone', 'ipad']) {
+for (const size of ['iphone']) {
   const o = OUTPUT[size];
   await F.setViewportSize({ width: o.w * o.scale, height: o.h * o.scale });
   let n = 0;
@@ -244,4 +243,4 @@ for (const size of ['iphone', 'ipad']) {
 
 await browser2.close();
 if (errors.length) { console.error(errors.join('\n')); process.exitCode = 1; }
-console.log(`Screenshots in ${OUT}/iphone-63 and ${OUT}/ipad-13`);
+console.log(`Screenshots in ${OUT}/iphone-63`);

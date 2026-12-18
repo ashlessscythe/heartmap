@@ -629,6 +629,7 @@ function viewUs() {
     <div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. <a href="https://heartmap.tonysapps.info/privacy/" target="_blank" rel="noopener">Privacy</a> · <a href="https://heartmap.tonysapps.info/support/" target="_blank" rel="noopener">Help</a>. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
+      <button class="btn quiet" data-act="delete-me" style="align-self:flex-start;min-height:44px">Delete my data</button>
       ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.state.space?.name || 'this space')}</button>` : ''}
     </div>
   </section>`;
@@ -1298,6 +1299,12 @@ document.addEventListener('click', async (e) => {
       el.disabled = true;
       try { await S.api('POST', `/api/spaces/${S.state.spaceId}/import/${el.dataset.id}/undo`); ui.importResult = null; await S.sync(); toast('Import undone'); }
       catch (err) { toast(err.message); el.disabled = false; }
+      break;
+    }
+    case 'delete-me': {
+      const msg = 'Delete your Heartmap account and data? This signs out every device. Spaces nobody else joined are erased with all their moments and photos. From shared spaces you leave and your comments are deleted; moments you shared stay with the others. This can\'t be undone.';
+      if (!confirm(msg) || prompt('Type DELETE to confirm.') !== 'DELETE') break;
+      try { await S.deleteMyData(); } catch (err) { toast(err.message); }
       break;
     }
     case 'signout':

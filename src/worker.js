@@ -279,6 +279,49 @@ const reshape = (env, space) => q(env, `UPDATE spaces SET
 
 // ---------- leaving and removing ----------
 
+/** Erases one space completely: every row and every stored photo. */
+async function wipeSpace(env, space) {
+  let cursor;
+  do {
+    const page = await env.PHOTOS.list({ prefix: `s/${space}/`, cursor });
+    if (page.objects.length) await env.PHOTOS.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : null;
+  } while (cursor);
+  await env.DB.batch([
+    q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
+    ...['photos', 'moment_edits', 'comments', 'moments', 'import_batches', 'removal_votes', 'join_requests', 'codes', 'people', 'notices']
+      .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
+    q(env, 'DELETE FROM spaces WHERE id = ?', space),
+  ]);
+}
+
+/** "Delete my data": a space nobody else joined is erased; from a shared space the person leaves and their comments
+ *  go (moments stay: they're part of the others' story too). Then the account, its devices and notices are erased. */
+async function deleteAccount(env, ctx, accountId) {
+  const mine = await all(env, 'SELECT * FROM people WHERE account_id = ? AND deleted = 0', accountId);
+  for (const p of mine) {
+    const others = await first(env, `SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND id != ? AND deleted = 0 AND gone = 0
+      AND account_id IS NOT NULL AND account_id != ?`, p.space_id, p.id, accountId);
+    if (!others.n) { await wipeSpace(env, p.space_id); continue; }
+    const rev = await bump(env, p.space_id);
+    const local = await all(env, 'SELECT id FROM people WHERE space_id = ? AND local = 1 AND deleted = 0', p.space_id);
+    const authors = [p.id, ...local.map((l) => l.id)];   // profiles on this phone are this person's too
+    await env.DB.batch([
+      ...authors.map((id) => q(env, "UPDATE comments SET body = '', deleted = 1, rev = ?, updated_at = ? WHERE space_id = ? AND person_id = ? AND deleted = 0", rev, Date.now(), p.space_id, id)),
+      ...local.map((l) => q(env, 'UPDATE people SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), l.id)),
+    ]);
+    await removePerson(env, ctx, p.space_id, p, 'left', accountId);
+  }
+  await env.DB.batch([
+    q(env, 'DELETE FROM devices WHERE account_id = ?', accountId),
+    q(env, 'DELETE FROM notices WHERE account_id = ?', accountId),
+    q(env, 'DELETE FROM codes WHERE account_id = ?', accountId),
+    q(env, 'DELETE FROM join_requests WHERE account_id = ?', accountId),
+    q(env, 'DELETE FROM import_batches WHERE account_id = ?', accountId),
+    q(env, 'DELETE FROM accounts WHERE id = ?', accountId),
+  ]);
+}
+
 const REMOVE_RULES = ['creator', 'majority', 'all'];
 const VOTE_TTL = 7 * 86400e3;
 /** Who started the space (still in it and joined), or null. A creator who left hands the rule to the majority. */
@@ -679,6 +722,10 @@ async function api(request, env, ctx, url) {
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
     return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, spaces });
+  }
+  if (path === '/api/me' && method === 'DELETE') {
+    await deleteAccount(env, ctx, me.accountId);
+    return json({ ok: true });
   }
   if (path === '/api/link' && method === 'POST') {
     const code = await newCode(env, 'link', { account_id: me.accountId }, LINK_TTL);

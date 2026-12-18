@@ -2,10 +2,10 @@
 
 Draft for App Store Connect (app record: bundle `info.tonysapps.heartmap`). Character counts are App Store limits.
 Screenshots: `node store/shots.mjs` against `wrangler dev`, or the **Heartmap store screenshots** workflow (needs the
-internet for the map). Output: `store/out/iphone-63` (1206×2622, the "iPhone with Dynamic Island (medium display)" tab) and `store/out/ipad-13` (2064×2752).
+internet for the map). Output: `store/out/iphone-63` (1206×2622, the "iPhone with Dynamic Island (medium display)" tab).
 
-App Store Connect tabs (Dec 2026): iPhone set → **iPhone with Dynamic Island (medium display)**; iPad set →
-**iPad 13" display**. **iPhone Duo** (outer 1398×2034, inner 2007×2853) is optional for now; reported to become
+App Store Connect tabs (Dec 2026): iPhone set → **iPhone with Dynamic Island (medium display)**. The app is
+iPhone-only (no iPad set). **iPhone Duo** (outer 1398×2034, inner 2007×2853) is optional for now; reported to become
 required from April 2027.
 
 ## App information
@@ -127,13 +127,8 @@ Not collected: email, phone, address, contacts, health, financial, browsing or s
 advertising data, usage data, diagnostics (no analytics or crash reporting; Cloudflare's short-lived server logs are
 operational, described in the privacy policy), sensitive info.
 
-## Before submitting (found while preparing this)
+## Before submitting
 
-1. **In-app account deletion** (App Review Guideline 5.1.1(v)): apps that create accounts must let people delete them
-   in the app. Heartmap has Sign out and Leave, and the privacy policy offers deletion through the contact form, but
-   review usually wants a "Delete my data" button. Needs a small feature.
-2. **iPad**: the app targets iPad (`TARGETED_DEVICE_FAMILY = "1,2"`), so 13" iPad screenshots are required. The layout
-   is a phone-width column on iPad. Alternative: ship iPhone-only (family `1`); it still runs on iPad in compatibility
-   mode and needs no iPad screenshots.
-3. **Privacy manifest**: there's no `PrivacyInfo.xcprivacy` in `native/ios/App/App`. Capacitor's own pods ship theirs;
-   add one for the app if App Store Connect warns about required-reason APIs.
+1. Done: **Delete my data** in Us (Guideline 5.1.1(v)).
+2. Done: iPhone-only (`TARGETED_DEVICE_FAMILY = 1`); it still runs on iPad in compatibility mode.
+3. Done: `native/ios/App/App/PrivacyInfo.xcprivacy`, matching the privacy label above.

@@ -418,6 +418,18 @@ export async function voteRemove(id, undo = false) {
 }
 export const removals = () => (state.removals || []).filter((r) => state.people[r.person] && !state.people[r.person].gone);
 
+/** Deletes this person's account and data on the server, then clears this device. */
+export async function deleteMyData() {
+  await api('DELETE', '/api/me');
+  signingOut = false;
+  state.token = null;
+  ws?.close();
+  await tx('kv', 'readwrite', (s) => s.clear());
+  await tx('outbox', 'readwrite', (s) => s.clear());
+  await globalThis.caches?.delete('heartmap-photos').catch(() => {});
+  localStorage.removeItem('heartmap-lock');
+  location.replace('/');
+}
 export async function signOutHere() {
   if (signingOut) return;
   signingOut = true;
