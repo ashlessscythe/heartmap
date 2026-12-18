@@ -7,6 +7,8 @@
 //  - The app syncs when it comes back to the front.
 //  - Files (the import template, Export everything, the year picture) go to the share sheet: a download link in the
 //    web view would open the file full screen with no way back.
+//  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
+//    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const Haptics = registerPlugin('Haptics');
@@ -29,11 +31,20 @@ async function saveFile(blob, name, title) {
   catch (e) { if (/cancel/i.test(e?.message || '')) return false; throw e; }
 }
 
+const BACKUPS = 'Backups';
+const backup = {
+  label: 'Files › On My iPhone › Heartmap › Backups',
+  write: (name, text) => Filesystem.writeFile({ path: `${BACKUPS}/${name}`, data: text, directory: 'DOCUMENTS', encoding: 'utf8', recursive: true }),
+  list: async () => (await Filesystem.readdir({ path: BACKUPS, directory: 'DOCUMENTS' })).files.map((f) => (typeof f === 'string' ? f : f.name)),
+  remove: (name) => Filesystem.deleteFile({ path: `${BACKUPS}/${name}`, directory: 'DOCUMENTS' }),
+};
+
 globalThis.HeartmapNative = {
   api: 'https://heartmap.tonysapps.info',
   web: 'https://heartmap.tonysapps.info',
   platform: Capacitor.getPlatform(),
   saveFile,
+  backup,
 };
 
 if (Capacitor.getPlatform() === 'ios') Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {});

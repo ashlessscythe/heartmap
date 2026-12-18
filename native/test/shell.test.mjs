@@ -44,3 +44,12 @@ test('the keyboard pads the page and the open sheet so the focused field stays a
   assert.match(entry, /setProperty\('--kb'/);
   assert.match(read(pub, 'style.css'), /\.sheet \.inner \{[^}]*var\(--kb, 0px\)/);
 });
+
+test('automatic backups land in a folder the Files app shows', () => {
+  const plist = read(here, 'ios', 'App', 'App', 'Info.plist');
+  assert.match(plist, /<key>UIFileSharingEnabled<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>LSSupportsOpeningDocumentsInPlace<\/key>\s*<true\/>/);
+  const entry = read(here, 'native-entry.js');
+  assert.match(entry, /directory: 'DOCUMENTS'/);
+  assert.match(entry, /\n  backup,\n/);
+});

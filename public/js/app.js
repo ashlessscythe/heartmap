@@ -9,6 +9,7 @@ import {
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
+import * as B from './backup.js';
 import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock } from './lock.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
@@ -680,6 +681,7 @@ function viewUs() {
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
     </div>
+    ${backupCard()}
     <div class="card"><h3>App lock</h3>
       <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. ${lockOn() ? 'It is on.' : ''}</p>
       <div id="lock-form"></div>
@@ -694,6 +696,23 @@ function viewUs() {
     </div>
   </section>`;
 }
+
+/** Automatic backups: only in the iPhone app, which can save into its own folder in Files. */
+function backupCard() {
+  if (!B.available()) return '';
+  const b = B.settings();
+  const when = b.last ? new Date(b.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  return `<div class="card" id="backup-card"><h3>Automatic backup</h3>
+    <p class="small muted">Saves the same file as Export everything to ${esc(B.folderLabel())}, keeping the newest few. A backup that's due is made when you open Heartmap. Photos stay linked, not copied.</p>
+    <div class="chips">
+      <label class="f">How often<select data-act="backup-every"><option value="off">Off</option>${Object.entries(B.EVERY).map(([k, v]) => `<option value="${k}" ${b.every === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="f">Keep<select data-act="backup-keep">${B.KEEP.map((n) => `<option value="${n}" ${b.keep === n ? 'selected' : ''}>Newest ${n}</option>`).join('')}</select></label>
+    </div>
+    <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}.` : 'No backup yet.'}</p>
+    <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
+  </div>`;
+}
+const refreshBackupCard = () => { const c = $('#backup-card'); if (c) c.outerHTML = backupCard(); };
 
 // ---------- a person: little things and gift ideas ----------
 
@@ -1449,6 +1468,13 @@ document.addEventListener('click', async (e) => {
       el.disabled = false;
       break;
     }
+    case 'backup-now': {
+      el.disabled = true;
+      const b = await B.backUp();
+      toast(b.error ? b.error : 'Backed up ♥');
+      refreshBackupCard();
+      break;
+    }
     case 'confirm-import': {
       el.disabled = true;
       try { ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import`, importData); importData = null; await S.sync(); }
@@ -1492,6 +1518,10 @@ document.addEventListener('change', async (e) => {
   } else if (act === 'import-file' && el.files[0]) {
     await previewImport([...el.files]);
     el.value = '';
+  } else if (act === 'backup-every' || act === 'backup-keep') {
+    B.saveSettings(act === 'backup-every' ? { every: el.value } : { keep: Number(el.value) || 10 });
+    if (act === 'backup-every' && el.value !== 'off') { B.watch(refreshBackupCard); await B.backUpIfDue(); toast(`Backups on. Find them in ${B.folderLabel()}.`, 4000); }
+    refreshBackupCard();
   } else if (act === 'long-distance') {
     try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { long_distance: el.checked }); await S.sync(); toast(el.checked ? 'Long distance is on. See Home.' : 'Long distance is off'); }
     catch (err) { el.checked = !el.checked; toast(err.message); }
@@ -1606,7 +1636,7 @@ document.addEventListener('submit', async (e) => {
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();
   if (S.state.token) {
-    S.loadMe().catch(() => {}).finally(() => { route(); S.flush(); });
+    S.loadMe().catch(() => {}).finally(() => { route(); S.flush(); B.watch(refreshBackupCard); });
     if (S.state.spaceId) route();
   } else route();
 })();
