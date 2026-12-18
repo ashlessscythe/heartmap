@@ -55,7 +55,10 @@ solo profiles can switch on later without a migration.
   add later columns and ignore "duplicate column").
 - `PHOTOS`: R2 `heartmap-photos`, keys `s/<space>/<photo>.jpg` and `-t.jpg`.
 - `HUB`: Durable Object `SpaceHub` (one per space, WebSockets only, stores nothing).
-- Var `PUBLIC_ORIGIN`. Cron `0 * * * *`. No secrets: the VAPID key pair is made on first use and kept in D1 `config`.
+- Var `PUBLIC_ORIGIN`. Cron `0 * * * *` (reminders, and sealing data written before the key existed). The VAPID key pair is
+  made on first use and kept in D1 `config`.
+- Secret `HEARTMAP_DATA_KEY` (optional; 32 random bytes, base64): photos in R2 and free text in D1 are stored encrypted
+  with it (`src/seal.js`). Keep a copy somewhere safe: without it that data can't be read. A different key is refused.
 
 ## Develop
 ```

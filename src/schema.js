@@ -96,4 +96,6 @@ export const MIGRATIONS = [
   'ALTER TABLE moments ADD COLUMN postponed INTEGER NOT NULL DEFAULT 0',
   // Little things and gift ideas brought in by an import, so undoing it takes them out again.
   'ALTER TABLE notes ADD COLUMN import_batch TEXT',
+  // Encryption at rest: 1 once a stored photo's files in R2 are sealed (see seal.js).
+  'ALTER TABLE photos ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0',
 ];

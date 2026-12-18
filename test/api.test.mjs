@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import worker, { sendReminders, localNow, normCode, resetSchemaCache } from '../src/worker.js';
+import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache } from '../src/worker.js';
 
 function fakeD1() {
   const db = new DatabaseSync(':memory:');
@@ -27,8 +27,8 @@ function fakeR2() {
   const m = new Map();
   return {
     m,
-    async put(k, v, o) { m.set(k, { bytes: v, httpMetadata: o?.httpMetadata }); },
-    async get(k) { const o = m.get(k); return o ? { body: new Blob([o.bytes]).stream(), httpMetadata: o.httpMetadata } : null; },
+    async put(k, v, o) { m.set(k, { bytes: v, httpMetadata: o?.httpMetadata, customMetadata: o?.customMetadata }); },
+    async get(k) { const o = m.get(k); return o ? { body: new Blob([o.bytes]).stream(), arrayBuffer: async () => new Blob([o.bytes]).arrayBuffer(), httpMetadata: o.httpMetadata, customMetadata: o.customMetadata } : null; },
     async delete(keys) { for (const k of [].concat(keys)) m.delete(k); },
     async list({ prefix = '' } = {}) { return { objects: [...m.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false }; },
   };
@@ -41,7 +41,9 @@ function fakeHub() {
     get: (id) => ({ fetch: async (u, init) => { pokes.push({ space: id, ...JSON.parse(init.body) }); return new Response('{}'); } }),
   };
 }
-const fresh = () => { resetSchemaCache(); return { DB: fakeD1(), PHOTOS: fakeR2(), HUB: fakeHub(), ASSETS: { fetch: async () => new Response('asset') } }; };
+// Every test runs with encryption at rest on, as in production (HEARTMAP_TEST_PLAIN=1 runs them without).
+const TEST_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+const fresh = () => { resetSchemaCache(); return { DB: fakeD1(), PHOTOS: fakeR2(), HUB: fakeHub(), ASSETS: { fetch: async () => new Response('asset') }, ...(!process.env.HEARTMAP_TEST_PLAIN && { HEARTMAP_DATA_KEY: TEST_KEY }) }; };
 const ctx = { waitUntil: () => {} };
 
 function client(env) {
@@ -753,7 +755,7 @@ test('gift ideas: only the author ever sees one, never the person it is about; i
   // ...and can't change, delete or probe it
   assert.equal((await b.put(url('/notes/gggggggg-0001'), { kind: 'gift', about: yael, body: 'mine now' })).status, 404);
   assert.equal((await b.del(url('/notes/gggggggg-0001'))).body.rev, null);
-  assert.equal(env.DB.raw.prepare("SELECT body FROM notes WHERE id = 'gggggggg-0001'").get().body, 'That green ceramic mug from the market');
+  assert.equal((await a.get(url('/sync?since=0'))).body.notes.find((n) => n.id === 'gggggggg-0001').body, 'That green ceramic mug from the market');
   // given
   assert.equal((await a.put(url('/notes/gggggggg-0001'), { kind: 'gift', about: riley, body: 'That green ceramic mug from the market', done: true })).status, 200);
   const exp = (await a.get(url('/export'))).body;
@@ -787,4 +789,74 @@ test('import: little things and gift ideas come in, skip repeats, gift ideas sta
   assert.deepEqual([again.things, again.gifts], [0, 0]);
   assert.equal((await a.post(url(`/import/${done.batch}/undo`))).status, 200);
   assert.deepEqual((await a.get(url('/sync?since=0'))).body.notes.map((n) => n.body), ['Oat cortado']);
+});
+
+test('encryption at rest: text and photos are stored sealed, read back plain; old plain data gets sealed by the cron', async () => {
+  if (process.env.HEARTMAP_TEST_PLAIN) return;
+  // Written before the key existed: plain.
+  const env = fresh();
+  const key = env.HEARTMAP_DATA_KEY;
+  delete env.HEARTMAP_DATA_KEY;
+  const { a, b, space, riley } = await couple(env);
+  const url = (p) => `/api/spaces/${space}${p}`;
+  await a.put(url('/moments/mmmmmmmm-0101'), { kind: 'date', title: 'Old picnic', place_name: 'Liberty Park', lat: 40.74, lng: -111.87, starts_at: '2024-06-01', note: 'Ants everywhere' });
+  const raw = (sql) => env.DB.raw.prepare(sql).get();
+  assert.equal(raw("SELECT title FROM moments WHERE id = 'mmmmmmmm-0101'").title, 'Old picnic');
+  const photo = (id, mid) => { const f = new FormData(); f.set('id', id); f.set('moment_id', mid);
+    f.set('full', new Blob([new Uint8Array(3000).fill(9)], { type: 'image/jpeg' }), 'p.jpg'); f.set('thumb', new Blob([new Uint8Array(300).fill(8)], { type: 'image/jpeg' }), 't.jpg'); return f; };
+  assert.equal((await a.req('POST', url('/photos'), photo('pppppppp-0101', 'mmmmmmmm-0101'))).status, 200);
+  assert.equal(new Uint8Array(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).bytes)[0], 9);
+
+  // The key arrives: new writes are sealed.
+  env.HEARTMAP_DATA_KEY = key;
+  await a.put(url('/moments/mmmmmmmm-0102'), { kind: 'trip', title: 'Lisbon', place_name: 'Alfama', lat: 38.71, lng: -9.13, starts_at: '2026-05-01', note: 'Pastéis every day' });
+  await b.put(url('/comments/cccccccc-0101'), { moment_id: 'mmmmmmmm-0102', body: 'Best trip ever' });
+  await a.put(url('/notes/gggggggg-0101'), { kind: 'gift', about: riley, body: 'A tiny tram model' });
+  await a.put(url('/notes/tttttttt-0101'), { kind: 'thing', about: riley, label: 'Coffee', body: 'oat flat white' });
+  assert.equal((await a.req('POST', url('/photos'), photo('pppppppp-0102', 'mmmmmmmm-0102'))).status, 200);
+  const m = raw("SELECT title, place_name, note, lat, lng FROM moments WHERE id = 'mmmmmmmm-0102'");
+  assert.match(m.title, /^hm1:/);
+  assert.equal(m.place_name, null); assert.equal(m.note, null); assert.equal(m.lat, null);
+  assert.doesNotMatch(JSON.stringify([env.DB.raw.prepare('SELECT * FROM moments').all(), env.DB.raw.prepare('SELECT * FROM comments').all()]), /Lisbon|Best trip/);
+  assert.match(raw("SELECT body FROM comments WHERE id = 'cccccccc-0101'").body, /^hm1:/);
+  assert.match(raw("SELECT body FROM notes WHERE id = 'gggggggg-0101'").body, /^hm1:/);
+  assert.equal(raw("SELECT label FROM notes WHERE id = 'tttttttt-0101'").label, null);
+  assert.doesNotMatch(JSON.stringify(env.DB.raw.prepare('SELECT changes FROM moment_edits').all()), /Lisbon/);
+  assert.doesNotMatch(JSON.stringify(env.DB.raw.prepare('SELECT title, body FROM notices').all()), /Best trip|Lisbon/);
+  const stored = env.PHOTOS.m.get(`s/${space}/pppppppp-0102.jpg`);
+  assert.equal(stored.customMetadata.sealed, '1');
+  assert.equal(stored.bytes.byteLength, 3000 + 28, 'iv and tag around the sealed bytes');
+  assert.ok(new Uint8Array(stored.bytes).filter((x) => x === 9).length < 100, 'the stored bytes are scrambled');
+
+  // Everyone still sees plain text and photos.
+  const s = await b.get(url('/sync?since=0'));
+  const lis = s.body.moments.find((x) => x.id === 'mmmmmmmm-0102');
+  assert.deepEqual([lis.title, lis.place_name, lis.note, lis.lat, lis.lng], ['Lisbon', 'Alfama', 'Pastéis every day', 38.71, -9.13]);
+  assert.equal(s.body.comments[0].body, 'Best trip ever');
+  assert.equal(s.body.notes.find((n) => n.id === 'tttttttt-0101').label, 'Coffee');
+  const got = new Uint8Array((await b.get(url('/photos/pppppppp-0102'))).body);
+  assert.equal(got.length, 3000); assert.equal(got[0], 9);
+  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-0102?size=t'))).body)[0], 8);
+  const notices = (await a.get('/api/notices')).body;
+  assert.ok(notices.some((n) => n.title === 'Riley commented on Lisbon' && n.body === 'Best trip ever'), JSON.stringify(notices));
+  const exp = (await a.get(url('/export'))).body;
+  assert.ok(JSON.stringify(exp).includes('Pastéis every day') && JSON.stringify(exp).includes('Best trip ever'));
+  // An edit is diffed against the plain old value and logged sealed.
+  await a.put(url('/moments/mmmmmmmm-0102'), { kind: 'trip', title: 'Lisbon & Porto', place_name: 'Alfama', lat: 38.71, lng: -9.13, starts_at: '2026-05-01', note: 'Pastéis every day' });
+  const edit = (await a.get(url('/sync?since=0'))).body.edits.find((e) => e.action === 'edited');
+  assert.deepEqual(edit.changes, { title: ['Lisbon', 'Lisbon & Porto'] });
+
+  // The cron seals what was written before the key.
+  assert.ok(await sealOldData(env) > 0);
+  assert.match(raw("SELECT title FROM moments WHERE id = 'mmmmmmmm-0101'").title, /^hm1:/);
+  assert.equal(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).customMetadata.sealed, '1');
+  assert.equal(await sealOldData(env), 0, 'nothing left to seal');
+  const old = (await a.get(url('/sync?since=0'))).body.moments.find((x) => x.id === 'mmmmmmmm-0101');
+  assert.deepEqual([old.title, old.place_name, old.note, old.lat], ['Old picnic', 'Liberty Park', 'Ants everywhere', 40.74]);
+  assert.equal(new Uint8Array((await a.get(url('/photos/pppppppp-0101'))).body)[0], 9);
+
+  // A different key is refused rather than mixing data nobody could read.
+  resetSchemaCache();
+  env.HEARTMAP_DATA_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(3)));
+  assert.equal((await a.get(url('/sync?since=0'))).status, 503);
 });
