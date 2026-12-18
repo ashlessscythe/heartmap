@@ -20,7 +20,7 @@
 html, body { margin: 0; background: var(--cream); color: var(--ink); font: 16px/1.4 var(--font-body); font-synthesis-weight: none; }
 /* An app, not a document: no pinch or double-tap zoom, no rubber-band or sideways drag of the whole page. */
 html { touch-action: pan-x pan-y; overscroll-behavior: none; overflow-x: hidden; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-body { min-height: 100dvh; overscroll-behavior: none; overflow-x: hidden; }
+body { min-height: 100dvh; overscroll-behavior: none; overflow-x: clip; }
 h1, h2, h3 { font-family: var(--font-head); font-weight: var(--head-weight); font-size-adjust: var(--head-adjust); text-transform: var(--head-case); letter-spacing: var(--head-track); margin: 0; line-height: 1.15; }
 p { margin: 0; }
 a { color: var(--rose-deep); }
