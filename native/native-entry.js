@@ -34,7 +34,23 @@ async function saveFile(blob, name, title) {
 const BACKUPS = 'Backups';
 const backup = {
   label: 'Files › On My iPhone › Heartmap › Backups',
-  write: (name, text) => Filesystem.writeFile({ path: `${BACKUPS}/${name}`, data: text, directory: 'DOCUMENTS', encoding: 'utf8', recursive: true }),
+  /** Writes the Blobs from `parts` (an async iterable) one after another, then renames the file into place. */
+  async write(name, parts) {
+    const tmp = `${BACKUPS}/.${name}.part`;
+    let started = false;
+    try {
+      for await (const blob of parts) {
+        const data = await base64(blob);
+        if (!started) await Filesystem.writeFile({ path: tmp, data, directory: 'DOCUMENTS', recursive: true });
+        else await Filesystem.appendFile({ path: tmp, data, directory: 'DOCUMENTS' });
+        started = true;
+      }
+      await Filesystem.rename({ from: tmp, to: `${BACKUPS}/${name}`, directory: 'DOCUMENTS', toDirectory: 'DOCUMENTS' });
+    } catch (e) {
+      if (started) await Filesystem.deleteFile({ path: tmp, directory: 'DOCUMENTS' }).catch(() => {});
+      throw e;
+    }
+  },
   list: async () => (await Filesystem.readdir({ path: BACKUPS, directory: 'DOCUMENTS' })).files.map((f) => (typeof f === 'string' ? f : f.name)),
   remove: (name) => Filesystem.deleteFile({ path: `${BACKUPS}/${name}`, directory: 'DOCUMENTS' }),
 };

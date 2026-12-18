@@ -1,9 +1,11 @@
-// Automatic backups in the iPhone app: the same file as "Export everything", saved on a schedule into the app's own
-// folder, which the Files app shows under On My iPhone › Heartmap › Backups. Only the newest few are kept.
+// Automatic backups in the iPhone app: a .zip with everything (the same JSON as "Export everything", plus every photo
+// stored in Heartmap under photos/), saved on a schedule into the app's own folder, which the Files app shows under
+// On My iPhone › Heartmap › Backups. Only the newest few are kept. The zip imports back as it is (Import a file).
 // iOS doesn't let a web view run on a timer while the app is closed, so a backup that is due is made the next time
 // the app opens or comes back to the front (and every hour while it stays open).
 // Settings live on this device only (localStorage), like the app lock.
 import * as S from './store.js';
+import { zipWriter } from './zip.js';
 
 const KEY = 'heartmap-backup';
 export const EVERY = { daily: 'Every day', weekly: 'Every week', monthly: 'Every month' };
@@ -19,7 +21,7 @@ export const folderLabel = () => native()?.label || 'Files';
 export function settings() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY)); } catch { /* bad value */ }
-  return { every: 'off', keep: 10, last: 0, error: null, ...(s && typeof s === 'object' ? s : {}) };
+  return { every: 'off', keep: 5, last: 0, error: null, ...(s && typeof s === 'object' ? s : {}) };
 }
 export function saveSettings(patch) {
   const s = { ...settings(), ...patch };
@@ -32,14 +34,37 @@ export function due(s = settings(), now = Date.now()) {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
-/** heartmap-backup-2026-12-18-0930.json: names sort oldest to newest. */
+/** heartmap-backup-2026-12-18-0930.zip: names sort oldest to newest. */
 export function fileName(d = new Date()) {
-  return `${PREFIX}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  return `${PREFIX}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.zip`;
 }
 /** The backups to delete so that only the newest `keep` remain. Other files in the folder are never touched. */
 export function toPrune(names, keep) {
-  const ours = names.filter((n) => n.startsWith(PREFIX) && n.endsWith('.json')).sort();
+  const ours = names.filter((n) => n.startsWith(PREFIX) && /\.(zip|json)$/.test(n)).sort();
   return ours.slice(0, Math.max(0, ours.length - keep));
+}
+
+/** The photos/<id>.jpg names the export lists (photos stored in Heartmap; links stay links). */
+export const photoFiles = (data) => [...new Set((data.moments || []).flatMap((m) => m.photos || []).filter((p) => /^photos\/[\w-]+\.jpg$/.test(p)))];
+
+/**
+ * The backup zip as Blobs of about `chunk` bytes, so the app writes it a piece at a time instead of holding it all.
+ * `photo(id)` fetches one photo; one that can't be fetched is left out and counted in `stats.missing`.
+ */
+export async function* zipParts(json, photo, stats = {}, chunk = 2e6) {
+  const z = zipWriter();
+  let buf = [], size = 0;
+  const take = (blobs) => { for (const b of blobs) { buf.push(b); size += b.size; } };
+  const flush = () => { const b = new Blob(buf); buf = []; size = 0; return b; };
+  take(await z.add('heartmap.json', json));
+  stats.photos = 0; stats.missing = 0;
+  for (const name of photoFiles(JSON.parse(json))) {
+    const blob = await photo(name.slice(7, -4)).catch(() => null);
+    if (blob) { take(await z.add(name, blob)); stats.photos++; } else stats.missing++;
+    if (size >= chunk) yield flush();
+  }
+  take([z.finish()]);
+  yield flush();
 }
 
 let running = null;
@@ -51,11 +76,14 @@ export function backUp() {
     try {
       if (!n) throw new Error('Automatic backups need the Heartmap app.');
       if (!S.state.spaceId) throw new Error('Nothing to back up yet.');
-      const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/export`, undefined, { raw: true });
-      await n.write(fileName(), await r.text());
+      const base = `/api/spaces/${S.state.spaceId}`;
+      const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
+      const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
+      const stats = {};
+      await n.write(fileName(), zipParts(json, photo, stats));
       const s = settings();
       for (const old of toPrune(await n.list().catch(() => []), s.keep)) await n.remove(old).catch(() => {});
-      return saveSettings({ last: Date.now(), error: null });
+      return saveSettings({ last: Date.now(), error: null, photos: stats.photos, missing: stats.missing });
     } catch (e) {
       return saveSettings({ error: e?.message || 'The backup failed.' });
     } finally { running = null; }

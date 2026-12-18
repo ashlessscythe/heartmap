@@ -703,12 +703,12 @@ function backupCard() {
   const b = B.settings();
   const when = b.last ? new Date(b.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
   return `<div class="card" id="backup-card"><h3>Automatic backup</h3>
-    <p class="small muted">Saves the same file as Export everything to ${esc(B.folderLabel())}, keeping the newest few. A backup that's due is made when you open Heartmap. Photos stay linked, not copied.</p>
+    <p class="small muted">Saves a .zip of everything, photos included, to ${esc(B.folderLabel())}, keeping the newest few. A backup that's due is made when you open Heartmap. To restore, use Import a file and pick the zip.</p>
     <div class="chips">
       <label class="f">How often<select data-act="backup-every"><option value="off">Off</option>${Object.entries(B.EVERY).map(([k, v]) => `<option value="${k}" ${b.every === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="f">Keep<select data-act="backup-keep">${B.KEEP.map((n) => `<option value="${n}" ${b.keep === n ? 'selected' : ''}>Newest ${n}</option>`).join('')}</select></label>
     </div>
-    <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}.` : 'No backup yet.'}</p>
+    <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}${b.photos != null ? `, with ${plural(b.photos, 'photo')}` : ''}.${b.missing ? ` ${plural(b.missing, 'photo')} couldn't be fetched and ${b.missing === 1 ? 'was' : 'were'} left out.` : ''}` : 'No backup yet.'}</p>
     <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
   </div>`;
 }
@@ -1472,6 +1472,7 @@ document.addEventListener('click', async (e) => {
       el.disabled = true;
       const b = await B.backUp();
       toast(b.error ? b.error : 'Backed up ♥');
+      el.disabled = false;
       refreshBackupCard();
       break;
     }
@@ -1519,7 +1520,7 @@ document.addEventListener('change', async (e) => {
     await previewImport([...el.files]);
     el.value = '';
   } else if (act === 'backup-every' || act === 'backup-keep') {
-    B.saveSettings(act === 'backup-every' ? { every: el.value } : { keep: Number(el.value) || 10 });
+    B.saveSettings(act === 'backup-every' ? { every: el.value } : { keep: Number(el.value) || 5 });
     if (act === 'backup-every' && el.value !== 'off') { B.watch(refreshBackupCard); await B.backUpIfDue(); toast(`Backups on. Find them in ${B.folderLabel()}.`, 4000); }
     refreshBackupCard();
   } else if (act === 'long-distance') {

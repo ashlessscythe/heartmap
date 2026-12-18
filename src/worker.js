@@ -1082,11 +1082,12 @@ async function api(request, env, ctx, url) {
       all(env, 'SELECT id, display_name, color FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
       all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
         WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE} ORDER BY m.starts_at`, space, person.id, person.id),
-      all(env, 'SELECT moment_id, url FROM photos WHERE space_id = ? AND deleted = 0', space),
+      all(env, 'SELECT id, moment_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
     ]);
     const comments = await all(env, 'SELECT moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     const notes = await all(env, "SELECT about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?) ORDER BY created_at", space, person.id);
-    const file = toExport({ space: s, people, moments, photos, comments, notes });
+    // ?files=1 (automatic backups): photos stored in Heartmap are listed as photos/<id>.jpg; the app zips the files in.
+    const file = toExport({ space: s, people, moments, photos, comments, notes }, { files: url.searchParams.get('files') === '1' });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
   if (rest[0] === 'import' && !rest[1] && method === 'POST') {

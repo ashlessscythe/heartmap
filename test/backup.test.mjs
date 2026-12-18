@@ -1,6 +1,8 @@
 // Automatic backups (public/js/backup.js): when one is due, file names, and which old ones are deleted.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readZip } from '../public/js/unzip.js';
+import { toExport } from '../src/importer.js';
 
 const mem = new Map();
 globalThis.localStorage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
@@ -25,13 +27,13 @@ test('a backup is due a little before its full period has passed', () => {
 });
 
 test('file names sort oldest to newest', () => {
-  assert.equal(B.fileName(new Date(2026, 0, 5, 7, 3)), 'heartmap-backup-2026-01-05-0703.json');
+  assert.equal(B.fileName(new Date(2026, 0, 5, 7, 3)), 'heartmap-backup-2026-01-05-0703.zip');
   assert.ok(B.fileName(new Date(2026, 0, 5, 7, 3)) < B.fileName(new Date(2026, 10, 1, 0, 0)));
 });
 
 test('only the newest backups are kept, and other files are left alone', () => {
-  const names = ['heartmap-backup-2026-12-03-0900.json', 'notes.txt', 'heartmap-backup-2026-12-01-0900.json',
-    'heartmap-backup-2026-12-02-0900.json', 'heartmap-2026-12-01.json'];
+  const names = ['heartmap-backup-2026-12-03-0900.zip', 'notes.txt', 'heartmap-backup-2026-12-01-0900.json',
+    'heartmap-backup-2026-12-02-0900.zip', 'heartmap-2026-12-01.json', '.heartmap-backup-2026-12-04-0900.zip.part'];
   assert.deepEqual(B.toPrune(names, 2), ['heartmap-backup-2026-12-01-0900.json']);
   assert.deepEqual(B.toPrune(names, 5), []);
 });
@@ -41,4 +43,31 @@ test('settings are saved on this device', () => {
   assert.equal(B.settings().every, 'weekly');
   assert.equal(B.settings().keep, 5);
   assert.equal(B.settings().last, 0);
+});
+
+test('the backup zip holds the export and every stored photo, and reads back', async () => {
+  const data = toExport({
+    space: { name: 'Us', shape: 'two' }, people: [{ id: 'a', display_name: 'Yael', color: '#E0607E' }],
+    moments: [{ id: 'm1', starts_at: '2026-12-01', kind: 'date', title: 'Pizza', with_ids: 'a' }, { id: 'm2', starts_at: '2026-12-02', kind: 'date', title: 'Walk' }],
+    photos: [{ id: 'p1', moment_id: 'm1', r2_key: 's/p1.jpg' }, { id: 'p2', moment_id: 'm1', url: 'https://example.com/x.jpg' },
+      { id: 'p3', moment_id: 'm2', r2_key: 's/p3.jpg' }, { id: 'gone', moment_id: 'm2', r2_key: 's/gone.jpg' }],
+  }, { files: true });
+  assert.deepEqual(data.moments[0].photos, ['photos/p1.jpg', 'https://example.com/x.jpg']);
+  assert.deepEqual(B.photoFiles(data), ['photos/p1.jpg', 'photos/p3.jpg', 'photos/gone.jpg']);
+  const jpeg = (id) => new Blob([new Uint8Array([0xff, 0xd8, ...new TextEncoder().encode(id), 0xff, 0xd9])], { type: 'image/jpeg' });
+  const stats = {};
+  const parts = [];
+  for await (const b of B.zipParts(JSON.stringify(data), async (id) => { if (id === 'gone') throw new Error('404'); return jpeg(id); }, stats, 10)) parts.push(b);
+  assert.ok(parts.length > 1, 'written in pieces');
+  assert.deepEqual(stats, { photos: 2, missing: 1 });
+  const files = await readZip(new Blob(parts));
+  assert.deepEqual([...files.keys()].sort(), ['heartmap.json', 'photos/p1.jpg', 'photos/p3.jpg']);
+  assert.equal(JSON.parse(await (await files.get('heartmap.json')()).text()).moments[1].title, 'Walk');
+  assert.deepEqual(new Uint8Array(await (await files.get('photos/p3.jpg')()).arrayBuffer()), new Uint8Array(await jpeg('p3').arrayBuffer()));
+});
+
+test('the plain export still lists only photo links', () => {
+  const data = toExport({ space: { name: 'Us', shape: 'two' }, people: [], moments: [{ id: 'm1', starts_at: '2026-12-01', kind: 'date', title: 'Pizza' }],
+    photos: [{ id: 'p1', moment_id: 'm1', r2_key: 's/p1.jpg' }] });
+  assert.equal(data.moments[0].photos, undefined);
 });

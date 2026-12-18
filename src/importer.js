@@ -178,11 +178,20 @@ export function planImport(checked, spacePeople, existingKeys, existingNotes = n
   };
 }
 
-/** Rows from D1 (moments with a `with_ids` comma list, people, photos) to the file format. */
-export function toExport({ space, people, moments, photos, comments = [], notes = [] }) {
+/** The file name a stored photo has inside a backup zip. */
+export const photoFile = (id) => `photos/${id}.jpg`;
+
+/**
+ * Rows from D1 (moments with a `with_ids` comma list, people, photos) to the file format. Photos are their https links;
+ * with `files`, photos stored in Heartmap are listed by file name too (photoFile), for a zip that carries them.
+ */
+export function toExport({ space, people, moments, photos, comments = [], notes = [] }, { files = false } = {}) {
   const nameOf = new Map(people.map((p) => [p.id, p.display_name]));
   const photosOf = new Map();
-  for (const ph of photos) if (ph.url) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ph.url);
+  for (const ph of photos) {
+    const ref = ph.url || (files && ph.r2_key && ph.id ? photoFile(ph.id) : null);
+    if (ref) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ref);
+  }
   return {
     version: FORMAT_VERSION,
     app: 'heartmap',
