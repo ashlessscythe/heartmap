@@ -221,11 +221,12 @@ function withLine(m) {
   const others = (m.with || []).filter((id) => id !== S.state.meId).map(nameOf);
   return others.length ? `with ${others.map(esc).join(', ')}` : '';
 }
-function momentRow(m, { showDate = true } = {}) {
+/** One moment in a list. With thumb, a moment that has photos shows its first one where the kind's dot would be. */
+function momentRow(m, { showDate = true, thumb = false } = {}) {
   const k = KINDS[m.kind];
-  const ph = S.photosOf(m.id).length;
+  const photos = S.photosOf(m.id), ph = thumb ? 0 : photos.length;
   return `<a class="item" href="#/moment/${esc(m.id)}">
-    <span class="dot" style="background:${k.color}" aria-hidden="true"></span>
+    ${thumb && photos.length ? `<span class="row-ph" aria-hidden="true">${photoImg(photos[0])}</span>` : `<span class="dot" style="background:${k.color}" aria-hidden="true"></span>`}
     <span class="grow"><span class="t">${esc(m.title)}</span>${m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
     ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
     ${m.postponed ? '<span class="d">Postponed</span>' : showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
@@ -426,9 +427,11 @@ function viewCalendar() {
     const k = ymd(new Date(y, m, d));
     const list = byDay.get(k) || [];
     const kinds = [...new Set(list.map((x) => x.kind))].slice(0, 3);
-    cells.push(`<button data-act="day" data-day="${k}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''}" aria-pressed="${k === sel}"
-      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}">
-      <span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
+    // A day with photos shows the first one behind the date.
+    const cover = [...list].sort(byStart).map((x) => S.photosOf(x.id)[0]).find(Boolean);
+    cells.push(`<button data-act="day" data-day="${k}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''}" aria-pressed="${k === sel}"
+      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}">
+      ${cover ? `<span class="cover" aria-hidden="true">${photoImg(cover)}</span>` : ''}<span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
   }
   const selAnniv = annivs.get(sel) || [];
   const dayList = (byDay.get(sel) || []).filter((x) => !selAnniv.includes(x)).sort(byStart);
@@ -446,7 +449,7 @@ function viewCalendar() {
     <div class="card"><div class="row"><h3 class="grow">${esc(fmtDay(sel, { weekday: true }))}</h3>
       <button class="btn quiet" data-act="log" data-day="${sel}">${icon('plus', 18)} Add</button></div>
       ${selAnniv.map((x) => `<a class="item" href="#/moment/${esc(x.id)}">${icon('heart', 18, 'style="color:var(--rose)"')}<span class="grow"><span class="t">${esc(yearsLabel(Number(sel.slice(0, 4)) - Number(dayOf(x).slice(0, 4))))} since ${esc(x.title)}</span></span></a>`).join('')}
-      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false })).join('')}</div>` : selAnniv.length ? '' : '<p class="muted small">Nothing on this day.</p>'}
+      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false, thumb: true })).join('')}</div>` : selAnniv.length ? '' : '<p class="muted small">Nothing on this day.</p>'}
     </div>
     ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
     ${postponedPlans().length ? `<div class="card"><p class="eyebrow">Postponed</p><p class="small muted">Open one and edit it to pick a new day.</p><div class="list">${postponedPlans().map((x) => momentRow(x)).join('')}</div></div>` : ''}
