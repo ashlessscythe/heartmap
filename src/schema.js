@@ -65,6 +65,14 @@ CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, a
   label TEXT, body TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS notes_space ON notes(space_id, rev);
+-- Private spaces (end-to-end): a vote to turn it on or off needs everyone who joined, within 7 days.
+CREATE TABLE IF NOT EXISTS privacy_votes (space_id TEXT NOT NULL, voter TEXT NOT NULL, want TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, voter));
+-- A device in a private space asking for the space key. pub is its public key; a device that has the key wraps it
+-- for pub (wrapped), after the two people compare the 6-digit number both screens work out from pub.
+CREATE TABLE IF NOT EXISTS key_requests (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, device_id TEXT NOT NULL, person_id TEXT NOT NULL,
+  label TEXT, pub TEXT NOT NULL, wrapped TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS key_requests_space ON key_requests(space_id, status);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -98,4 +106,17 @@ export const MIGRATIONS = [
   'ALTER TABLE notes ADD COLUMN import_batch TEXT',
   // Encryption at rest: 1 once a stored photo's files in R2 are sealed (see seal.js).
   'ALTER TABLE photos ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0',
+  // Private spaces: e2e = 1 on a space whose text and photos are encrypted on members' devices (the server never has
+  // the key); key_check lets a device tell it holds the right key; e2e_ready is 'on' or 'off' once everyone agreed.
+  // On rows, e2e = 1 when that row was written end-to-end encrypted.
+  'ALTER TABLE spaces ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE spaces ADD COLUMN key_check TEXT',
+  'ALTER TABLE spaces ADD COLUMN e2e_ready TEXT',
+  'ALTER TABLE moments ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE comments ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE notes ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE photos ADD COLUMN e2e INTEGER NOT NULL DEFAULT 0',
+  // A device asking to join a private space sends its public key, and the approver's phone wraps the key for it.
+  'ALTER TABLE join_requests ADD COLUMN pub TEXT',
+  'ALTER TABLE join_requests ADD COLUMN wrapped TEXT',
 ];

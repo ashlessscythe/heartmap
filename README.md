@@ -59,6 +59,11 @@ solo profiles can switch on later without a migration.
   made on first use and kept in D1 `config`.
 - Secret `HEARTMAP_DATA_KEY` (optional; 32 random bytes, base64): photos in R2 and free text in D1 are stored encrypted
   with it (`src/seal.js`). Keep a copy somewhere safe: without it that data can't be read. A different key is refused.
+- Private spaces (end-to-end): `public/js/e2e.js` (Web Crypto only). Everyone who joined votes (`privacy_votes`); a
+  phone makes the AES key and posts only a `key_check`; rows are sent as `e2e1:` blobs packed into the first field
+  (moments `title`, comments `body`, notes `body`), photos as `HME2` bytes. The key moves to a new device wrapped for
+  its P-256 key (join approval or `key_requests`), checked by a number both screens work out from the public key.
+  Each phone re-saves what it can see with `reseal` (no history line). Apps without `x-heartmap-e2e: 1` get a 🔒 placeholder.
 
 ## Develop
 ```
@@ -66,6 +71,7 @@ npx wrangler dev                      # http://127.0.0.1:8787
 node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
+node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left
 ```
 The iPhone app (Capacitor, same `public/`) is in `native/`; see `native/README.md`.
 

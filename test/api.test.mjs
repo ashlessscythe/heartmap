@@ -860,3 +860,125 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
   env.HEARTMAP_DATA_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(3)));
   assert.equal((await a.get(url('/sync?since=0'))).status, 503);
 });
+
+test('private spaces: everyone agrees, the key never reaches the server, plain writes are refused, the key is handed over, and it turns off again', async () => {
+  const E = await import('../public/js/e2e.js');
+  const { env, a, b, space, yael, riley } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  const NEW = { 'x-heartmap-e2e': '1' };
+  const sync = async (cl, since = 0) => (await cl.req('GET', url(`/sync?since=${since}`), undefined, NEW)).body;
+  await a.put(url('/moments/mmmmmmmm-0201'), { kind: 'date', title: 'First date', place_name: 'Cafe Lune', starts_at: '2025-02-14', note: 'Rain' });
+  await b.put(url('/comments/cccccccc-0201'), { moment_id: 'mmmmmmmm-0201', body: 'I was so nervous' });
+
+  // Turning on takes everyone; a "no" ends the vote.
+  assert.equal((await a.post(url('/privacy/start'), { key_check: 'a'.repeat(32) })).status, 409, 'not before everyone agreed');
+  assert.equal((await a.post(url('/privacy'), { want: 'on' })).status, 200);
+  let s = await sync(a);
+  assert.deepEqual([s.space.e2e, s.space.e2e_ready, s.space.votes.map((v) => v.voter)], [false, null, [yael]]);
+  assert.equal((await b.del(url('/privacy'))).status, 200);
+  assert.equal((await sync(a)).space.votes.length, 0);
+  await a.post(url('/privacy'), { want: 'on' });
+  await b.post(url('/privacy'), { want: 'on' });
+  assert.equal((await sync(b)).space.e2e_ready, 'on');
+
+  const key = await E.newSpaceKey();
+  const check = await E.keyCheck(key);
+  assert.equal((await a.post(url('/privacy/start'), { key_check: check })).status, 200);
+  assert.equal((await b.post(url('/privacy/start'), { key_check: check })).status, 409, 'only once');
+  s = await sync(b);
+  assert.deepEqual([s.space.e2e, s.space.key_check, s.space.unconverted], [true, check, 2]);
+  assert.deepEqual(s.edits.map((e) => e.changes), [{}], 'old words in the edit history are gone');
+
+  // Plain text is refused now; sealed text is stored as it is and goes out as it is.
+  assert.equal((await a.put(url('/moments/mmmmmmmm-0202'), { kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01' })).status, 409);
+  const trip = await E.sealRow(key, 'moment', { kind: 'trip', title: 'Lisbon', place_name: 'Alfama', note: 'Tiles', lat: 38.7, lng: -9.1, starts_at: '2026-05-01' });
+  assert.equal((await a.put(url('/moments/mmmmmmmm-0202'), { ...trip, place_name: 'leak', note: 'leak', lat: 1, lng: 1 })).status, 200);
+  const raw = env.DB.raw.prepare("SELECT title, place_name, note, lat, e2e FROM moments WHERE id = 'mmmmmmmm-0202'").get();
+  assert.deepEqual([raw.place_name, raw.note, raw.lat, raw.e2e], [null, null, null, 1], 'nothing plain sneaks in beside the sealed title');
+  s = await sync(b);
+  const got = s.moments.find((m) => m.id === 'mmmmmmmm-0202');
+  assert.equal(got.title, trip.title);
+  assert.equal((await E.openRow(key, 'moment', got)).note, 'Tiles');
+  // An older app gets a placeholder rather than gibberish.
+  assert.equal((await b.get(url('/sync?since=0'))).body.moments.find((m) => m.id === 'mmmmmmmm-0202').title, '🔒 Update Heartmap to see this');
+  // An edit is history with both sealed titles whole, for the phones to compare.
+  const trip2 = await E.sealRow(key, 'moment', { kind: 'trip', title: 'Lisbon & Porto', place_name: 'Alfama', note: 'Tiles', lat: 38.7, lng: -9.1, starts_at: '2026-05-01' });
+  await a.put(url('/moments/mmmmmmmm-0202'), trip2);
+  const edit = (await sync(b)).edits.find((e) => e.action === 'edited');
+  assert.deepEqual(edit.changes.title, [trip.title, trip2.title]);
+
+  // Comments: sealed, and the notification doesn't say what was written or on what.
+  assert.equal((await b.put(url('/comments/cccccccc-0202'), { moment_id: 'mmmmmmmm-0202', body: 'yay' })).status, 409);
+  const cm = await E.sealRow(key, 'comment', { body: 'Best trip' });
+  assert.equal((await b.put(url('/comments/cccccccc-0202'), { moment_id: 'mmmmmmmm-0202', body: cm.body })).status, 200);
+  const notices = (await a.get('/api/notices')).body;
+  assert.ok(notices.some((n) => n.title === 'Riley commented on a moment' && n.body == null), JSON.stringify(notices));
+  // Changing over: Yael locks Riley's old plain comment (a reseal), which counts as no edit.
+  const old = await E.sealRow(key, 'comment', { body: 'I was so nervous' });
+  assert.equal((await a.put(url('/comments/cccccccc-0201'), { moment_id: 'mmmmmmmm-0201', body: old.body })).status, 403, 'not without reseal');
+  assert.equal((await a.put(url('/comments/cccccccc-0201'), { moment_id: 'mmmmmmmm-0201', body: old.body, reseal: true })).status, 200);
+  assert.equal((await a.put(url('/comments/cccccccc-0201'), { moment_id: 'mmmmmmmm-0201', body: old.body, reseal: true })).status, 200, 'already locked: a second reseal does nothing');
+  const again = await E.sealRow(key, 'comment', { body: 'rewritten by someone else' });
+  assert.equal((await a.put(url('/comments/cccccccc-0201'), { moment_id: 'mmmmmmmm-0201', body: again.body })).status, 403, 'once locked, only its author changes it');
+  const c1 = (await sync(b)).comments.find((c) => c.id === 'cccccccc-0201');
+  assert.deepEqual([c1.person_id, c1.edited], [riley, false]);
+  const first = await E.sealRow(key, 'moment', { kind: 'date', title: 'First date', place_name: 'Cafe Lune', note: 'Rain', starts_at: '2025-02-14' });
+  assert.equal((await a.put(url('/moments/mmmmmmmm-0201'), { ...first, reseal: true })).status, 200);
+  s = await sync(b);
+  assert.equal(s.space.unconverted, 0);
+  assert.equal(s.edits.filter((e) => e.moment_id === 'mmmmmmmm-0201').length, 1, 'a reseal adds no history');
+
+  // Photos must arrive encrypted; import waits.
+  const ph = (type) => { const f = new FormData(); f.set('id', 'pppppppp-0201'); f.set('moment_id', 'mmmmmmmm-0202');
+    f.set('full', new Blob([new Uint8Array(900)], { type }), 'p'); f.set('thumb', new Blob([new Uint8Array(90)], { type }), 't'); return f; };
+  assert.equal((await a.req('POST', url('/photos'), ph('image/jpeg'))).status, 409);
+  assert.equal((await a.req('POST', url('/photos'), ph('application/octet-stream'))).status, 200);
+  assert.equal((await sync(b)).photos[0].e2e, true);
+  assert.equal((await a.post(url('/import'), { moments: [] })).status, 409);
+
+  // A new device of Riley's asks for the key; Yael's phone wraps it for that device's public key.
+  const b2 = client(env); b2.token = b.token;
+  const dev = await E.newDeviceKeys();
+  const kr = await b2.post(url('/privacy/keys'), { pub: dev.pub });
+  assert.equal(kr.status, 200);
+  assert.equal(kr.body.check, await E.pubCheck(dev.pub, 6));
+  const seen = (await sync(a)).key_requests;
+  assert.deepEqual(seen.map((k) => [k.person, k.pub]), [[riley, dev.pub]]);
+  assert.equal((await b2.post(url(`/privacy/keys/${kr.body.id}`), { wrapped: 'x' })).status, 400, 'not by itself');
+  assert.equal((await a.post(url(`/privacy/keys/${kr.body.id}`), { wrapped: await E.wrapFor(key, dev.pub) })).status, 200);
+  const mine = (await sync(b2)).my_key;
+  assert.equal(await E.keyCheck(await E.unwrap(mine.wrapped, dev.privateKey, mine.pub)), check);
+
+  // Turning off takes everyone too; then plain text is accepted again.
+  await a.post(url('/privacy'), { want: 'off' });
+  assert.equal((await a.post(url('/privacy/stop'))).status, 409);
+  await b.post(url('/privacy'), { want: 'off' });
+  assert.equal((await a.post(url('/privacy/stop'))).status, 200);
+  s = await sync(a);
+  assert.deepEqual([s.space.e2e, s.space.key_check, s.space.unconverted > 0], [false, null, true]);
+  assert.equal((await a.put(url('/moments/mmmmmmmm-0202'), { kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01', reseal: true })).status, 200);
+  assert.equal((await a.put(url('/moments/mmmmmmmm-0203'), trip)).status, 409, 'sealed text is refused once it is off');
+});
+
+test('private spaces: a device joining sends its public key; the check number comes from it and the approval carries the wrapped key', async () => {
+  const E = await import('../public/js/e2e.js');
+  const env = fresh();
+  const a = client(env), b = client(env);
+  await a.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Yael' }, partner: { name: 'Riley' } });
+  const space = s.body.space;
+  await a.post(`/api/spaces/${space}/privacy`, { want: 'on' });
+  const key = await E.newSpaceKey();
+  assert.equal((await a.post(`/api/spaces/${space}/privacy/start`, { key_check: await E.keyCheck(key) })).status, 200, 'alone, one vote is everyone');
+  await b.signUp();
+  const dev = await E.newDeviceKeys();
+  const r = await b.post(`/api/invites/${s.body.invite}/accept`, { pub: dev.pub });
+  assert.equal(r.body.check, await E.pubCheck(dev.pub));
+  const req = (await a.req('GET', `/api/spaces/${space}/sync?since=0`, undefined, { 'x-heartmap-e2e': '1' })).body.requests[0];
+  assert.equal(req.pub, dev.pub);
+  assert.equal(await E.pubCheck(req.pub), req.check, 'the approving phone can work the number out itself');
+  assert.equal((await a.post(`/api/spaces/${space}/requests/${req.id}`, { approve: true, wrapped: await E.wrapFor(key, req.pub) })).status, 200);
+  const done = await b.get(`/api/requests/${r.body.request}?s=${r.body.secret}`);
+  assert.equal(done.body.status, 'approved');
+  assert.equal(await E.keyCheck(await E.unwrap(done.body.key.wrapped, dev.privateKey, dev.pub)), await E.keyCheck(key));
+});

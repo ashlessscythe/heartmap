@@ -2,6 +2,7 @@
 // and the live socket that tells this phone when the other one changed something.
 
 import { shrinkPhoto, uid, timezone } from './util.js';
+import * as E from './e2e.js';
 
 const DB_NAME = 'heartmap';
 let dbp = null;
@@ -96,7 +97,8 @@ const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol ==
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 export async function api(method, path, body, { raw = false, as = null } = {}) {
-  const headers = {};
+  // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
+  const headers = { 'x-heartmap-e2e': '1' };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
   if (as && as !== state.meId) headers['x-heartmap-as'] = as;
   let payload = body;
@@ -163,8 +165,9 @@ export async function createSpace({ myName, names, local = [] }) {
 }
 /** A sign-back-in link asks to sign this device in as that person. Someone in the space approves it first. */
 export async function rejoin(code) {
-  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/rejoin`, { label: deviceLabel() });
-  return savePending({ ...r, kind: 'rejoin' });
+  const d = await deviceKeys();
+  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/rejoin`, { label: deviceLabel(), pub: d.pub });
+  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'rejoin' });
 }
 // A request waiting for approval survives a reload: it lives in localStorage until it's settled.
 const PENDING = 'heartmap-pending';
@@ -179,6 +182,11 @@ export async function checkPending() {
   if (r.status === 'pending') return 'pending';
   dropPending();
   if (r.status !== 'approved') return r.status === 'done' ? 'expired' : r.status;
+  // A private space's key, wrapped for this device by the phone that let it in.
+  if (r.key?.wrapped) {
+    const d = await deviceKeys();
+    if (d.pub === r.key.pub) pendingKey = await E.unwrap(r.key.wrapped, d.privateKey, d.pub).catch(() => null);
+  }
   if (p.kind === 'rejoin') {
     Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
     await useAccount(r);
@@ -187,7 +195,15 @@ export async function checkPending() {
   return 'approved';
 }
 export async function answerRequest(id, approve) {
-  await api('POST', `/api/spaces/${state.spaceId}/requests/${id}`, { approve });
+  const req = requests().find((x) => x.id === id);
+  let wrapped;
+  if (approve && req?.pub) {
+    // The number shown is worked out here from the device's key, so a key swapped on the way would not match.
+    if (await E.pubCheck(req.pub) !== String(req.check)) throw new Error('The numbers don\u2019t match. Don\u2019t let this device in.');
+    const key = isPrivate() ? await spaceKey() : null;
+    if (key) wrapped = await E.wrapFor(key, req.pub);
+  }
+  await api('POST', `/api/spaces/${state.spaceId}/requests/${id}`, { approve, wrapped });
   await sync();
 }
 /** Marks photos to hide (or show) when presenting, for everyone in the space. */
@@ -201,8 +217,9 @@ export const requests = () => (state.requests || []).filter((r) => r.expires_at 
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
 export async function acceptInvite(code) {
   await newAccount();
-  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel() });
-  return savePending({ ...r, kind: 'invite' });
+  const d = await deviceKeys();
+  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel(), pub: d.pub });
+  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite' });
 }
 
 // ---------- sync ----------
@@ -216,7 +233,15 @@ export function sync() {
     state.syncing = true; emit('net');
     try {
       const pendingIds = new Set((await outboxAll()).map((o) => o.id));
-      const r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
+      let r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
+      const key = await keyFor(r);
+      // The key just arrived: what came before it was kept locked, so start over.
+      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=0`); }
+      const locked = await openIncoming(r, key);
+      state.locked = locked || (state.rev !== 0 && state.locked);
+      state.hasKey = !!key;
+      state.keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
+      if (key || !r.space.e2e) state.keyRequest = null;
       if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; state.notes = {}; }
       state.edits ??= {}; state.comments ??= {}; state.notes ??= {};
       state.space = r.space;
@@ -231,6 +256,7 @@ export function sync() {
       state.rev = r.rev;
       persist();
       emit('change');
+      convertSoon();
     } catch (e) {
       if (e.status === 403) { dropSpace(); emit('removed'); loadMe().catch(() => {}); }
     } finally {
@@ -259,7 +285,8 @@ export function flush() {
     try {
       for (const op of await outboxAll()) {
         try {
-          await send(op);
+          // 409: the space may have just turned private (or back): learn that and try once more.
+          await send(op).catch(async (e) => { if (e.status !== 409) throw e; await sync(); return send(op); });
         } catch (e) {
           if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
           emit('error', `Couldn't save a change: ${e.message}`);
@@ -282,6 +309,7 @@ export function flush() {
 }
 
 async function send(op) {
+  op = await sealOut(op);
   const base = `/api/spaces/${op.space}`;
   const o = { as: op.as };
   if (op.type === 'moment') return api('PUT', `${base}/moments/${op.id}`, op.body, o);
@@ -306,14 +334,15 @@ async function send(op) {
   }
 }
 
+const momentBody = (m) => ({
+  kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
+  starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
+  favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private, discreet: !!m.discreet,
+  postponed: m.kind === 'plan' && !!m.postponed,
+});
 export async function saveMoment(m) {
   const id = m.id || uid();
-  const body = {
-    kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
-    starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
-    favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private, discreet: !!m.discreet,
-    postponed: m.kind === 'plan' && !!m.postponed,
-  };
+  const body = momentBody(m);
   const old = state.moments[id];
   state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || actingId(), deleted: false, pending: true };
   await queue({ type: 'moment', space: state.spaceId, id, body });
@@ -376,7 +405,8 @@ export function photoUrl(p, size = 't') {
       res = await api('GET', photoKey(p.id, size), undefined, { raw: true });
       if (cache) await cache.put(API + photoKey(p.id, size), res.clone()).catch(() => {});
     }
-    const url = URL.createObjectURL(await res.blob());
+    const bytes = await E.openBytes(await spaceKey(), await res.arrayBuffer());
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
     localBlobs.set(k, url);
     return url;
   })().catch(async () => {
@@ -417,6 +447,7 @@ export function connectLive() {
 let signingOut = false;
 /** Forgets this space on this device: its copy, unsent changes and cached photos. */
 function dropSpace() {
+  if (state.spaceId) { keys.delete(state.spaceId); tx('kv', 'readwrite', (s) => s.delete(`e2e:${state.spaceId}`)).catch(() => {}); }
   Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, pending: 0 });
   tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
   globalThis.caches?.delete('heartmap-photos').catch(() => {});
@@ -461,4 +492,204 @@ export async function signOutHere() {
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
   location.replace('/');
+}
+
+// ---------- private spaces (end-to-end) ----------
+// The space key lives in IndexedDB on this device only. Rows are opened as they arrive and kept open here, so the
+// rest of the app never sees encrypted text; they are sealed again only on the way out (send).
+
+const keys = new Map();
+let pendingKey = null; // handed over with a join approval; kept once the space's key_check matches
+export async function spaceKey(id = state.spaceId) {
+  if (!id) return null;
+  if (keys.has(id)) return keys.get(id);
+  const k = (await kvGet(`e2e:${id}`).catch(() => null)) || null;
+  if (k) keys.set(id, k);
+  return k;
+}
+async function saveKey(id, key) { keys.set(id, key); await kvSet(`e2e:${id}`, key); }
+async function deviceKeys() {
+  let d = await kvGet('device-ecdh').catch(() => null);
+  if (!d) { d = await E.newDeviceKeys(); await kvSet('device-ecdh', d); }
+  return d;
+}
+export const isPrivate = () => !!state.space?.e2e;
+/** This device can read the space: it isn't private, or it has the key. */
+export const canRead = () => !isPrivate() || !!state.hasKey;
+
+/** The space key for a sync result: the one kept here, or one handed over that matches the space's key check. */
+async function keyFor(r) {
+  let key = await spaceKey();
+  const check = r.space?.key_check;
+  if (key || !check) return key;
+  const found = [];
+  if (pendingKey) found.push(pendingKey);
+  if (r.my_key?.wrapped) {
+    const d = await deviceKeys();
+    if (d.pub === r.my_key.pub) found.push(await E.unwrap(r.my_key.wrapped, d.privateKey, d.pub).catch(() => null));
+  }
+  for (const k of found) {
+    if (k && await E.keyCheck(k) === check) { await saveKey(state.spaceId, k); pendingKey = null; return k; }
+  }
+  return null;
+}
+
+const LOCKED = '🔒 Locked on this device';
+const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
+/** Opens encrypted rows in a sync result in place. Rows this device can't open yet get a placeholder. True if any. */
+async function openIncoming(r, key) {
+  let locked = false;
+  const open = async (kind, row) => {
+    if (row.deleted) return row;
+    const first = E.PACKED[kind][0];
+    const e2e = E.isE2E(row[first]);
+    const o = await E.openRow(key, kind, row);
+    if (o) return { ...o, e2e };
+    locked = true;
+    return { ...row, [first]: LOCKED, locked: true, e2e };
+  };
+  r.moments = await Promise.all((r.moments || []).map((m) => open('moment', m)));
+  r.comments = await Promise.all((r.comments || []).map((c) => open('comment', c)));
+  r.notes = await Promise.all((r.notes || []).map((n) => open('note', n)));
+  // Edit history keeps the old and new encrypted title blobs; this turns them back into field changes.
+  r.edits = await Promise.all((r.edits || []).map(async (e) => {
+    const t = e.changes?.title;
+    if (!t || !(E.isE2E(t[0]) || E.isE2E(t[1]))) return e;
+    const unpack = (v) => (E.isE2E(v) ? E.openRow(key, 'moment', { title: v }) : { title: v });
+    const [a, b] = await Promise.all(t.map(unpack));
+    const changes = { ...e.changes };
+    delete changes.title;
+    if (a && b) {
+      for (const f of ['title', 'place_name', 'note']) if ((a[f] ?? null) !== (b[f] ?? null)) changes[f] = [clip(a[f] ?? null), clip(b[f] ?? null)];
+      if (!changes.place_name && (a.lat !== b.lat || a.lng !== b.lng)) changes.pin = [a.lat != null, b.lat != null];
+    }
+    return { ...e, changes };
+  }));
+  return locked;
+}
+
+/** A change about to be sent, sealed if the space is private. Without the key it waits in the outbox. */
+async function sealOut(op) {
+  if (!isPrivate() || !['moment', 'comment', 'note', 'photo'].includes(op.type)) return op;
+  const key = await spaceKey();
+  if (!key) throw new ApiError(0, 'This device needs the key for this private space first.');
+  if (op.type === 'photo') {
+    const seal = async (b) => new Blob([await E.sealBytes(key, await b.arrayBuffer())], { type: 'application/octet-stream' });
+    return { ...op, full: await seal(op.full), thumb: await seal(op.thumb) };
+  }
+  return { ...op, body: await E.sealRow(key, op.type, op.body) };
+}
+
+/** Asks (or stops asking) to make the space private, or to turn Private off. Everyone who joined has to agree. */
+export async function votePrivacy(want) { await api('POST', `/api/spaces/${state.spaceId}/privacy`, { want }); await sync(); }
+export async function declinePrivacy() { await api('DELETE', `/api/spaces/${state.spaceId}/privacy`); await sync(); }
+/** Once everyone agreed: makes the key here, then turns Private on. Returns the recovery key to show. */
+export async function startPrivate() {
+  const key = await E.newSpaceKey();
+  await saveKey(state.spaceId, key); // kept first, so the key can't be lost between the server saying yes and here
+  try {
+    await api('POST', `/api/spaces/${state.spaceId}/privacy/start`, { key_check: await E.keyCheck(key) });
+  } catch (e) {
+    keys.delete(state.spaceId);
+    await tx('kv', 'readwrite', (s) => s.delete(`e2e:${state.spaceId}`)).catch(() => {});
+    throw e;
+  }
+  await sync();
+  return E.recoveryCode(key);
+}
+export async function stopPrivate() { await api('POST', `/api/spaces/${state.spaceId}/privacy/stop`); await sync(); }
+export async function recoveryKey() { const k = await spaceKey(); return k ? E.recoveryCode(k) : null; }
+export async function useRecoveryKey(code) {
+  const k = await E.fromRecoveryCode(code);
+  if (await E.keyCheck(k) !== state.space?.key_check) throw new Error('That recovery key isn\u2019t for this space.');
+  await saveKey(state.spaceId, k);
+  state.rev = 0;
+  await sync();
+}
+/** Asks the other devices in the space for the key. Returns { id, check }: the 6-digit number to compare. */
+export async function askForKey() {
+  const d = await deviceKeys();
+  const r = await api('POST', `/api/spaces/${state.spaceId}/privacy/keys`, { pub: d.pub });
+  state.keyRequest = { id: r.id, check: await E.pubCheck(d.pub, 6) };
+  emit('change');
+  await sync();
+  return state.keyRequest;
+}
+export const keyRequests = () => state.keyRequests || [];
+export async function answerKeyRequest(id, approve) {
+  const k = keyRequests().find((x) => x.id === id);
+  const key = await spaceKey();
+  if (approve && (!k || !key)) throw new Error('This device can\u2019t hand over the key.');
+  await api('POST', `/api/spaces/${state.spaceId}/privacy/keys/${id}`, approve ? { wrapped: await E.wrapFor(key, k.pub) } : { deny: true });
+  await sync();
+}
+
+/** The export file, with a private space's text opened here first. */
+export async function exportFile() {
+  const file = await api('GET', `/api/spaces/${state.spaceId}/export`);
+  const key = await spaceKey();
+  if (!key) return file;
+  const open = async (kind, v) => (E.isE2E(v) ? E.openRow(key, kind, { [E.PACKED[kind][0]]: v }) : null);
+  for (const m of file.moments || []) {
+    const o = await open('moment', m.title);
+    if (o) {
+      m.title = o.title;
+      if (o.place_name) m.place = o.place_name; else delete m.place;
+      if (o.lat != null) { m.lat = o.lat; m.lng = o.lng; }
+      if (o.note) m.note = o.note;
+    }
+    for (const c of m.comments || []) { const oc = await open('comment', c.text); if (oc) c.text = oc.body; }
+  }
+  for (const n of [...(file.little_things || []), ...(file.gift_ideas || [])]) {
+    const o = await open('note', n.text);
+    if (o) { n.text = o.body; if (o.label) n.label = o.label; }
+  }
+  return file;
+}
+
+// Changing over: after Private is turned on (or off), each device re-saves the rows it can see that are still the
+// other way, a batch at a time. Rows only someone else can see (their gift ideas, private moments they were at)
+// change over when their device next opens Heartmap.
+let converting = null, convertTimer = null, convertFailed = 0;
+function convertSoon() { clearTimeout(convertTimer); convertTimer = setTimeout(() => convert().catch(() => {}), 800); }
+async function convert() {
+  if (converting || !state.space?.unconverted || state.pending || !state.online || Date.now() - convertFailed < 60e3) return;
+  const on = isPrivate();
+  const key = await spaceKey();
+  if (!key) return;
+  const space = state.spaceId, base = `/api/spaces/${space}`;
+  const todo = (row) => row && !row.deleted && !row.locked && !row.pending && !!row.e2e !== on;
+  const out = (kind, body) => (on ? E.sealRow(key, kind, body) : body);
+  let n = 0;
+  converting = (async () => {
+    for (const m of Object.values(state.moments).filter(todo)) {
+      if (n++ >= 40 || state.spaceId !== space) return;
+      await api('PUT', `${base}/moments/${m.id}`, { ...(await out('moment', momentBody(m))), reseal: true });
+      m.e2e = on;
+    }
+    for (const c of Object.values(state.comments).filter(todo)) {
+      if (n++ >= 40 || state.spaceId !== space) return;
+      await api('PUT', `${base}/comments/${c.id}`, { ...(await out('comment', { moment_id: c.moment_id, body: c.body })), reseal: true });
+      c.e2e = on;
+    }
+    for (const x of Object.values(state.notes).filter(todo)) {
+      if (n++ >= 40 || state.spaceId !== space) return;
+      await api('PUT', `${base}/notes/${x.id}`, { ...(await out('note', { kind: x.kind, about: x.about, label: x.label, body: x.body, done: x.done })), reseal: true });
+      x.e2e = on;
+    }
+    for (const p of Object.values(state.photos).filter((p) => p.stored && todo(p))) {
+      if (n++ >= 40 || state.spaceId !== space) return;
+      const get = async (size) => E.openBytes(key, await (await api('GET', photoKey(p.id, size), undefined, { raw: true })).arrayBuffer());
+      const [full, thumb] = await Promise.all([get('f'), get('t')]);
+      const blob = async (b) => (on ? new Blob([await E.sealBytes(key, b)], { type: 'application/octet-stream' }) : new Blob([b], { type: 'image/jpeg' }));
+      const f = new FormData();
+      for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (p[k] != null) f.set(k, p[k]);
+      f.set('full', await blob(full), 'photo.jpg');
+      f.set('thumb', await blob(thumb), 'thumb.jpg');
+      f.set('reseal', '1');
+      await api('POST', `${base}/photos`, f);
+      p.e2e = on;
+    }
+  })().catch((e) => { console.warn('changing over', e); convertFailed = Date.now(); n = 0; }).finally(() => { converting = null; if (n) sync(); });
+  return converting;
 }

@@ -39,7 +39,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null };
+const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null, recovery: null };
 
 // ---------- routing ----------
 
@@ -311,7 +311,7 @@ function viewHome() {
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${S.requests().map(requestCard).join('')}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
+    ${S.requests().map(requestCard).join('')}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -711,6 +711,119 @@ function removeButton(p) {
   return `<button type="button" class="btn danger" data-act="propose-remove" data-id="${esc(p.id)}">${rule === 'creator' ? 'Remove' : 'Ask to remove'} ${esc(p.display_name)}</button>`;
 }
 
+
+// ---------- private space (end-to-end) ----------
+
+const PRIVATE_WHAT = 'Photos, moment titles, places, notes, comments, little things and gift ideas are locked with a key that only your devices have. Not even Heartmap can see them.';
+const votersNow = () => S.people().filter((p) => p.joined && !p.local);
+function voteStatus(votes) {
+  const agreed = votes.map((v) => v.voter);
+  const left = votersNow().filter((p) => !agreed.includes(p.id));
+  return left.length ? `Waiting for ${esc(left.map((p) => (p.id === S.state.meId ? 'you' : p.display_name)).join(', '))}.` : 'Everyone agreed.';
+}
+/** Home: a vote to answer, the step after everyone agreed, a key to hand over, or this device waiting for the key. */
+function privacyCards() {
+  const sp = S.state.space;
+  if (!sp) return '';
+  const votes = sp.votes || [];
+  const out = [];
+  if (sp.e2e_ready === 'on') {
+    out.push(`<div class="card lav"><p class="eyebrow" style="color:var(--lav-ink)">Private space</p><h3>Everyone agreed to make this space private</h3>
+      <p class="small">Set it up here: this device makes the key and shows you a recovery key to save. Then each device locks what it can see.</p>
+      <button class="btn primary" data-act="privacy-start">Set up Private</button></div>`);
+  } else if (sp.e2e_ready === 'off') {
+    out.push(`<div class="card lav"><p class="eyebrow" style="color:var(--lav-ink)">Private space</p><h3>Everyone agreed to turn Private off</h3>
+      <p class="small">Your devices will unlock everything so Heartmap can sync and recover it again.</p>
+      <button class="btn primary" data-act="privacy-stop">Turn Private off</button></div>`);
+  } else if (votes.length && !votes.some((v) => v.voter === S.state.meId)) {
+    const on = votes[0].want === 'on';
+    out.push(`<div class="card lav"><p class="eyebrow" style="color:var(--lav-ink)">Vote</p>
+      <h3>${esc(nameOf(votes[0].voter))} wants to ${on ? 'make this space private' : 'turn Private off'}</h3>
+      <p class="small">${on ? `${PRIVATE_WHAT} If every device and the recovery key are lost, they're gone for good.` : 'Heartmap would be able to see and recover your photos and words again.'} Everyone has to agree. ${voteStatus(votes)}</p>
+      <div class="row"><button class="btn primary grow" data-act="privacy-agree" data-want="${on ? 'on' : 'off'}">Agree</button>
+        <button class="btn ghost" data-act="privacy-decline">No thanks</button></div></div>`);
+  }
+  if (S.isPrivate() && !S.state.hasKey) out.push(needKeyCard());
+  if (S.state.hasKey) for (const k of S.keyRequests()) {
+    const p = S.state.people[k.person];
+    out.push(`<div class="card pink"><p class="eyebrow">Key</p><h3>${esc(p ? (k.person === S.state.meId ? 'Your' : `${p.display_name}'s`) : 'A')} ${esc(k.label || 'device')} needs the key</h3>
+      <p class="small">Only hand it over if ${k.person === S.state.meId ? 'that is your device' : `${esc(p?.display_name || 'they')} asked`} and its screen shows <b>${esc(k.check)}</b>.</p>
+      <div class="row"><button class="btn primary grow" data-act="key-approve" data-id="${esc(k.id)}">Hand over the key</button>
+        <button class="btn ghost" data-act="key-deny" data-id="${esc(k.id)}">Not them</button></div></div>`);
+  }
+  return out.join('');
+}
+function needKeyCard() {
+  const k = S.state.keyRequest;
+  return `<div class="card lav" id="need-key"><p class="eyebrow" style="color:var(--lav-ink)">Private space 🔒</p><h3>This device needs the key</h3>
+    ${k ? `<p class="small">Open Heartmap on a device that has it. Hand it over there only if it shows</p><p class="code" aria-label="Check number">${esc(k.check)}</p>`
+    : '<p class="small">Everything stays locked here until another device in the space hands over the key, or you type the recovery key.</p><button class="btn primary" data-act="key-ask">Ask another device</button>'}
+    <button class="btn quiet" data-act="recovery-use" style="align-self:flex-start">Use the recovery key</button>
+    <form data-form="recovery" hidden class="col"><label class="f">Recovery key<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-…"></label>
+      <p class="err" role="alert"></p><button class="btn primary">Unlock</button></form></div>`;
+}
+/** Us: what Private means, and the way in or out of it. */
+function privacyCard() {
+  const sp = S.state.space || {};
+  const votes = sp.votes || [];
+  const mine = votes.some((v) => v.voter === S.state.meId);
+  const rec = ui.recovery ? `<div class="card lav"><p class="small"><b>Recovery key.</b> Save it somewhere safe, like a password manager, or print it. With it, any device that's back in this space can unlock everything. Anyone with it can too, so keep it private.</p>
+    <p class="code" style="font-size:17px;overflow-wrap:anywhere" aria-label="Recovery key">${esc(ui.recovery)}</p>
+    <div class="chips"><button class="btn ghost" data-act="recovery-copy">Copy</button><button class="btn ghost" data-act="recovery-save">Save as a file</button><button class="btn quiet" data-act="recovery-hide">Done</button></div></div>` : '';
+  if (S.isPrivate()) {
+    return `<div class="card"><h3>Private space 🔒</h3><p class="small muted">${PRIVATE_WHAT} Names, days, kinds of moment and who was there are not locked: Heartmap needs them to sort, remind and decide who sees what. Notifications don't say what a moment is called.</p>
+      ${sp.unconverted ? `<p class="small">Still locking ${plural(sp.unconverted, 'item')}. Each device locks what it can see, so some wait for the others to open Heartmap.</p>` : ''}
+      ${S.state.hasKey ? (ui.recovery ? rec : '<button class="btn ghost" data-act="recovery-show" style="align-self:flex-start">Show the recovery key</button>') : '<p class="small">This device doesn\u2019t have the key yet: see Home.</p>'}
+      ${votes.length ? `<p class="small">${mine ? 'You asked to turn Private off.' : 'Someone asked to turn Private off.'} ${voteStatus(votes)}</p>${mine ? '<button class="btn quiet" data-act="privacy-decline" style="align-self:flex-start">Cancel</button>' : ''}`
+    : '<button class="btn quiet" data-act="privacy-ask" data-want="off" style="align-self:flex-start">Turn Private off…</button>'}</div>`;
+  }
+  return `<div class="card"><h3>Privacy</h3>
+    <p class="small muted"><b>Standard</b> (now): your photos and words are stored encrypted, and Heartmap keeps the key, so your devices sync easily and your story can be recovered.
+    <b>Private</b>: ${PRIVATE_WHAT} The catch: if every device and the recovery key are lost, they can't be recovered by anyone.</p>
+    ${sp.unconverted && S.state.hasKey ? `<p class="small">Unlocking ${plural(sp.unconverted, 'item')} left from Private.</p>` : ''}
+    ${votes.length ? `<p class="small">${mine ? 'You asked to make this space private.' : 'Someone asked to make this space private: see Home.'} ${voteStatus(votes)}</p>${mine ? '<button class="btn quiet" data-act="privacy-decline" style="align-self:flex-start">Cancel</button>' : ''}`
+    : '<button class="btn ghost" data-act="privacy-ask" data-want="on" style="align-self:flex-start">Make this space private…</button>'}
+    ${rec}</div>`;
+}
+async function privacyAct(act, el) {
+  try {
+    switch (act) {
+      case 'privacy-ask': {
+        const on = el.dataset.want === 'on';
+        const others = votersNow().length > 1;
+        if (!confirm(on
+          ? `Make this space private?\n\n${PRIVATE_WHAT}\n\nIf every device and the recovery key are lost, your photos and words can't be recovered, by anyone.${others ? '\n\nEveryone in the space has to agree.' : ''}`
+          : `Turn Private off?\n\nHeartmap will be able to see and recover your photos and words again.${others ? ' Everyone in the space has to agree.' : ''}`)) return;
+        await S.votePrivacy(on ? 'on' : 'off');
+        toast(S.state.space?.e2e_ready ? 'Everyone agreed. Finish it on Home.' : 'Asked. Everyone else has to agree.', 3500);
+        break;
+      }
+      case 'privacy-agree': await S.votePrivacy(el.dataset.want); toast('Agreed'); break;
+      case 'privacy-decline': if (!confirm('Say no? This ends the vote for everyone.')) return; await S.declinePrivacy(); toast('Okay, nothing changes'); break;
+      case 'privacy-start': {
+        el.disabled = true;
+        ui.recovery = await S.startPrivate();
+        toast('This space is private now 🔒', 3500);
+        go('#/us');
+        setTimeout(() => $('[aria-label="Recovery key"]')?.scrollIntoView({ block: 'center' }), 300);
+        break;
+      }
+      case 'privacy-stop': el.disabled = true; await S.stopPrivate(); toast('Private is off. Your devices are unlocking everything.', 3500); break;
+      case 'key-ask': await S.askForKey(); break;
+      case 'key-approve': case 'key-deny': await S.answerKeyRequest(el.dataset.id, act === 'key-approve'); toast(act === 'key-approve' ? 'Key handed over' : 'Turned away'); break;
+      case 'recovery-use': { const f = $('form[data-form="recovery"]'); if (f) { f.hidden = false; $('input', f).focus(); } return; }
+      case 'recovery-show': ui.recovery = await S.recoveryKey(); renderTab(); $('[aria-label="Recovery key"]')?.scrollIntoView({ block: 'center' }); return;
+      case 'recovery-hide': ui.recovery = null; break;
+      case 'recovery-copy': try { await navigator.clipboard.writeText(ui.recovery); toast('Copied'); } catch { prompt('Copy your recovery key', ui.recovery); } return;
+      case 'recovery-save':
+        await saveFile(new Blob([`Heartmap recovery key for ${S.state.space?.name || 'your space'}\n\n${ui.recovery}\n\nWith this key, a device that is back in the space can unlock its photos and words. Keep it private.\n`], { type: 'text/plain' }),
+          'heartmap-recovery-key.txt', 'Heartmap recovery key');
+        return;
+    }
+  } catch (err) { toast(err.message); }
+  renderTab();
+}
+
 // ---------- Us ----------
 
 function viewUs() {
@@ -743,6 +856,7 @@ function viewUs() {
         ? `<div class="row">${avatar(p)}<p class="code grow" style="font-size:20px" aria-label="Sign-in code for ${esc(p.display_name)}">${esc(fmtCode(ui.signin[p.id]))}</p><button class="btn primary" data-act="share-rejoin" data-id="${esc(p.id)}">Share</button></div>`
         : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(p.id)}">${avatar(p)} Sign-in link for ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
     ${circleRulesCard()}
+    ${privacyCard()}
     <div class="card"><h3>Notifications</h3>
       ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
@@ -1388,6 +1502,9 @@ document.addEventListener('click', async (e) => {
       if (lockOn() && !(await lockScreen({ cancelable: true, title: 'Passcode to stop presenting' }))) break;
       S.setPresenting(false); toast('Everything is back'); break;
     }
+    case 'privacy-ask': case 'privacy-agree': case 'privacy-decline': case 'privacy-start': case 'privacy-stop': case 'key-ask': case 'key-approve': case 'key-deny':
+    case 'recovery-use': case 'recovery-show': case 'recovery-hide': case 'recovery-copy': case 'recovery-save':
+      await privacyAct(act, el); break;
     case 'req-approve': case 'req-deny':
       try { await S.answerRequest(el.dataset.id, act === 'req-approve'); toast(act === 'req-approve' ? 'Let in ♥' : 'Turned away'); } catch (err) { toast(err.message); }
       break;
@@ -1545,8 +1662,8 @@ document.addEventListener('click', async (e) => {
     case 'export': {
       el.disabled = true;
       try {
-        const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/export`, undefined, { raw: true });
-        await saveFile(new Blob([await r.blob()], { type: 'application/json' }), `heartmap-${today()}.json`, 'Heartmap export');
+        const file = await S.exportFile();
+        await saveFile(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }), `heartmap-${today()}.json`, 'Heartmap export');
       } catch (err) { toast(err.message || 'Could not export.'); }
       el.disabled = false;
       break;
@@ -1638,6 +1755,7 @@ document.addEventListener('submit', async (e) => {
   try {
     if (btn) btn.disabled = true;
     if (kind === 'moment') await saveForm();
+    if (kind === 'recovery') { await S.useRecoveryKey(String(d.get('code') || '')); toast('Unlocked 🔓'); renderTab(); return; }
     if (kind === 'create') {
       const myName = String(d.get('me') || '').trim();
       const names = d.getAll('other').map((x) => String(x).trim()).filter(Boolean);

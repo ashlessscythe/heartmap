@@ -19,6 +19,27 @@ const REQUEST_TTL = 60 * 60e3;
 const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const NOTE_KINDS = ['thing', 'gift'];
+// Private spaces: text a phone encrypted ('e2e1:' + base64) is stored and passed on, never read. Photos arrive as
+// encrypted bytes (application/octet-stream). See public/js/e2e.js for the phone's side.
+const E2E_RE = /^e2e1:[A-Za-z0-9+/]+=*$/;
+const E2E_MAX = 16000;
+export const isE2E = (v) => typeof v === 'string' && v.startsWith('e2e1:');
+const PRIVATE_NOW = 'This space is private now. Update Heartmap to keep writing here.';
+const NOT_PRIVATE = 'This space is not private any more. Refresh and try again.';
+/** Encrypted text when the space is private, plain text when it isn't; the wrong one is refused. */
+function cleanOr(v, e2e, max) {
+  if (e2e) {
+    if (!isE2E(v)) fail(409, PRIVATE_NOW);
+    if (v.length > E2E_MAX || !E2E_RE.test(v)) fail(400, 'That encrypted text is malformed.');
+    return v;
+  }
+  if (isE2E(v)) fail(409, NOT_PRIVATE);
+  return cleanText(v, max);
+}
+/** What an older app (that can't decrypt) shows in place of encrypted text. */
+const LOCKED = '🔒 Update Heartmap to see this';
+const PUB_RE = /^[A-Za-z0-9+/]{80,100}=*$/; // a raw P-256 public key (65 bytes), base64
+const VOTE_TTL_PRIVACY = 7 * 86400e3;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
 /** Quick sends beside "Send a tap": what the other phone shows. */
@@ -43,6 +64,11 @@ export const randomToken = (n = 32) => b64u(crypto.getRandomValues(new Uint8Arra
 export async function sha256(s) {
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s)));
   return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+/** The check number both screens show for a device's public key: 4 digits for joining, 6 for handing over a key. */
+export async function pubCheck(pub, digits = 4) {
+  const n = new DataView((await crypto.subtle.digest('SHA-256', te.encode(pub))).slice(0, 4)).getUint32(0);
+  return String(digits === 4 ? 1000 + (n % 9000) : 100000 + (n % 900000));
 }
 /** Random code from CODE_ALPHABET, every letter equally likely (bytes past the last whole multiple are redrawn). */
 export function makeCode(len = 8) {
@@ -71,7 +97,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '12';
+const SCHEMA_VERSION = '13';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -249,7 +275,7 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
       if (date !== m.starts_at.slice(0, 10) || hour !== 8) continue;
       const time = m.starts_at.slice(11, 16);
       sent += await notify(env, [p.account_id], {
-        id: `remind:${m.id}`, space_id: m.space_id, kind: 'reminder', title: `Today: ${m.title}`,
+        id: `remind:${m.id}`, space_id: m.space_id, kind: 'reminder', title: isE2E(m.title) ? 'Something planned for today ♥' : `Today: ${m.title}`,
         body: [time && `at ${time}`, m.place_name].filter(Boolean).join(' · ') || 'Have a lovely time.',
       }, fetchImpl);
     }
@@ -269,7 +295,7 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
       if (hour !== 8 || years < 1 || date.slice(5) !== md) continue;
       sent += await notify(env, [p.account_id], {
         id: `remind:${m.id}:${date.slice(0, 4)}`, space_id: m.space_id, kind: 'reminder', title: 'Happy anniversary ♥',
-        body: `${years === 1 ? '1 year' : `${years} years`} since ${m.title}`,
+        body: `${years === 1 ? '1 year' : `${years} years`} ${isE2E(m.title) ? 'today' : `since ${m.title}`}`,
       }, fetchImpl);
     }
   }
@@ -294,7 +320,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -348,6 +374,8 @@ async function removePerson(env, ctx, space, p, how, by) {
     q(env, 'UPDATE people SET account_id = NULL, gone = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
+    q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
+    q(env, 'DELETE FROM key_requests WHERE space_id = ? AND person_id = ?', space, p.id),
     // Gift ideas were only ever theirs to see: nobody can read them now, so they go.
     q(env, "DELETE FROM notes WHERE space_id = ? AND author = ? AND kind = 'gift'", space, p.id),
     reshape(env, space),
@@ -361,6 +389,7 @@ async function removePerson(env, ctx, space, p, how, by) {
     await notify(env, rest, { space_id: space, kind: 'removed', title: `${p.display_name} was removed from ${s.name}`, body: how }, fetch, ctx);
   }
   await settleVotes(env, ctx, space);
+  await settlePrivacy(env, space);
   return rev;
 }
 /** Fewer voters can mean a vote already has enough: carry those out. */
@@ -409,15 +438,16 @@ space, except || '', mid)).map((r) => r.account_id);
 
 // ---------- moments and photos ----------
 
-function cleanMoment(b, people) {
+function cleanMoment(b, people, e2e = false) {
   const kind = KINDS.includes(b.kind) ? b.kind : fail(400, 'Pick a kind of moment.');
-  const title = cleanText(b.title, LIMITS.title) || fail(400, 'Give it a title.');
+  // In a private space the title carries the title, place, pin and note, encrypted together.
+  const title = cleanOr(b.title, e2e, LIMITS.title) || fail(400, 'Give it a title.');
   const starts = typeof b.starts_at === 'string' ? b.starts_at : '';
   const m = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d))?$/.exec(starts);
   if (!m || !validDate(m[1])) fail(400, 'Pick a day.');
   const ends = b.ends_at ? String(b.ends_at) : null;
   if (ends && (!validDate(ends) || ends < m[1])) fail(400, 'The end day must be on or after the start.');
-  let lat = b.lat ?? null, lng = b.lng ?? null;
+  let lat = e2e ? null : b.lat ?? null, lng = e2e ? null : b.lng ?? null;
   if (lat != null || lng != null) {
     if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) fail(400, 'That place has a bad position.');
   }
@@ -425,7 +455,7 @@ function cleanMoment(b, people) {
   const withIds = [...new Set(Array.isArray(b.with) ? b.with : [])].filter((id) => ids.has(id));
   return {
     kind, title, starts_at: starts, ends_at: ends, lat, lng,
-    place_name: cleanText(b.place_name, LIMITS.place), note: cleanText(b.note, LIMITS.note),
+    place_name: e2e ? null : cleanText(b.place_name, LIMITS.place), note: e2e ? null : cleanText(b.note, LIMITS.note),
     sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
     yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private ? 1 : 0, discreet: b.discreet ? 1 : 0,
     postponed: kind === 'plan' && b.postponed ? 1 : 0,
@@ -433,7 +463,7 @@ function cleanMoment(b, people) {
 }
 
 const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'discreet', 'postponed'];
-const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
+const clip = (v) => (typeof v === 'string' && v.length > 200 && !isE2E(v) ? v.slice(0, 199) + '…' : v);
 /** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
 export function diffMoment(old, m) {
   const out = {};
@@ -451,30 +481,34 @@ const logEdit = async (env, space, mid, person, action, changes, at, rev) =>
   q(env, 'INSERT INTO moment_edits (id, space_id, moment_id, person_id, action, changes, at, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     uid(), space, mid, person, action, (await seal(env, 'moment_edits', { changes: JSON.stringify(changes) })).changes, at, rev);
 
-async function saveMoment(env, space, me, mid, b, actor = me) {
+async function saveMoment(env, space, me, mid, b, actor = me, e2e = false) {
   if (!ID.test(mid)) fail(400, 'Bad id.');
   const people = await all(env, 'SELECT id FROM people WHERE space_id = ? AND deleted = 0', space);
-  const m = cleanMoment(b, people);
+  const m = cleanMoment(b, people, e2e);
   const existing = await first(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids
     FROM moments m WHERE m.id = ?`, mid);
   await open(env, 'moments', existing);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
   if (existing && !existing.deleted && !(await visibleMoment(env, space, me.id, mid))) fail(404, 'No such moment.');
+  // Another phone already changed this one over: nothing to do.
+  if (b.reseal && existing && !existing.deleted && !!existing.e2e === e2e) return existing.rev;
   // You can't hide a moment from yourself: whoever makes it private stays on it.
   if (m.private && !m.with.includes(me.id) && (existing?.written_by || me.id) !== me.id) m.with.push(me.id);
+  // Re-saving a moment locked (or unlocked) for a private space changing over isn't an edit: no history line.
+  const reseal = !!b.reseal && existing && !existing.deleted && !!existing.e2e !== e2e;
   const changes = existing && !existing.deleted ? diffMoment(existing, m) : null;
   if (changes && !Object.keys(changes).length) return existing.rev; // nothing changed: no rev, no log line
   const rev = await bump(env, space);
   const now = Date.now();
   const t = await seal(env, 'moments', m);
   await env.DB.batch([
-    await logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', changes || {}, now, rev),
-    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, postponed, written_by, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    ...(reseal ? [] : [await logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', changes || {}, now, rev)]),
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, postponed, written_by, e2e, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
         lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
-        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, discreet = excluded.discreet, postponed = excluded.postponed, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    mid, space, m.kind, t.title, t.place_name, t.lat, t.lng, m.starts_at, m.ends_at, m.sticker, t.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, existing?.written_by || actor.id, rev, now),
+        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, discreet = excluded.discreet, postponed = excluded.postponed, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, t.title, t.place_name, t.lat, t.lng, m.starts_at, m.ends_at, m.sticker, t.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, existing?.written_by || actor.id, e2e ? 1 : 0, rev, now),
     q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
     ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
     // Who can see it may have changed: send its photos and comments again so phones add or drop them.
@@ -502,18 +536,20 @@ async function deleteMoment(env, space, me, mid) {
 }
 
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
-async function savePhoto(env, space, me, request, actor = me) {
+async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
   const form = await request.formData();
   const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || '');
   if (!ID.test(id) || !ID.test(moment)) fail(400, 'Bad id.');
   const full = form.get('full'), thumb = form.get('thumb');
   for (const [f, max] of [[full, 5e6], [thumb, 8e5]]) {
-    if (!f || typeof f === 'string' || !PHOTO_TYPES.includes(f.type) || f.size > max) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
+    if (f && typeof f !== 'string' && e2e !== (f.type === 'application/octet-stream')) fail(409, e2e ? PRIVATE_NOW : NOT_PRIVATE);
+    if (!f || typeof f === 'string' || !(e2e || PHOTO_TYPES.includes(f.type)) || f.size > max) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
   }
   if (!(await visibleMoment(env, space, me.id, moment))) fail(404, 'That moment is gone.');
-  const existing = await first(env, 'SELECT space_id FROM photos WHERE id = ?', id);
+  const existing = await first(env, 'SELECT space_id, e2e, deleted FROM photos WHERE id = ?', id);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
+  if (form.get('reseal') && existing && !existing.deleted && !!existing.e2e === e2e) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
   const key = `s/${space}/${id}.jpg`;
   const f = await sealBytes(env, await full.arrayBuffer()), t = await sealBytes(env, await thumb.arrayBuffer());
   await env.PHOTOS.put(key, f.data, { httpMetadata: { contentType: full.type }, customMetadata: f.meta });
@@ -522,26 +558,37 @@ async function savePhoto(env, space, me, request, actor = me) {
   const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, sealed, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, sealed = excluded.sealed, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    id, space, moment, key, int('width'), int('height'), taken, f.meta ? 1 : 0, rev, Date.now()),
+    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, sealed, e2e, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, sealed = excluded.sealed, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    id, space, moment, key, int('width'), int('height'), taken, f.meta ? 1 : 0, e2e ? 1 : 0, rev, Date.now()),
     ...(existing ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
   ]);
   return rev;
 }
 
-async function syncSince(env, space, since, me) {
+async function syncSince(env, space, since, me, { device = '', e2eClient = true } = {}) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
-  const s = await first(env, 'SELECT id, name, shape, long_distance, remove_rule, rev, created_at FROM spaces WHERE id = ?', space);
+  const s = await first(env, 'SELECT id, name, shape, long_distance, remove_rule, e2e, key_check, e2e_ready, rev, created_at FROM spaces WHERE id = ?', space);
+  const [votes, keyRequests, myKey, left] = await Promise.all([
+    all(env, 'SELECT voter, want, at FROM privacy_votes WHERE space_id = ? AND at > ? ORDER BY at', space, Date.now() - VOTE_TTL_PRIVACY),
+    s.e2e ? all(env, `SELECT id, person_id AS person, label, pub, created_at FROM key_requests WHERE space_id = ? AND status = 'pending'
+      AND device_id != ? AND created_at > ? ORDER BY created_at`, space, device, Date.now() - 7 * 86400e3) : [],
+    first(env, "SELECT pub, wrapped FROM key_requests WHERE space_id = ? AND device_id = ? AND status = 'approved' ORDER BY created_at DESC LIMIT 1", space, device),
+    // Rows still to change over after Private was turned on (or off): each phone does the ones it can see.
+    first(env, `SELECT (SELECT COUNT(*) FROM moments WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
+      + (SELECT COUNT(*) FROM comments WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
+      + (SELECT COUNT(*) FROM notes WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
+      + (SELECT COUNT(*) FROM photos WHERE space_id = ?1 AND deleted = 0 AND r2_key IS NOT NULL AND e2e != ?2) AS n`, space, s.e2e),
+  ]);
   const [creator, removals, requests] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid),
-    all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", created_at, expires_at FROM join_requests
+    all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", pub, created_at, expires_at FROM join_requests
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
   const [people, moments, photos, edits, comments, notes] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
-    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.discreet, p.rev, p.deleted, ${VISIBLE} AS vis
+    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.discreet, p.e2e, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
     all(env, `SELECT e.id, e.moment_id, e.person_id, e.action, e.changes, e.at, e.rev FROM moment_edits e JOIN moments m ON m.id = e.moment_id
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
@@ -553,15 +600,23 @@ async function syncSince(env, space, since, me) {
   ]);
   await Promise.all([openAll(env, 'people', people), openAll(env, 'moments', moments), openAll(env, 'moment_edits', edits),
     openAll(env, 'comments', comments), openAll(env, 'notes', notes)]);
+  if (!e2eClient) {
+    for (const m of moments) if (isE2E(m.title)) m.title = LOCKED;
+    for (const c of comments) if (isE2E(c.body)) c.body = LOCKED;
+    for (const n of notes) if (isE2E(n.body)) n.body = LOCKED;
+    for (const e of edits) if (e.changes?.includes('e2e1:')) e.changes = '{}';
+  }
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
   return {
-    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at },
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at,
+      e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
+    key_requests: keyRequests, my_key: myKey || null,
     removals,
     people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted })),
     moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
-    photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, deleted: !!p.deleted })),
+    photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     requests,
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
     comments: hidden(comments).map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
@@ -670,11 +725,14 @@ async function geo(url, env) {
 // ---------- asking to get in ----------
 
 /** Records a device asking to join or sign back in as person `p`, and asks everyone already in the space. */
-async function askToJoin(env, ctx, space, p, kind, accountId, label) {
-  const id = uid(), secret = randomToken(), check = String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
+async function askToJoin(env, ctx, space, p, kind, accountId, label, pub) {
+  // With a public key (for a private space's key), the check number comes from it, so a swapped key would show a
+  // different number on the approving phone, which works it out for itself.
+  const key = typeof pub === 'string' && PUB_RE.test(pub) ? pub : null;
+  const id = uid(), secret = randomToken(), check = key ? await pubCheck(key) : String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
   const now = Date.now();
-  await run(env, `INSERT INTO join_requests (id, space_id, person_id, kind, account_id, secret_hash, label, check_code, created_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, now, now + REQUEST_TTL);
+  await run(env, `INSERT INTO join_requests (id, space_id, person_id, kind, account_id, secret_hash, label, check_code, pub, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, key, now, now + REQUEST_TTL);
   const rev = await bump(env, space);
   poke(env, ctx, space, { type: 'changed', rev });
   const to = (await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', space)).map((r) => r.account_id);
@@ -684,6 +742,108 @@ async function askToJoin(env, ctx, space, p, kind, accountId, label) {
     body: `Open Heartmap to approve it. Their screen shows ${check}.`,
   }, fetch, ctx);
   return { request: id, secret, check, expires_at: now + REQUEST_TTL };
+}
+
+// ---------- private spaces (end-to-end) ----------
+
+/** Turns a vote into e2e_ready once everyone who joined wants the same thing. Returns the state. */
+async function settlePrivacy(env, space) {
+  const s = await first(env, 'SELECT e2e, e2e_ready FROM spaces WHERE id = ?', space);
+  if (!s) return null;
+  const voters = (await all(env, `SELECT id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL`, space)).map((p) => p.id);
+  const votes = await all(env, 'SELECT voter, want FROM privacy_votes WHERE space_id = ? AND at > ?', space, Date.now() - VOTE_TTL_PRIVACY);
+  const want = s.e2e ? 'off' : 'on';
+  const ready = voters.length > 0 && voters.every((v) => votes.some((x) => x.voter === v && x.want === want));
+  if (ready && s.e2e_ready !== want) await run(env, 'UPDATE spaces SET e2e_ready = ? WHERE id = ?', want, space);
+  return ready ? want : s.e2e_ready;
+}
+
+/**
+ * /privacy        POST {want: 'on'|'off'} votes; DELETE says no (and ends the vote for everyone).
+ * /privacy/start  POST {key_check} once everyone agreed to turn it on: the phone that made the key says so.
+ * /privacy/stop   POST once everyone agreed to turn it off.
+ * /privacy/keys   POST {pub}: this device asks for the key. /privacy/keys/<id> POST {wrapped} or {deny: true}.
+ */
+async function privacyRoute(env, ctx, request, space, person, me, actor, rest, changed) {
+  const method = request.method;
+  if (actor !== person) fail(400, 'Switch back to yourself first.');
+  const s = await first(env, 'SELECT name, e2e, e2e_ready FROM spaces WHERE id = ?', space);
+  if (rest.length === 1 && method === 'POST') {
+    const b = await body(request);
+    const want = s.e2e ? 'off' : 'on';
+    if (b.want !== want) fail(409, s.e2e ? 'This space is already private.' : 'This space is not private.');
+    if (person.local) fail(400, 'Profiles on a phone don\u2019t vote.');
+    await run(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND (at <= ? OR want != ?)', space, Date.now() - VOTE_TTL_PRIVACY, want);
+    const before = await first(env, 'SELECT COUNT(*) AS n FROM privacy_votes WHERE space_id = ?', space);
+    await run(env, 'INSERT OR REPLACE INTO privacy_votes (space_id, voter, want, at) VALUES (?, ?, ?, ?)', space, person.id, want, Date.now());
+    const ready = await settlePrivacy(env, space);
+    const rev = await bump(env, space);
+    if (!before.n && ready !== want) {
+      const to = (await otherAccounts(env, space, me.accountId));
+      await notify(env, to, {
+        space_id: space, kind: 'privacy',
+        title: want === 'on' ? `${person.display_name} wants to make ${s.name} private` : `${person.display_name} wants to turn off Private for ${s.name}`,
+        body: 'Everyone needs to agree within 7 days. Open Heartmap to decide.',
+      }, fetch, ctx);
+    }
+    return changed(rev);
+  }
+  if (rest.length === 1 && method === 'DELETE') {
+    await env.DB.batch([
+      q(env, 'DELETE FROM privacy_votes WHERE space_id = ?', space),
+      q(env, 'UPDATE spaces SET e2e_ready = NULL WHERE id = ?', space),
+    ]);
+    return changed(await bump(env, space));
+  }
+  if (rest[1] === 'start' && method === 'POST') {
+    const b = await body(request);
+    if (typeof b.key_check !== 'string' || !/^[0-9a-f]{32}$/.test(b.key_check)) fail(400, 'Bad key check.');
+    const r = await run(env, "UPDATE spaces SET e2e = 1, key_check = ?, e2e_ready = NULL WHERE id = ? AND e2e = 0 AND e2e_ready = 'on'", b.key_check, space);
+    if (!r.meta.changes) fail(409, 'Someone else is already setting this up, or not everyone has agreed.');
+    const rev = await bump(env, space);
+    // The edit history held old words in the clear, and so did notices: they go. Who changed what, and when, stays.
+    await env.DB.batch([
+      q(env, 'DELETE FROM privacy_votes WHERE space_id = ?', space),
+      q(env, "UPDATE moment_edits SET changes = '{}', rev = ? WHERE space_id = ?", rev, space),
+      q(env, 'DELETE FROM notices WHERE space_id = ?', space),
+      q(env, 'DELETE FROM key_requests WHERE space_id = ?', space),
+    ]);
+    return changed(rev);
+  }
+  if (rest[1] === 'stop' && method === 'POST') {
+    const r = await run(env, "UPDATE spaces SET e2e = 0, key_check = NULL, e2e_ready = NULL WHERE id = ? AND e2e = 1 AND e2e_ready = 'off'", space);
+    if (!r.meta.changes) fail(409, 'Not everyone has agreed to turn Private off.');
+    await run(env, 'DELETE FROM privacy_votes WHERE space_id = ?', space);
+    return changed(await bump(env, space));
+  }
+  if (rest[1] === 'keys' && !rest[2] && method === 'POST') {
+    if (!s.e2e) fail(409, NOT_PRIVATE);
+    const b = await body(request);
+    if (typeof b.pub !== 'string' || !PUB_RE.test(b.pub)) fail(400, 'Bad public key.');
+    const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
+    const id = uid();
+    await env.DB.batch([
+      q(env, "DELETE FROM key_requests WHERE space_id = ? AND device_id = ? AND status = 'pending'", space, me.deviceId),
+      q(env, 'INSERT INTO key_requests (id, space_id, device_id, person_id, label, pub, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        id, space, me.deviceId, person.id, d?.label || 'A device', b.pub, Date.now()),
+    ]);
+    const rev = await bump(env, space);
+    poke(env, ctx, space, { type: 'changed', rev });
+    return json({ id, check: await pubCheck(b.pub, 6), rev });
+  }
+  if (rest[1] === 'keys' && rest[2] && method === 'POST') {
+    const b = await body(request, 8e3);
+    const k = await first(env, "SELECT * FROM key_requests WHERE id = ? AND space_id = ? AND status = 'pending'", rest[2], space);
+    if (!k) fail(404, 'That request has gone.');
+    if (k.device_id === me.deviceId) fail(400, 'Another phone has to hand over the key.');
+    if (b.deny) await run(env, "UPDATE key_requests SET status = 'denied' WHERE id = ?", k.id);
+    else {
+      if (typeof b.wrapped !== 'string' || b.wrapped.length > 2000) fail(400, 'Bad key.');
+      await run(env, "UPDATE key_requests SET status = 'approved', wrapped = ? WHERE id = ?", b.wrapped, k.id);
+    }
+    return changed(await bump(env, space));
+  }
+  fail(404, 'Not found.');
 }
 
 // ---------- routes ----------
@@ -715,7 +875,7 @@ async function api(request, env, ctx, url) {
     const c = await takeCode(env, 'rejoin', seg[1], { ip: clientIp(request) });
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0 AND gone = 0', c.person_id);
     if (!p?.account_id) fail(404, 'That link has already been used.');
-    return json(await askToJoin(env, ctx, c.space_id, p, 'rejoin', p.account_id, b.label), 202);
+    return json(await askToJoin(env, ctx, c.space_id, p, 'rejoin', p.account_id, b.label, b.pub), 202);
   }
   if (seg[0] === 'requests' && seg[1] && seg.length === 2 && method === 'GET') {
     const r = await first(env, 'SELECT * FROM join_requests WHERE id = ?', seg[1]);
@@ -723,8 +883,9 @@ async function api(request, env, ctx, url) {
     if (r.status === 'pending' && r.expires_at < Date.now()) return json({ status: 'expired' });
     if (r.status !== 'approved') return json({ status: r.status });
     await run(env, "UPDATE join_requests SET status = 'done' WHERE id = ?", r.id);
-    if (r.kind === 'rejoin') return json({ status: 'approved', account: r.account_id, token: await newDevice(env, r.account_id, r.label) });
-    return json({ status: 'approved', space: r.space_id, me: r.person_id });
+    const key = r.wrapped ? { wrapped: r.wrapped, pub: r.pub } : null;
+    if (r.kind === 'rejoin') return json({ status: 'approved', account: r.account_id, token: await newDevice(env, r.account_id, r.label), key });
+    return json({ status: 'approved', space: r.space_id, me: r.person_id, key });
   }
   if (seg[0] === 'invites' && seg[1] && seg.length === 2 && method === 'GET') {
     const r = await takeCode(env, 'rejoin', seg[1], { consume: false }).catch(() => null);
@@ -794,7 +955,7 @@ async function api(request, env, ctx, url) {
     await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
     if (validTimezone(b.timezone)) await run(env, 'UPDATE people SET timezone = ? WHERE id = ?', b.timezone, p.id);
     const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
-    return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label), 202);
+    return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label, b.pub), 202);
   }
 
   if (path === '/api/spaces' && method === 'POST') {
@@ -829,6 +990,7 @@ async function api(request, env, ctx, url) {
     : person;
   const rest = seg.slice(2);
   const changed = (rev, extra = {}) => { poke(env, ctx, space, { type: 'changed', rev, ...extra }); return json({ rev }); };
+  const e2e = !!(await first(env, 'SELECT e2e FROM spaces WHERE id = ?', space))?.e2e;
 
   if (rest[0] === 'live') {
     if (request.headers.get('upgrade') !== 'websocket') fail(426, 'WebSocket only.');
@@ -837,7 +999,11 @@ async function api(request, env, ctx, url) {
     h.set('x-account', me.accountId); h.set('x-person', person.id);
     return stub.fetch(new Request(request, { headers: h }));
   }
-  if (rest[0] === 'sync' && method === 'GET') return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0), person));
+  if (rest[0] === 'sync' && method === 'GET') {
+    return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0), person,
+      { device: me.deviceId, e2eClient: request.headers.get('x-heartmap-e2e') === '1' }));
+  }
+  if (rest[0] === 'privacy') return privacyRoute(env, ctx, request, space, person, me, actor, rest, changed);
   if (rest.length === 0 && method === 'PATCH') {
     const b = await body(request);
     const s = await first(env, 'SELECT name, long_distance, remove_rule FROM spaces WHERE id = ?', space);
@@ -951,7 +1117,7 @@ async function api(request, env, ctx, url) {
     return json({ code, expires_at: Date.now() + ttl, rejoin: kind === 'rejoin' });
   }
   if (rest[0] === 'requests' && rest[1] && method === 'POST') {
-    const b = await body(request);
+    const b = await body(request, 8e3);
     const r = await first(env, "SELECT * FROM join_requests WHERE id = ? AND space_id = ? AND status = 'pending'", rest[1], space);
     if (!r || r.expires_at < Date.now()) fail(404, 'That request has expired. Ask them to get a new link.');
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', r.person_id, space);
@@ -965,7 +1131,9 @@ async function api(request, env, ctx, url) {
     } else if (p.account_id !== r.account_id) fail(409, `${p.display_name} isn't in this space any more.`);
     const rev = await bump(env, space);
     await env.DB.batch([
-      q(env, "UPDATE join_requests SET status = 'approved', decided_by = ? WHERE id = ?", person.id, r.id),
+      // In a private space the approving phone sends the space key wrapped for the new device's public key.
+      q(env, "UPDATE join_requests SET status = 'approved', decided_by = ?, wrapped = ? WHERE id = ?", person.id,
+        r.pub && typeof b.wrapped === 'string' && b.wrapped.length < 2000 ? b.wrapped : null, r.id),
       ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id)] : []),
     ]);
     if (r.kind === 'invite') {
@@ -986,7 +1154,7 @@ async function api(request, env, ctx, url) {
     await run(env, `UPDATE photos SET discreet = ?, rev = ?, updated_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, b.discreet ? 1 : 0, rev, Date.now(), ...rows.map((r) => r.id));
     return changed(rev);
   }
-  if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request), actor));
+  if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request), actor, e2e));
   if (rest[0] === 'moments' && rest[1] && method === 'DELETE') {
     const rev = await deleteMoment(env, space, person, rest[1]);
     return rev ? changed(rev) : json({ rev: null });
@@ -994,20 +1162,24 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'comments' && rest[1] && method === 'PUT') {
     const b = await body(request);
     if (!ID.test(rest[1]) || !ID.test(b.moment_id || '')) fail(400, 'Bad id.');
-    const text = cleanText(b.body, 2000) || fail(400, 'Write something first.');
+    const text = cleanOr(b.body, e2e, 2000) || fail(400, 'Write something first.');
     const m = await open(env, 'moments', await visibleMoment(env, space, person.id, b.moment_id));
     if (!m) fail(404, 'That moment is gone.');
     const old = await open(env, 'comments', await first(env, 'SELECT * FROM comments WHERE id = ?', rest[1]));
-    if (old && (old.space_id !== space || old.person_id !== actor.id)) fail(403, 'Only the person who wrote a comment can change it.');
+    // Locking (or unlocking) a comment as the space changes over can be done by anyone who sees it; nothing else.
+    const reseal = !!b.reseal && old && !old.deleted && !!old.e2e !== e2e;
+    if (b.reseal && old && !old.deleted && !reseal && old.space_id === space) return json({ rev: old.rev });
+    if (old && (old.space_id !== space || (old.person_id !== actor.id && !reseal))) fail(403, 'Only the person who wrote a comment can change it.');
     if (old && old.body === text && !old.deleted) return json({ rev: old.rev });
     const rev = await bump(env, space);
     const now = Date.now();
-    await run(env, `INSERT INTO comments (id, space_id, moment_id, person_id, body, created_at, edited, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = 1, rev = excluded.rev, updated_at = excluded.updated_at`,
-    rest[1], space, b.moment_id, actor.id, (await seal(env, 'comments', { body: text })).body, now, rev, now);
+    await run(env, `INSERT INTO comments (id, space_id, moment_id, person_id, body, created_at, edited, e2e, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = ${reseal ? 'edited' : 1}, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at`,
+    rest[1], space, b.moment_id, actor.id, (await seal(env, 'comments', { body: text })).body, now, e2e ? 1 : 0, rev, now);
     if (!old) {
       await notify(env, await accountsSeeing(env, space, b.moment_id, me.accountId), {
-        id: `comment:${rest[1]}`, space_id: space, kind: 'comment', title: `${actor.display_name} commented on ${m.title}`, body: text.slice(0, 140),
+        id: `comment:${rest[1]}`, space_id: space, kind: 'comment',
+        title: `${actor.display_name} commented on ${isE2E(m.title) ? 'a moment' : m.title}`, body: e2e ? null : text.slice(0, 140),
       }, fetch, ctx);
     }
     return changed(rev);
@@ -1031,18 +1203,20 @@ async function api(request, env, ctx, url) {
     // Someone else's gift idea doesn't exist for you.
     if (old && (old.space_id !== space || (old.kind === 'gift' && old.author !== person.id))) fail(404, 'No such note.');
     if (old && old.kind !== kind) fail(400, 'A note keeps its kind.');
+    if (b.reseal && old && !old.deleted && !!old.e2e === e2e) return json({ rev: old.rev });
     if (kind === 'gift' && about.id === person.id) fail(400, 'Gift ideas are for someone else.');
-    const text = cleanText(b.body, LIMITS.noteBody) || fail(400, 'Write something first.');
-    const label = kind === 'thing' ? cleanText(b.label, LIMITS.noteLabel) || null : null;
+    // In a private space the body carries the label and the text, encrypted together.
+    const text = cleanOr(b.body, e2e, LIMITS.noteBody) || fail(400, 'Write something first.');
+    const label = kind === 'thing' && !e2e ? cleanText(b.label, LIMITS.noteLabel) || null : null;
     const done = kind === 'gift' && b.done ? 1 : 0;
     const rev = await bump(env, space);
     const now = Date.now();
     // Gift ideas are written by you, never by a profile on this phone: you're the one who can see them.
     const author = old?.author || (kind === 'gift' ? person.id : actor.id);
     const t = await seal(env, 'notes', { body: text, label });
-    await run(env, `INSERT INTO notes (id, space_id, about, author, kind, label, body, done, created_at, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET about = excluded.about, label = excluded.label, body = excluded.body, done = excluded.done, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    rest[1], space, about.id, author, kind, t.label, t.body, done, now, rev, now);
+    await run(env, `INSERT INTO notes (id, space_id, about, author, kind, label, body, done, created_at, e2e, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET about = excluded.about, label = excluded.label, body = excluded.body, done = excluded.done, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    rest[1], space, about.id, author, kind, t.label, t.body, done, now, e2e ? 1 : 0, rev, now);
     // A gift idea wakes only your own devices.
     poke(env, ctx, space, { type: 'changed', rev, ...(kind === 'gift' && { only: me.accountId }) });
     return json({ rev });
@@ -1055,7 +1229,7 @@ async function api(request, env, ctx, url) {
     poke(env, ctx, space, { type: 'changed', rev, ...(n.kind === 'gift' && { only: me.accountId }) });
     return json({ rev });
   }
-  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor));
+  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor, e2e));
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p?.r2_key || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
@@ -1109,6 +1283,7 @@ async function api(request, env, ctx, url) {
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
   if (rest[0] === 'import' && !rest[1] && method === 'POST') {
+    if (e2e) fail(409, "Import isn't available in a private space yet. Turn Private off, import, then turn it back on.");
     const data = await body(request, 5e6);
     const result = await importFile(env, space, person, me.accountId, data, url.searchParams.get('dry') === '1');
     if (result.batch) {
