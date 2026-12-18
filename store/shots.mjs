@@ -133,6 +133,30 @@ async function captureCouple(size) {
 }
 await captureCouple('iphone');
 
+// Little things and gift ideas about Jordan, on Maya's phone (gift ideas are only ever seen by who wrote them)
+await A.setViewportSize(SIZES.iphone);
+await A.goto(`${BASE}/#/us`);
+await A.locator('a.item:has-text("Jordan")').filter({ visible: true }).first().click({ force: true });
+await A.waitForSelector('form[data-form="note"][data-kind="thing"]');
+for (const [label, body] of [['Coffee order', 'Oat flat white, extra hot'], ['Favorite flowers', 'Ranunculus, the peach ones'], ['Comfort food', 'Green chile stew when it snows']]) {
+  const f = A.locator('form[data-form="note"][data-kind="thing"]:not([data-id])');
+  await f.locator('input[name=label]').fill(label);
+  await f.locator('textarea').fill(body);
+  await f.locator('button:has-text("Add")').click({ force: true });
+  await A.waitForSelector(`.note:has-text("${body}")`);
+}
+for (const body of ['The cast iron pan from the Santa Fe market', 'Tickets to the planetarium night']) {
+  const f = A.locator('form[data-form="note"][data-kind="gift"]:not([data-id])');
+  await f.locator('textarea').fill(body);
+  await f.locator('button:has-text("Tuck it away")').click({ force: true });
+  await A.waitForSelector(`.note:has-text("${body}")`);
+}
+await A.waitForFunction(() => !/saving/.test(document.body.innerText), null, { timeout: 15000 }).catch(() => {});
+// Tuck the empty "add" forms away so both cards fit on one screen
+await A.addStyleTag({ content: 'form[data-form="note"]:not([data-id]){display:none!important}' });
+shots.iphone.person = await raw(A, 'person', 'iphone');
+await A.reload();
+
 // Long distance: Maya in Denver, Jordan in Lisbon (shown on Jordan's phone). Clicks are forced: on CI's slow
 // software rendering the Us list never counts as "stable".
 await A.setViewportSize(SIZES.iphone);
@@ -179,6 +203,20 @@ for (const size of ['iphone']) {
   await C.goto(`${BASE}/#/us`); await settle(C);
   shots[size].circle = await raw(C, 'circle', size);
 }
+C.on('dialog', (d) => d.accept());
+await C.goto(`${BASE}/#/us`);
+await C.locator('[data-act="privacy-ask"][data-want="on"]').click({ force: true });
+await C.goto(`${BASE}/#/home`);
+await C.locator('[data-act="privacy-start"]').click({ force: true, timeout: 15000 });
+await C.waitForSelector('text=Private space 🔒', { timeout: 20000 });
+await C.locator('[data-act="recovery-hide"]').click({ force: true, timeout: 5000 }).catch(() => {});
+await settle(C);
+await C.evaluate(() => { document.querySelectorAll('.toast').forEach((t) => t.remove()); });
+const card = C.locator('.card:has(h3:has-text("Private space"))').first();
+await card.evaluate((el) => { el.scrollIntoView({ block: 'start' }); scrollBy(0, -90); });
+await settle(C, 400);
+shots.iphone.private = join(OUT, 'raw', 'iphone-private.png');
+await C.screenshot({ path: shots.iphone.private });
 
 // Replay the year (pauses on a moment with a photo). Last, because its map animation can tie up the browser's
 // GPU process on CI (software WebGL), which stalls screenshots in every tab.
@@ -202,8 +240,9 @@ const FRAMES = [
   ['home', 'Your story, together', 'Dates, trips and milestones, shared'],
   ['map', 'Every place you’ve been', 'A map of all your moments, pin by pin'],
   ['moment', 'Photos, notes and little replies', 'Comment on each other’s moments'],
-  ['calendar', 'Count down to the next date', 'Plans, anniversaries and on this day'],
-  ['gallery', 'All your photos, in one place', 'By month, or as albums'],
+  ['calendar', 'Count down to the next date', 'Plans, anniversaries and your photos by day'],
+  ['person', 'Remember the little things', 'Coffee orders, favorite flowers, secret gift ideas'],
+  ['private', 'Private, if you want it', 'End-to-end encrypted: not even Heartmap can see it'],
   ['apart', 'Close, even when apart', 'Both clocks, the distance and a good time to call'],
   ['circle', 'For relationships of any shape', 'A couple, a circle of up to 8, or just you'],
   ['themes', 'Make it yours', '13 themes, from cozy to neon'],

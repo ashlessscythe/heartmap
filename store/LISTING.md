@@ -25,10 +25,10 @@ required from April 2027.
 
 ## Promotional text (170)
 
-A shared diary of every date, trip and anniversary, on a calendar, a gallery and a map. For couples, long distance,
-circles of up to 8, or just you. Free, no ads.
+A shared diary of every date, trip and anniversary, on a calendar and a map. For couples, long distance, circles or
+just you. Private spaces are end-to-end encrypted.
 
-(162. Can be changed any time without a new build.)
+(166. Can be changed any time without a new build.)
 
 ## Keywords (100)
 
@@ -45,7 +45,8 @@ Heartmap is a shared log of your time together: where you went, when, and what i
 milestone lands on a calendar, in a gallery, and as a pin on a map of every place you've been.
 
 YOUR STORY, TOGETHER
-• Log a moment in seconds: a title, the place, the day, who was there, a sticker, photos and a note.
+• Log a moment in seconds: a date, a trip, a happening, a milestone or a plan, with the place, who was there, a
+  sticker, photos and a note.
 • Each of you uses your own phone. Changes show up on the other phone within a second.
 • Comment on each other's moments, and see who changed what.
 
@@ -55,8 +56,13 @@ EVERY PLACE YOU'VE BEEN
 
 COUNT DOWN TO THE NEXT ONE
 • Home shows the next time you're together, upcoming anniversaries and "on this day" memories.
-• Gentle 8 am reminders for plans and anniversaries.
+• Photos show right on the calendar days they belong to.
+• Mark plans done or postponed. Gentle 8 am reminders for plans and anniversaries.
 • Send a tap: a heart, a "miss you" or a "goodnight", straight to their phone.
+
+REMEMBER THE LITTLE THINGS
+• Each person has a page for the little things: their coffee order, favorite flowers, sizes, allergies.
+• Keep gift ideas there too. Only you can see your own gift ideas.
 
 CLOSE, EVEN WHEN APART
 • Long distance mode shows both clocks, how far apart you are, the next visit and a good time to call.
@@ -72,7 +78,7 @@ PRIVATE BY DESIGN
 • Photos and words are stored encrypted. Want more? Make a space private: everything personal is end-to-end encrypted on your phones, so not even Heartmap can see it.
 • Hide moments and photos when you're showing your phone to someone else.
 • Lock the app with a passcode.
-• Export everything at any time. Heartmap is open source.
+• Automatic backups to Files on your iPhone, and export everything at any time. Heartmap is open source.
 
 MAKE IT YOURS
 • 13 themes, from soft Blush and Lavender to Neon, Spellbook and Gala.
@@ -80,10 +86,9 @@ MAKE IT YOURS
 
 Heartmap is free.
 
-## What's New (version 1.1)
+## What's New
 
-First release on the App Store. Log dates, trips and milestones together, see them on a calendar, a gallery and a
-map, and replay your year.
+None: this is the first submission, so App Store Connect doesn't ask for it.
 
 ## App Review information
 
@@ -121,7 +126,7 @@ Data linked to you, all for **App Functionality** only:
 | Contact Info → Name | Yes | Display names for you and your people |
 | Location → Precise Location | Yes | Pins on moments you log (and home cities for long distance), only when you add them |
 | User Content → Photos or Videos | Yes | Photos added to moments |
-| User Content → Other User Content | Yes | Moment titles, notes, comments, edit history |
+| User Content → Other User Content | Yes | Moment titles, notes, comments, edit history, little things, gift ideas |
 | Identifiers → User ID | Yes | Random account ID per person |
 
 In a private space (end-to-end encrypted) photos and words can't be read by Heartmap, which Apple counts as not
@@ -130,6 +135,15 @@ collected; the label above still lists them because Standard, the default, can b
 Not collected: email, phone, address, contacts, health, financial, browsing or search history, purchases, device ID,
 advertising data, usage data, diagnostics (no analytics or crash reporting; Cloudflare's short-lived server logs are
 operational, described in the privacy policy), sensitive info.
+
+## Encryption (export compliance)
+
+`ITSAppUsesNonExemptEncryption` is `false` in `native/ios/App/App/Info.plist`, so App Store Connect doesn't ask about
+encryption on each build. That's correct for Heartmap: it uses HTTPS, and Private spaces use AES-GCM and ECDH through
+Web Crypto, which is the encryption built into iOS (WebKit), not encryption bundled with the app. Storage encryption
+happens on the server, which isn't part of the app. If App Store Connect ever asks (App Information → App Encryption
+Documentation, or "Missing Compliance" on a build): uses encryption **Yes**, type **None of the algorithms mentioned
+above** (only Apple's operating system encryption). No documents to upload; no French declaration needed.
 
 ## Before submitting
 
