@@ -90,6 +90,10 @@ button { cursor: pointer; }
 .icon-btn { width: 44px; height: 44px; border-radius: 50%; border: none; background: var(--white); display: grid; place-items: center; color: var(--ink); box-shadow: var(--shadow); flex-shrink: 0; }
 .icon-btn.rose { background: var(--rose); color: var(--on-rose); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+/* One line that scrolls sideways when the choices don't fit (the kinds on Log a moment). */
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -20px; padding: 2px 20px 4px; scroll-padding: 0 20px; }
+.chips.scroll::-webkit-scrollbar { display: none; }
+.chips.scroll .chip { flex-shrink: 0; }
 .chip { min-height: 40px; padding: 0 14px; border-radius: 16px; border: 2px solid var(--line); background: var(--white); font-weight: 800; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
 .chip[aria-pressed="true"] { border-color: var(--rose); background: var(--pink); }
 .chip.dark[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--cream); }
@@ -99,7 +103,7 @@ button { cursor: pointer; }
 
 /* forms */
 form { display: flex; flex-direction: column; gap: 16px; }
-label.f, fieldset.f { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); border: none; padding: 0; margin: 0; }
+label.f, fieldset.f { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); border: none; padding: 0; margin: 0; }
 fieldset.f legend { padding: 0; margin-bottom: 8px; }
 input[type=text], input[type=date], input[type=time], input[type=search], textarea, select {
   min-height: 50px; border-radius: 16px; border: 2px solid var(--line); background: var(--white); padding: 0 14px; font-size: 16px; font-weight: 600; width: 100%; color: var(--ink); }

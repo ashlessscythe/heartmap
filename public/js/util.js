@@ -7,6 +7,7 @@ export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.n
 
 export const KINDS = {
   date: { label: 'Date', color: '#E0607E', soft: '#FBE1E7' },
+  happening: { label: 'Happening', color: '#5B8DEF', soft: '#DDE8FC' },
   trip: { label: 'Trip', color: '#D98A1F', soft: '#FCEBD2' },
   milestone: { label: 'Milestone', color: '#3FA39A', soft: '#D7F0EC' },
   plan: { label: 'Plan', color: '#8E7CE0', soft: '#E6E0FA' },

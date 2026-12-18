@@ -110,6 +110,7 @@ function renderSheet() {
     if (r.arg && !S.isShown(S.state.moments[r.arg])) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
     sheet.innerHTML = `<div class="inner">${viewForm()}</div>`;
+    requestAnimationFrame(() => showKind());
   }
   sheet.hidden = false;
   document.body.style.overflow = 'hidden';
@@ -935,10 +936,10 @@ function viewForm() {
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button>
     <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}</h2>${writerButton()}</header>
   <form data-form="moment" novalidate>
-    <fieldset class="f"><legend>What kind of moment?</legend><div class="chips">
+    <fieldset class="f"><legend>What kind of moment?</legend><div class="chips scroll">
       ${Object.entries(KINDS).map(([k, v]) => `<button type="button" class="chip" data-act="kind" data-k="${k}" aria-pressed="${f.kind === k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('')}
     </div></fieldset>
-    <label class="f">Title<input id="f-title" type="text" name="title" value="${esc(f.title)}" maxlength="120" placeholder="${f.kind === 'trip' ? 'Weekend in Lisbon' : f.kind === 'milestone' ? 'Moved in together' : f.kind === 'plan' ? 'Dinner at Sora' : 'Ice skating'}" required></label>
+    <label class="f">Title<input id="f-title" type="text" name="title" value="${esc(f.title)}" maxlength="120" placeholder="${f.kind === 'trip' ? 'Weekend in Lisbon' : f.kind === 'milestone' ? 'Moved in together' : f.kind === 'plan' ? 'Dinner at Sora' : f.kind === 'happening' ? 'Found a new coffee spot' : 'Ice skating'}" required></label>
     <div class="f" style="font-size:13px;font-weight:800;color:var(--muted);display:flex;flex-direction:column;gap:6px"><span id="where-label">Where</span>
       <div id="place">${placeHtml()}</div></div>
     <div class="two"><label class="f">${spans(f) ? 'From' : 'Day'}<input type="date" name="day" value="${esc(f.day)}" required></label>
@@ -995,7 +996,14 @@ function readForm() {
   if ($('input[name=private]', form)) f.private = d.has('private');
   if ($('input[name=discreet]', form)) f.discreet = d.has('discreet');
 }
-const rerenderForm = () => { readForm(); const y = sheet.scrollTop; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; };
+/** Keeps the picked kind in view when the row of kinds scrolls sideways (keeps where it was scrolled to, if given). */
+function showKind(left) {
+  const row = $('.chips.scroll', sheet), b = row && $('[aria-pressed="true"]', row);
+  if (!row) return;
+  if (left != null) row.scrollLeft = left;
+  if (b && (b.offsetLeft < row.scrollLeft || b.offsetLeft + b.offsetWidth > row.scrollLeft + row.clientWidth)) row.scrollLeft = b.offsetLeft - 20;
+}
+const rerenderForm = () => { readForm(); const y = sheet.scrollTop, x = $('.chips.scroll', sheet)?.scrollLeft; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; showKind(x); };
 
 // Long-press a photo in Gallery to start picking photos to hide when presenting.
 (() => {

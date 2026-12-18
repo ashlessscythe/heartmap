@@ -15,9 +15,9 @@ You are turning someone's notes about time spent together into a Heartmap import
 Return ONLY one JSON object, with no words before or after it and no code fences. Follow the format below exactly.
 
 Rules:
-- One entry in "moments" for each date, trip, milestone or plan you find in the notes.
+- One entry in "moments" for each date, happening, trip, milestone or plan you find in the notes.
 - "date" is required and must be a real day written YYYY-MM-DD. If only a month is known, use the 1st and say so in "note". If no date can be worked out, leave that moment out.
-- "kind" is one of: date (an outing or time together), trip (more than a day away; give "end_date" if known), milestone (an anniversary, moving in, a first), plan (something in the future).
+- "kind" is one of: date (an outing or time together), happening (something that just happened, not an outing: a talk, a surprise, a funny moment), trip (more than a day away; give "end_date" if known), milestone (an anniversary, moving in, a first), plan (something in the future).
 - "title" is short, like a diary heading: "Ice skating", "Weekend in Lisbon".
 - "place" is the name of the place as people would search for it, with the city: "Civic Park ice rink, Denver". Leave it out if unknown. Do not invent coordinates; leave "lat" and "lng" out unless the notes give them.
 - "with" lists the names of the people who were there, spelled the same way every time. Use the same names in "people".
@@ -42,7 +42,7 @@ My notes:
       "date": "2025-12-12",             required, YYYY-MM-DD
       "time": "19:00",                  optional, HH:MM 24-hour
       "end_date": "2025-12-14",         optional, for trips
-      "kind": "date",                   required: date, trip, milestone or plan
+      "kind": "date",                   required: date, happening, trip, milestone or plan
       "title": "Ice skating",           required
       "place": "Civic Park ice rink, Denver",   optional
       "lat": 39.7337, "lng": -104.9856, optional, only if known

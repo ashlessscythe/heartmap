@@ -2,7 +2,7 @@
 // Pure functions: no D1, no fetch. The browser never runs this; the worker checks files and builds the preview.
 
 export const FORMAT_VERSION = 1;
-export const KINDS = ['date', 'trip', 'milestone', 'plan'];
+export const KINDS = ['date', 'happening', 'trip', 'milestone', 'plan'];
 export const STICKERS = ['heart', 'star', 'laugh', 'cozy', 'spicy', 'sparkle', 'flower', 'coffee'];
 export const MAX_MOMENTS = 2000;
 export const LIMITS = { title: 120, place: 160, note: 2000, name: 40, noteLabel: 60, noteBody: 1000 };
