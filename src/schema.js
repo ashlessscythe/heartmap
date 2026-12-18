@@ -85,4 +85,6 @@ export const MIGRATIONS = [
   // Presentation mode: moments and photos anyone in the space marked to keep out of view when showing others.
   'ALTER TABLE moments ADD COLUMN discreet INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE photos ADD COLUMN discreet INTEGER NOT NULL DEFAULT 0',
+  // A plan that was put off: off Coming up and Home, no morning-of reminder, until someone picks a new day.
+  'ALTER TABLE moments ADD COLUMN postponed INTEGER NOT NULL DEFAULT 0',
 ];

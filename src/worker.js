@@ -69,7 +69,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '8';
+const SCHEMA_VERSION = '9';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -236,7 +236,7 @@ m.space_id, m.id);
 export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
   await ensureSchema(env);
   const day = (o) => new Date(now + o * 86400e3).toISOString().slice(0, 10);
-  const moments = await all(env, "SELECT id, space_id, title, place_name, starts_at FROM moments WHERE deleted = 0 AND kind != 'milestone' AND substr(starts_at, 1, 10) BETWEEN ? AND ?", day(-1), day(1));
+  const moments = await all(env, "SELECT id, space_id, title, place_name, starts_at FROM moments WHERE deleted = 0 AND postponed = 0 AND kind != 'milestone' AND substr(starts_at, 1, 10) BETWEEN ? AND ?", day(-1), day(1));
   let sent = 0;
   for (const m of moments) {
     const people = await peopleSeeing(env, m);
@@ -421,16 +421,17 @@ function cleanMoment(b, people) {
     place_name: cleanText(b.place_name, LIMITS.place), note: cleanText(b.note, LIMITS.note),
     sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
     yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private ? 1 : 0, discreet: b.discreet ? 1 : 0,
+    postponed: kind === 'plan' && b.postponed ? 1 : 0,
   };
 }
 
-const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'discreet'];
+const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'discreet', 'postponed'];
 const clip = (v) => (typeof v === 'string' && v.length > 200 ? v.slice(0, 199) + '…' : v);
 /** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
 export function diffMoment(old, m) {
   const out = {};
   for (const f of EDIT_FIELDS) {
-    const flag = f === 'favorite' || f === 'yearly' || f === 'private' || f === 'discreet';
+    const flag = f === 'favorite' || f === 'yearly' || f === 'private' || f === 'discreet' || f === 'postponed';
     const a = flag ? !!old[f] : old[f] ?? null, b = flag ? !!m[f] : m[f] ?? null;
     if (a !== b) out[f] = [clip(a), clip(b)];
   }
@@ -459,12 +460,12 @@ async function saveMoment(env, space, me, mid, b, actor = me) {
   const now = Date.now();
   await env.DB.batch([
     logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', changes || {}, now, rev),
-    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, written_by, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, postponed, written_by, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
         lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
-        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, discreet = excluded.discreet, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, existing?.written_by || actor.id, rev, now),
+        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, discreet = excluded.discreet, postponed = excluded.postponed, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, existing?.written_by || actor.id, rev, now),
     q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
     ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
     // Who can see it may have changed: send its photos and comments again so phones add or drop them.
@@ -528,7 +529,7 @@ async function syncSince(env, space, since, me) {
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
   const [people, moments, photos, edits, comments] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
-    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.discreet, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
@@ -544,7 +545,7 @@ async function syncSince(env, space, since, me) {
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at },
     removals,
     people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted })),
-    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, deleted: !!p.deleted })),
     requests,
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
@@ -581,9 +582,9 @@ async function importFile(env, space, me, accountId, data, dry) {
   for (const m of plan.add) {
     const mid = uid();
     if (m.files.length) added.push({ id: mid, files: m.files });
-    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, written_by, import_batch, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
-    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private ? 1 : 0, m.discreet ? 1 : 0, me.id, batch, rev, now));
+    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, discreet, postponed, written_by, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, m.title, m.place, m.lat, m.lng,
+    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, m.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private ? 1 : 0, m.discreet ? 1 : 0, m.postponed ? 1 : 0, me.id, batch, rev, now));
     for (const p of m.withIds) stmts.push(q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p));
     for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
   }

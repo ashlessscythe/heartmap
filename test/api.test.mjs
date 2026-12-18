@@ -685,3 +685,24 @@ test('presentation mode: moments and photos can be marked to hide; anyone in the
   m = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.find((x) => x.id === mid);
   assert.equal(m.discreet, false);
 });
+
+test('postponed plans: only a plan can be postponed, it syncs and exports, and it gets no morning-of reminder', async () => {
+  const { env, a, b, space } = await couple();
+  const mid = 'mmmmmmmm-0500';
+  await b.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'plan', title: 'Hot springs', starts_at: '2026-12-18', postponed: true });
+  let m = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.find((x) => x.id === mid);
+  assert.equal(m.postponed, true);
+  const fakeFetch = async () => new Response(null, { status: 201 });
+  assert.equal(await sendReminders(env, Date.parse('2026-12-18T07:00:00Z'), fakeFetch), 0, 'no reminder for a postponed plan');
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'plan', title: 'Hot springs', starts_at: '2026-12-18', postponed: false });
+  assert.ok(await sendReminders(env, Date.parse('2026-12-18T07:00:00Z'), fakeFetch) >= 1, 'back on: it reminds again');
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'plan', title: 'Hot springs', starts_at: '2026-12-18', postponed: true });
+  const ex = await a.get(`/api/spaces/${space}/export`);
+  assert.equal(ex.body.moments.find((x) => x.title === 'Hot springs').postponed, true);
+  // Done: it becomes a date, and a date is never postponed.
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Hot springs', starts_at: '2026-12-18', postponed: true });
+  m = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.moments.find((x) => x.id === mid);
+  assert.equal(m.kind, 'date');
+  assert.equal(m.postponed, false);
+});

@@ -209,13 +209,26 @@ function momentRow(m, { showDate = true } = {}) {
     <span class="dot" style="background:${k.color}" aria-hidden="true"></span>
     <span class="grow"><span class="t">${esc(m.title)}</span>${m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
     ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
-    ${showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
+    ${m.postponed ? '<span class="d">Postponed</span>' : showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
   </a>`;
 }
 const byStart = (a, b) => startMs(a) - startMs(b);
 function upcoming() {
   const t = today(), now = Date.now();
-  return S.moments().filter((m) => dayOf(m) > t || (dayOf(m) === t && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3)))).sort(byStart);
+  return S.moments().filter((m) => !m.postponed && (dayOf(m) > t || (dayOf(m) === t && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3))))).sort(byStart);
+}
+/** Plans whose day has gone by and nobody has said yet whether they happened. */
+const duePlans = () => S.moments().filter((m) => m.kind === 'plan' && !m.postponed && (m.ends_at || dayOf(m)) < today()).sort(byStart);
+const postponedPlans = () => S.moments().filter((m) => m.kind === 'plan' && m.postponed).sort(byStart);
+/** A plan that happened becomes a date (or a trip when it spanned days) and joins Recent moments and the map's past. */
+const planDone = (m) => S.saveMoment({ ...m, kind: m.ends_at && m.ends_at > dayOf(m) ? 'trip' : 'date', postponed: false });
+function dueCard() {
+  const due = duePlans();
+  if (!due.length) return '';
+  return `<div class="card lav"><p class="eyebrow" style="color:var(--lav-ink)">Did ${due.length === 1 ? 'this' : 'these'} happen?</p><div class="list">
+    ${due.slice(0, 3).map((m) => `<div class="item"><a class="grow" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none"><span class="t">${esc(m.title)}</span><span class="d">${esc(fmtWhen(m))}</span></a>
+      <button class="btn quiet" data-act="plan-done" data-id="${esc(m.id)}" style="min-height:36px">Done</button><button class="btn quiet" data-act="plan-postpone" data-id="${esc(m.id)}" style="min-height:36px">Postponed</button></div>`).join('')}
+    </div>${due.length > 3 ? `<p class="small muted">and ${plural(due.length - 3, 'more')} on the calendar</p>` : ''}</div>`;
 }
 const pastMoments = () => {
   const up = new Set(upcoming().map((m) => m.id));
@@ -279,7 +292,7 @@ function viewHome() {
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${S.requests().map(requestCard).join('')}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${annivCard}${replayCard()}${memoryCard}
+    ${S.requests().map(requestCard).join('')}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -416,6 +429,7 @@ function viewCalendar() {
       ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false })).join('')}</div>` : selAnniv.length ? '' : '<p class="muted small">Nothing on this day.</p>'}
     </div>
     ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
+    ${postponedPlans().length ? `<div class="card"><p class="eyebrow">Postponed</p><p class="small muted">Open one and edit it to pick a new day.</p><div class="list">${postponedPlans().map((x) => momentRow(x)).join('')}</div></div>` : ''}
   </section>`;
 }
 
@@ -756,12 +770,14 @@ function viewMoment(m) {
     <span class="kind-tag" style="background:${k.soft};color:#3A2E39"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
     <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
     <div class="facts">
-      <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}</span></div>
+      <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}${m.postponed ? ' · postponed' : ''}</span></div>
       ${m.kind === 'milestone' && m.yearly && nextAnniversary(m) ? `<div class="row">${icon('heart', 20)}<span>Every year · ${esc(yearsLabel(nextAnniversary(m).years))} ${nextAnniversary(m).days === 0 ? 'today' : `on ${esc(fmtDay(nextAnniversary(m).day))}`}</span></div>` : ''}
       ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
       ${m.private && S.isCircle() ? `<div class="row">${icon('lock', 20)}<span>Only ${esc(ppl.map((p) => p.display_name).join(', ') || 'who was there')} can see this</span></div>` : ''}
     </div>
+    ${m.kind === 'plan' ? `<div class="row"><button class="btn primary grow" data-act="plan-done" data-id="${esc(m.id)}">${icon('heart', 18)} We did it</button>
+      ${m.postponed ? `<a class="btn ghost grow" href="#/log/${esc(m.id)}">Pick a new day</a>` : `<button class="btn ghost grow" data-act="plan-postpone" data-id="${esc(m.id)}">Postpone</button>`}</div>` : ''}
     ${editedLine(m)}
     ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
@@ -779,7 +795,7 @@ function editedLine(m) {
   if (!last) return '';
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
-const FIELD = { discreet: 'hide when presenting', private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+const FIELD = { postponed: 'postponed', discreet: 'hide when presenting', private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
@@ -954,6 +970,8 @@ async function saveForm() {
     id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: !spans(f) && f.time ? `${f.day}T${f.time}` : f.day,
     ends_at: spans(f) && f.end && f.end > f.day ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
     sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: S.isCircle() && !!f.private, discreet: !!f.discreet,
+    // Picking a new day for a postponed plan puts it back on.
+    postponed: !!old?.postponed && f.kind === 'plan' && f.day === dayOf(old),
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
   const files = f.files;
@@ -1135,6 +1153,8 @@ document.addEventListener('click', async (e) => {
       const favs = S.allPhotos().filter((p) => S.state.moments[p.moment_id].favorite);
       openViewer(favs, 0); break;
     }
+    case 'plan-done': { const m = S.state.moments[el.dataset.id]; if (m) { await planDone(m); buzz(15); toast('Added to your story ♥'); } break; }
+    case 'plan-postpone': { const m = S.state.moments[el.dataset.id]; if (m) { await S.saveMoment({ ...m, postponed: true }); toast('Postponed. It waits on the calendar until you pick a new day.', 3500); } break; }
     case 'fav': { const m = S.state.moments[el.dataset.id]; await S.saveMoment({ ...m, favorite: !m.favorite }); buzz(15); break; }
     case 'show-on-map': focusMoment(el.dataset.id); ui.mapFilter = 'all'; closeSheet(); go('#/map'); break;
     case 'kind': f.kind = el.dataset.k; f.kindTouched = true; rerenderForm(); break;

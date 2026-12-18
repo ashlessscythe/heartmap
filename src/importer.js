@@ -91,6 +91,7 @@ export function checkFile(data) {
       yearly: kind === 'milestone' && m.yearly !== false,
       private: m.private === true,
       discreet: m.hide_when_presenting === true,
+      postponed: kind === 'plan' && m.postponed === true,
     });
   });
   return { people, moments, errors, warnings };
@@ -166,6 +167,7 @@ export function toExport({ space, people, moments, photos, comments = [] }) {
       if (m.kind === 'milestone' && !m.yearly) o.yearly = false;
       if (m.private) o.private = true;
       if (m.discreet) o.hide_when_presenting = true;
+      if (m.postponed) o.postponed = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
       const cs = comments.filter((c) => c.moment_id === m.id);
       if (cs.length) o.comments = cs.map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body }));

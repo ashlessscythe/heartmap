@@ -305,6 +305,7 @@ export async function saveMoment(m) {
     kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
     starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
     favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private, discreet: !!m.discreet,
+    postponed: m.kind === 'plan' && !!m.postponed,
   };
   const old = state.moments[id];
   state.moments[id] = { ...old, ...body, id, written_by: old?.written_by || actingId(), deleted: false, pending: true };
