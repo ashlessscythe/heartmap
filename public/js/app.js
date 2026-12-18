@@ -557,36 +557,119 @@ function gridPhoto(p, m) {
     ${(p.discreet || m.discreet) && !S.presenting() ? `<span class="badge" title="Hidden when presenting">${icon('eyeoff', 14)}</span>` : ''}</button>`;
 }
 
+/**
+ * Full-screen photos. Swipe sideways for the next one, drag down to close, pinch or double-tap to zoom (then drag to
+ * look around). Buttons act on click, not on pointerup: closing on pointerup let the same tap land on whatever was
+ * under the X once the viewer was gone (the moment's Edit button).
+ */
 function openViewer(list, i) {
   const v = document.createElement('div');
   v.className = 'viewer';
   v.setAttribute('role', 'dialog');
   v.setAttribute('aria-label', 'Photo');
+  let scale = 1, tx = 0, ty = 0;
+  const img = () => $('img', v);
+  const apply = (animate) => {
+    const im = img();
+    if (!im) return;
+    im.style.transition = animate ? 'transform 0.2s ease-out' : 'none';
+    im.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+  };
+  const fade = (f) => { v.style.background = `rgba(30, 20, 28, ${(0.94 * f).toFixed(3)})`; };
+  const reset = (animate) => { scale = 1; tx = ty = 0; fade(1); apply(animate); };
   const show = async () => {
     const p = list[i], m = S.state.moments[p.moment_id];
-    v.innerHTML = `<img alt="${esc(m?.title || '')}"><button class="icon-btn" aria-label="Close">${icon('close', 20)}</button>
+    v.innerHTML = `<img alt="${esc(m?.title || '')}" draggable="false"><button class="icon-btn close" data-close aria-label="Close">${icon('close', 20)}</button>
       ${S.presenting() ? '' : `<button class="btn quiet hide-btn" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>`}
       <a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>`;
+    reset(false);
     $('img', v).src = await S.photoUrl(p, 't');
     S.photoUrl(p, 'f').then((u) => { if (u && list[i] === p) $('img', v).src = u; });
   };
+  const go = (step) => { const n = Math.max(0, Math.min(list.length - 1, i + step)); if (n !== i) { i = n; show(); } else reset(true); };
   const close = () => { v.remove(); removeEventListener('keydown', key); };
+  const closeDown = () => {
+    const im = img();
+    if (im) { im.style.transition = 'transform 0.18s ease-in'; im.style.transform = `translate(${tx}px, ${innerHeight}px) scale(${scale})`; }
+    fade(0);
+    setTimeout(close, 170);
+  };
   const key = (e) => {
     if (e.key === 'Escape') close();
-    if (e.key === 'ArrowRight' && i < list.length - 1) { i++; show(); }
-    if (e.key === 'ArrowLeft' && i > 0) { i--; show(); }
+    if (e.key === 'ArrowRight') go(1);
+    if (e.key === 'ArrowLeft') go(-1);
   };
-  let x0 = null;
-  v.addEventListener('pointerdown', (e) => { x0 = e.clientX; });
-  v.addEventListener('pointerup', (e) => {
-    const dx = x0 == null ? 0 : e.clientX - x0;
-    if (Math.abs(dx) > 50) { i = Math.max(0, Math.min(list.length - 1, i + (dx < 0 ? 1 : -1))); show(); }
-    else if (e.target.closest('[data-hide]')) {
-      const b = e.target.closest('[data-hide]'), p = list[i];
-      S.markDiscreet([p.id], b.dataset.hide === '1').then(() => { toast(b.dataset.hide === '1' ? 'Hidden when presenting' : 'Shown when presenting'); show(); }).catch((err) => toast(err.message));
-    } else if (e.target.closest('button') || e.target === v) close();
+
+  // Gestures, with pointer events so the same code serves fingers and a mouse.
+  const pts = new Map();
+  let mode = null, start = null, pinch = null, gestured = false, lastTap = 0;
+  const two = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  v.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button, a')) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) { mode = null; gestured = false; start = { x: e.clientX, y: e.clientY, tx, ty }; }
+    if (pts.size === 2) { mode = 'pinch'; gestured = true; const t = two(); pinch = { ...t, scale, tx, ty }; }
   });
-  v.addEventListener('click', (e) => { if (e.target.closest('a')) close(); });
+  v.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (mode === 'pinch' && pts.size >= 2) {
+      const t = two();
+      const s = Math.max(1, Math.min(5, pinch.scale * (t.d / pinch.d)));
+      // Keep the point between the fingers under the fingers while zooming.
+      const cx = innerWidth / 2, cy = innerHeight / 2;
+      tx = t.x - cx - (pinch.x - cx - pinch.tx) * (s / pinch.scale);
+      ty = t.y - cy - (pinch.y - cy - pinch.ty) * (s / pinch.scale);
+      scale = s; apply(false);
+      return;
+    }
+    if (pts.size !== 1 || !start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!mode) {
+      if (Math.hypot(dx, dy) < 8) return;
+      gestured = true;
+      mode = scale > 1 ? 'pan' : Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 'down' : 'none') : 'swipe';
+    }
+    if (mode === 'pan') { tx = start.tx + dx; ty = start.ty + dy; apply(false); }
+    else if (mode === 'down') { ty = Math.max(0, dy); tx = dx * 0.3; fade(Math.max(0.15, 1 - ty / 400)); apply(false); }
+    else if (mode === 'swipe') { tx = dx; apply(false); }
+  });
+  const up = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (mode === 'pinch') {
+      if (pts.size === 1) { const [p] = pts.values(); start = { x: p.x, y: p.y, tx, ty }; mode = scale > 1 ? 'pan' : null; }
+      if (!pts.size && scale < 1.05) reset(true);
+      return;
+    }
+    if (pts.size) return;
+    if (mode === 'down') { if (ty > 110) closeDown(); else reset(true); }
+    else if (mode === 'swipe') { if (Math.abs(tx) > 60) go(tx < 0 ? 1 : -1); else reset(true); }
+    mode = null; start = null;
+  };
+  v.addEventListener('pointerup', up);
+  v.addEventListener('pointercancel', up);
+  v.addEventListener('click', (e) => {
+    const b = e.target.closest('button, a');
+    if (b?.matches('[data-close]')) { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (b?.matches('[data-hide]')) {
+      e.stopPropagation();
+      const p = list[i];
+      S.markDiscreet([p.id], b.dataset.hide === '1').then(() => { toast(b.dataset.hide === '1' ? 'Hidden when presenting' : 'Shown when presenting'); show(); }).catch((err) => toast(err.message));
+      return;
+    }
+    if (b?.matches('a')) { close(); return; }
+    if (gestured) return;
+    if (e.target === img()) {
+      // Double-tap zooms in where you tapped, or back out.
+      if (Date.now() - lastTap < 320) {
+        lastTap = 0;
+        if (scale > 1) reset(true);
+        else { scale = 2.5; tx = (innerWidth / 2 - e.clientX) * 1.5; ty = (innerHeight / 2 - e.clientY) * 1.5; apply(true); }
+      } else lastTap = Date.now();
+      return;
+    }
+    if (e.target === v) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
   addEventListener('keydown', key);
   document.body.append(v);
   show();
