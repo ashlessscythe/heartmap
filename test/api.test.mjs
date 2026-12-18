@@ -706,3 +706,63 @@ test('postponed plans: only a plan can be postponed, it syncs and exports, and i
   assert.equal(m.kind, 'date');
   assert.equal(m.postponed, false);
 });
+
+test('little things: anyone in the space adds and edits them about anyone; they sync and export', async () => {
+  const { a, b, space, yael, riley } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  assert.equal((await a.put(url('/notes/nnnnnnnn-0001'), { kind: 'thing', about: riley, label: 'Coffee order', body: 'Oat flat white, extra hot' })).status, 200);
+  assert.equal((await b.put(url('/notes/nnnnnnnn-0002'), { kind: 'thing', about: riley, body: 'Hates cilantro' })).status, 200);
+  // Riley fixes the coffee order Yael wrote; Yael stays its author
+  assert.equal((await b.put(url('/notes/nnnnnnnn-0001'), { kind: 'thing', about: riley, label: 'Coffee order', body: 'Oat cortado' })).status, 200);
+  const s = (await a.get(url('/sync?since=0'))).body;
+  assert.equal(s.notes.length, 2);
+  const coffee = s.notes.find((n) => n.id === 'nnnnnnnn-0001');
+  assert.equal(coffee.body, 'Oat cortado');
+  assert.equal(coffee.author, yael);
+  assert.equal(coffee.label, 'Coffee order');
+  const exp = (await a.get(url('/export'))).body;
+  assert.deepEqual(exp.little_things.map((n) => n.text).sort(), ['Hates cilantro', 'Oat cortado']);
+  assert.equal(exp.little_things.find((n) => n.label).about, 'Riley');
+  // bad input
+  assert.equal((await a.put(url('/notes/nnnnnnnn-0003'), { kind: 'thing', about: riley, body: '  ' })).status, 400);
+  assert.equal((await a.put(url('/notes/nnnnnnnn-0003'), { kind: 'secret', about: riley, body: 'x' })).status, 400);
+  assert.equal((await a.put(url('/notes/nnnnnnnn-0003'), { kind: 'thing', about: 'nobody-123', body: 'x' })).status, 404);
+  assert.equal((await a.put(url('/notes/nnnnnnnn-0002'), { kind: 'gift', about: riley, body: 'x' })).status, 400, 'a note keeps its kind');
+  // anyone deletes one; the deletion syncs
+  const before = s.rev;
+  assert.equal((await a.del(url('/notes/nnnnnnnn-0002'))).status, 200);
+  const later = (await b.get(url(`/sync?since=${before}`))).body;
+  assert.deepEqual(later.notes.map((n) => [n.id, n.deleted]), [['nnnnnnnn-0002', true]]);
+  assert.equal((await a.get(url('/sync?since=0'))).body.notes.length, 1);
+});
+
+test('gift ideas: only the author ever sees one, never the person it is about; it goes when the author leaves', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  const pokes = env.HUB.pokes.length;
+  assert.equal((await a.put(url('/notes/gggggggg-0001'), { kind: 'gift', about: riley, body: 'That green ceramic mug from the market' })).status, 200);
+  const yaelAccount = env.DB.raw.prepare('SELECT account_id FROM people WHERE id = ?').get(yael).account_id;
+  assert.deepEqual(env.HUB.pokes.slice(pokes).map((p) => p.only), [yaelAccount], 'only my own devices are poked');
+  assert.equal((await a.put(url('/notes/gggggggg-0002'), { kind: 'gift', about: yael, body: 'for me' })).status, 400, 'not about yourself');
+  const mine = (await a.get(url('/sync?since=0'))).body.notes;
+  assert.deepEqual(mine.map((n) => [n.id, n.kind, n.done]), [['gggggggg-0001', 'gift', false]]);
+  // Riley sees nothing: not in a full sync, not in a sync since an earlier rev, not in the export
+  assert.equal((await b.get(url('/sync?since=0'))).body.notes.length, 0);
+  assert.equal((await b.get(url('/sync?since=1'))).body.notes.length, 0);
+  assert.equal((await b.get(url('/export'))).body.gift_ideas.length, 0);
+  // ...and can't change, delete or probe it
+  assert.equal((await b.put(url('/notes/gggggggg-0001'), { kind: 'gift', about: yael, body: 'mine now' })).status, 404);
+  assert.equal((await b.del(url('/notes/gggggggg-0001'))).body.rev, null);
+  assert.equal(env.DB.raw.prepare("SELECT body FROM notes WHERE id = 'gggggggg-0001'").get().body, 'That green ceramic mug from the market');
+  // given
+  assert.equal((await a.put(url('/notes/gggggggg-0001'), { kind: 'gift', about: riley, body: 'That green ceramic mug from the market', done: true })).status, 200);
+  const exp = (await a.get(url('/export'))).body;
+  assert.deepEqual(exp.gift_ideas, [{ for: 'Riley', text: 'That green ceramic mug from the market', given: true }]);
+  // Riley's own idea about Yael stays Riley's
+  await b.put(url('/notes/gggggggg-0003'), { kind: 'gift', about: yael, body: 'Concert tickets' });
+  assert.ok(!(await a.get(url('/sync?since=0'))).body.notes.some((n) => n.id === 'gggggggg-0003'));
+  // Riley deletes their data: their gift ideas are erased, Yael's stay
+  assert.equal((await b.del('/api/me')).status, 200);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM notes WHERE id = 'gggggggg-0003'").get().n, 0);
+  assert.equal((await a.get(url('/sync?since=0'))).body.notes.length, 1);
+});

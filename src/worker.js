@@ -17,6 +17,7 @@ const REJOIN_TTL = 15 * 60e3;
 const REQUEST_TTL = 60 * 60e3;
 const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
+const NOTE_KINDS = ['thing', 'gift'];
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
 /** Quick sends beside "Send a tap": what the other phone shows. */
@@ -69,7 +70,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '9';
+const SCHEMA_VERSION = '10';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -289,7 +290,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'moment_edits', 'comments', 'moments', 'import_batches', 'removal_votes', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -343,6 +344,8 @@ async function removePerson(env, ctx, space, p, how, by) {
     q(env, 'UPDATE people SET account_id = NULL, gone = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
+    // Gift ideas were only ever theirs to see: nobody can read them now, so they go.
+    q(env, "DELETE FROM notes WHERE space_id = ? AND author = ? AND kind = 'gift'", space, p.id),
     reshape(env, space),
   ]);
   poke(env, ctx, space, { type: 'changed', rev });
@@ -527,7 +530,7 @@ async function syncSince(env, space, since, me) {
   const [creator, removals, requests] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid),
     all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", created_at, expires_at FROM join_requests
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
-  const [people, moments, photos, edits, comments] = await Promise.all([
+  const [people, moments, photos, edits, comments, notes] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
@@ -537,6 +540,9 @@ async function syncSince(env, space, since, me) {
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
     all(env, `SELECT c.id, c.moment_id, c.person_id, c.body, c.created_at, c.edited, c.rev, c.deleted, ${VISIBLE} AS vis
       FROM comments c JOIN moments m ON m.id = c.moment_id WHERE c.space_id = ? AND c.rev > ?${live.replace('deleted', 'c.deleted')}`, pid, pid, space, since),
+    // Gift ideas go only to whoever wrote them (not even as deletions to anyone else).
+    all(env, `SELECT id, about, author, kind, label, body, done, created_at, rev, updated_at, deleted FROM notes
+      WHERE space_id = ? AND rev > ? AND (kind = 'thing' OR author = ?)${live}`, space, since, pid),
   ]);
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
@@ -550,6 +556,7 @@ async function syncSince(env, space, since, me) {
     requests,
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
     comments: hidden(comments).map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
+    notes: notes.map((n) => ({ ...n, done: !!n.done, deleted: !!n.deleted })),
   };
 }
 
@@ -903,6 +910,7 @@ async function api(request, env, ctx, url) {
       q(env, 'UPDATE people SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
       q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
       q(env, 'DELETE FROM moment_people WHERE person_id = ?', p.id),
+      q(env, 'UPDATE notes SET deleted = 1, rev = ?, updated_at = ? WHERE about = ? AND deleted = 0', rev, Date.now(), p.id),
       reshape(env, space),
     ]);
     return changed(rev);
@@ -988,6 +996,40 @@ async function api(request, env, ctx, url) {
     await run(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]);
     return changed(rev);
   }
+  // Little things (anyone in the space adds, edits or deletes) and gift ideas (only the author ever sees one).
+  if (rest[0] === 'notes' && rest[1] && method === 'PUT') {
+    const b = await body(request);
+    if (!ID.test(rest[1])) fail(400, 'Bad id.');
+    const kind = NOTE_KINDS.includes(b.kind) ? b.kind : fail(400, 'kind must be thing or gift.');
+    const about = await first(env, 'SELECT id, display_name FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', b.about, space);
+    if (!about) fail(404, 'No such person.');
+    const old = await first(env, 'SELECT * FROM notes WHERE id = ?', rest[1]);
+    // Someone else's gift idea doesn't exist for you.
+    if (old && (old.space_id !== space || (old.kind === 'gift' && old.author !== person.id))) fail(404, 'No such note.');
+    if (old && old.kind !== kind) fail(400, 'A note keeps its kind.');
+    if (kind === 'gift' && about.id === person.id) fail(400, 'Gift ideas are for someone else.');
+    const text = cleanText(b.body, LIMITS.noteBody) || fail(400, 'Write something first.');
+    const label = kind === 'thing' ? cleanText(b.label, LIMITS.noteLabel) || null : null;
+    const done = kind === 'gift' && b.done ? 1 : 0;
+    const rev = await bump(env, space);
+    const now = Date.now();
+    // Gift ideas are written by you, never by a profile on this phone: you're the one who can see them.
+    const author = old?.author || (kind === 'gift' ? person.id : actor.id);
+    await run(env, `INSERT INTO notes (id, space_id, about, author, kind, label, body, done, created_at, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET about = excluded.about, label = excluded.label, body = excluded.body, done = excluded.done, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    rest[1], space, about.id, author, kind, label, text, done, now, rev, now);
+    // A gift idea wakes only your own devices.
+    poke(env, ctx, space, { type: 'changed', rev, ...(kind === 'gift' && { only: me.accountId }) });
+    return json({ rev });
+  }
+  if (rest[0] === 'notes' && rest[1] && method === 'DELETE') {
+    const n = await first(env, 'SELECT kind, author FROM notes WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!n || (n.kind === 'gift' && n.author !== person.id)) return json({ rev: null });
+    const rev = await bump(env, space);
+    await run(env, "UPDATE notes SET deleted = 1, body = '', label = NULL, rev = ?, updated_at = ? WHERE id = ?", rev, Date.now(), rest[1]);
+    poke(env, ctx, space, { type: 'changed', rev, ...(n.kind === 'gift' && { only: me.accountId }) });
+    return json({ rev });
+  }
   if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor));
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
@@ -1035,7 +1077,8 @@ async function api(request, env, ctx, url) {
       all(env, 'SELECT moment_id, url FROM photos WHERE space_id = ? AND deleted = 0', space),
     ]);
     const comments = await all(env, 'SELECT moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
-    const file = toExport({ space: s, people, moments, photos, comments });
+    const notes = await all(env, "SELECT about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?) ORDER BY created_at", space, person.id);
+    const file = toExport({ space: s, people, moments, photos, comments, notes });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
   if (rest[0] === 'import' && !rest[1] && method === 'POST') {

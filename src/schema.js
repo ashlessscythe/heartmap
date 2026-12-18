@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, space_id TEXT NOT
   account_id TEXT NOT NULL, secret_hash TEXT NOT NULL, label TEXT, check_code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
   decided_by TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS join_requests_space ON join_requests(space_id, status);
+-- Notes about a person. kind 'thing': a little thing to remember (label "Coffee order", body "oat flat white"), seen and
+-- edited by everyone in the space. kind 'gift': a gift idea, seen only by its author, never by who it's about.
+-- done marks a gift idea as given.
+CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, about TEXT NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL,
+  label TEXT, body TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS notes_space ON notes(space_id, rev);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;

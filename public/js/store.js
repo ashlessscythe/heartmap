@@ -36,7 +36,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 
 export const state = {
   token: null, account: null, spaceId: null, meId: null, rev: 0,
-  space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {},
+  space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {},
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
 };
 const listeners = new Set();
@@ -47,8 +47,8 @@ let saveTimer = null;
 function persist() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const { token, account, spaceId, meId, rev, space, people, moments, photos, edits, comments } = state;
-    kvSet('state', { account, spaceId, meId, rev, space, people, moments, photos, edits, comments }).catch(() => {});
+    const { token, account, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes } = state;
+    kvSet('state', { account, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes }).catch(() => {});
     if (token) kvSet('token', token).catch(() => {});
   }, 150);
 }
@@ -83,6 +83,9 @@ export const isShown = shown;
 export const photosOf = (mid) => Object.values(state.photos).filter((p) => p.moment_id === mid && photoShown(p));
 export const editsOf = (mid) => Object.values(state.edits || {}).filter((e) => e.moment_id === mid).sort((a, b) => a.at - b.at);
 export const commentsOf = (mid) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.moment_id === mid).sort((a, b) => a.created_at - b.created_at);
+/** Notes about a person, oldest first: kind 'thing' (shared) or 'gift' (yours alone). */
+export const notesAbout = (pid, kind) => Object.values(state.notes || {}).filter((n) => !n.deleted && n.about === pid && n.kind === kind)
+  .sort((a, b) => a.created_at - b.created_at);
 export const allPhotos = () => Object.values(state.photos).filter(photoShown);
 
 // ---------- API ----------
@@ -145,7 +148,7 @@ export async function loadMe() {
   state.push = r.push;
   const s = r.spaces.at(-1);
   if (!s) { state.spaceId = null; persist(); return r; }
-  if (s.id !== state.spaceId) Object.assign(state, { spaceId: s.id, meId: s.me, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {} });
+  if (s.id !== state.spaceId) Object.assign(state, { spaceId: s.id, meId: s.me, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
   persist();
   await sync();
   connectLive();
@@ -177,7 +180,7 @@ export async function checkPending() {
   dropPending();
   if (r.status !== 'approved') return r.status === 'done' ? 'expired' : r.status;
   if (p.kind === 'rejoin') {
-    Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {} });
+    Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
     await useAccount(r);
   }
   await loadMe();
@@ -214,8 +217,8 @@ export function sync() {
     try {
       const pendingIds = new Set((await outboxAll()).map((o) => o.id));
       const r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
-      if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; }
-      state.edits ??= {}; state.comments ??= {};
+      if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; state.notes = {}; }
+      state.edits ??= {}; state.comments ??= {}; state.notes ??= {};
       state.space = r.space;
       state.removals = r.removals || [];
       state.requests = r.requests || [];
@@ -224,6 +227,7 @@ export function sync() {
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
       for (const e of r.edits || []) state.edits[e.id] = e;
       for (const c of r.comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
+      for (const n of r.notes || []) if (!pendingIds.has(n.id)) state.notes[n.id] = n;
       state.rev = r.rev;
       persist();
       emit('change');
@@ -259,13 +263,14 @@ export function flush() {
         } catch (e) {
           if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
           emit('error', `Couldn't save a change: ${e.message}`);
-          if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments' }[op.type]][op.id]; state.rev = 0; }
+          if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment' || op.type === 'note') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes' }[op.type]][op.id]; state.rev = 0; }
         }
         await outboxDel(op.seq);
         state.pending = Math.max(0, state.pending - 1);
         if (op.type === 'moment' && state.moments[op.id]) state.moments[op.id].pending = false;
         if (op.type === 'photo' && state.photos[op.id]) state.photos[op.id].pending = false;
         if (op.type === 'comment' && state.comments[op.id]) state.comments[op.id].pending = false;
+        if (op.type === 'note' && state.notes[op.id]) state.notes[op.id].pending = false;
       }
     } finally {
       flushing = null;
@@ -284,6 +289,8 @@ async function send(op) {
   if (op.type === 'deletePhoto') return api('DELETE', `${base}/photos/${op.id}`, undefined, o);
   if (op.type === 'comment') return api('PUT', `${base}/comments/${op.id}`, op.body, o);
   if (op.type === 'deleteComment') return api('DELETE', `${base}/comments/${op.id}`, undefined, o);
+  if (op.type === 'note') return api('PUT', `${base}/notes/${op.id}`, op.body, o);
+  if (op.type === 'deleteNote') return api('DELETE', `${base}/notes/${op.id}`, undefined, o);
   if (op.type === 'photo') {
     const f = new FormData();
     for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
@@ -324,6 +331,18 @@ export async function saveComment(momentId, body, id = uid()) {
 export async function deleteComment(id) {
   if (state.comments[id]) state.comments[id].deleted = true;
   await queue({ type: 'deleteComment', space: state.spaceId, id });
+}
+/** A little thing to remember about someone (everyone in the space sees it) or a gift idea (only you do). */
+export async function saveNote({ id = uid(), kind, about, label = null, body, done = false }) {
+  const old = state.notes[id];
+  const author = old?.author || (kind === 'gift' ? state.meId : actingId());
+  state.notes[id] = { ...old, id, kind, about, label, body, done: !!done, author, created_at: old?.created_at || Date.now(), deleted: false, pending: true };
+  await queue({ type: 'note', space: state.spaceId, id, body: { kind, about, label, body, done: !!done } });
+  return id;
+}
+export async function deleteNote(id) {
+  if (state.notes[id]) state.notes[id].deleted = true;
+  await queue({ type: 'deleteNote', space: state.spaceId, id });
 }
 export async function addPhoto(momentId, file) {
   const s = await shrinkPhoto(file);
@@ -398,7 +417,7 @@ export function connectLive() {
 let signingOut = false;
 /** Forgets this space on this device: its copy, unsent changes and cached photos. */
 function dropSpace() {
-  Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, pending: 0 });
+  Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, pending: 0 });
   tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
   globalThis.caches?.delete('heartmap-photos').catch(() => {});
   persist();

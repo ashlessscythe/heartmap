@@ -285,3 +285,8 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .grid .badge { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: rgba(30, 20, 28, 0.7); color: #fff; }
 .selbar { position: sticky; bottom: calc(76px + var(--safe-b)); display: flex; gap: 8px; padding: 8px; border-radius: 22px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15); }
 .viewer .hide-btn { position: absolute; top: calc(14px + var(--safe-t)); left: 14px; color: var(--cream); min-height: 40px; }
+/* A person's little things and gift ideas */
+.note { padding: 6px 0; border-top: 1px solid var(--line); }
+.note .icon-btn { background: none; box-shadow: none; width: 40px; height: 40px; }
+.note.given p { text-decoration: line-through; opacity: 0.7; }
+.card details summary { cursor: pointer; padding: 6px 0; }

@@ -1,5 +1,5 @@
 // Heartmap's screens: setup and pairing, Home, Calendar, Map, Gallery, Us, and the sheets for logging and
-// viewing a moment. Hash routes (#/home, #/moment/<id>, #/log, #/join/<code>) so the back button works.
+// viewing a moment or a person. Hash routes (#/home, #/moment/<id>, #/person/<id>, #/log, #/join/<code>) so the back button works.
 
 import * as S from './store.js';
 import {
@@ -38,7 +38,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null };
+const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null };
 
 // ---------- routing ----------
 
@@ -61,7 +61,7 @@ async function route() {
     return startReplay(year, () => (history.length > 1 ? history.back() : go(`#/${tab}`)));
   }
   stopReplay();
-  if (r.name === 'moment' || r.name === 'log') {
+  if (r.name === 'moment' || r.name === 'log' || r.name === 'person') {
     if (!app.querySelector('.page, .mapwrap')) renderTab();
     sheetRoute = r;
     return renderSheet();
@@ -93,6 +93,19 @@ function renderSheet() {
     const m = S.state.moments[r.arg];
     if (!S.isShown(m)) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
+  } else if (r.name === 'person') {
+    const p = S.state.people[r.arg];
+    if (!p || p.deleted || p.gone) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    // Keep anything half-written in the note forms when the page redraws (a save, or a change from another phone).
+    const drafts = $$('form[data-form="note"]', sheet).map((f) => [`${f.dataset.kind}:${f.dataset.id || ''}`, $('input[name=label]', f)?.value, $('textarea', f).value]);
+    sheet.innerHTML = `<div class="inner">${viewPerson(p)}</div>`;
+    for (const [key, label, body] of drafts) {
+      const [kind, id] = key.split(':');
+      const f = $(`form[data-form="note"][data-kind="${kind}"]${id ? `[data-id="${CSS.escape(id)}"]` : ':not([data-id])'}`, sheet);
+      if (!f) continue;
+      if (label && $('input[name=label]', f)) $('input[name=label]', f).value = label;
+      if (body) $('textarea', f).value = body;
+    }
   } else {
     if (r.arg && !S.isShown(S.state.moments[r.arg])) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
@@ -105,7 +118,7 @@ function renderSheet() {
 }
 function closeSheet() {
   if (sheet.hidden) return;
-  sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null;
+  sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null; ui.editNote = null;
   document.body.style.overflow = '';
 }
 const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
@@ -116,7 +129,7 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
   let x0 = 0, y0 = 0, dx = 0, on = false, dragging = false;
   const sideways = (el) => { for (let e = el; e && e !== sheet; e = e.parentElement) if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true; return false; };
   sheet.addEventListener('touchstart', (e) => {
-    on = sheetRoute?.name === 'moment' && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
+    on = (sheetRoute?.name === 'moment' || sheetRoute?.name === 'person') && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
     if (!on) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false;
   }, { passive: true });
@@ -172,8 +185,9 @@ S.on((type, data) => {
   if (type === 'change') {
     if (!S.state.spaceId) return route();
     const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
-    if (sheetRoute?.name === 'moment' && !typingInSheet) renderSheet();
-    if (!sheetRoute || sheetRoute.name === 'moment') {
+    const viewing = sheetRoute?.name === 'moment' || sheetRoute?.name === 'person';
+    if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
+    if (!sheetRoute || viewing) {
       const y = scrollY;
       const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
       if (app.querySelector('.page, .mapwrap') && !typing && !$('#person-edit form', app)) { renderTab(); scrollTo(0, y); }
@@ -621,9 +635,9 @@ function viewUs() {
   return `<section class="page">
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
     <div class="card"><h3>People</h3><div class="list">
-      ${ppl.map((p) => `<button class="item" data-act="person" data-id="${esc(p.id)}">${avatar(p, 'lg')}
-        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('edit', 18)}</button>`).join('')}
-    </div><div id="person-edit"></div>
+      ${ppl.map((p) => `<a class="item" href="#/person/${esc(p.id)}">${avatar(p, 'lg')}
+        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('heart', 18)}</a>`).join('')}
+    </div><p class="small muted">Tap someone for their little things${S.others().length ? ' and your secret gift ideas' : ''}.</p>
     ${S.people().length < 8 ? `<div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
       <button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button></div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
@@ -677,6 +691,65 @@ function viewUs() {
       ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.state.space?.name || 'this space')}</button>` : ''}
     </div>
   </section>`;
+}
+
+// ---------- a person: little things and gift ideas ----------
+
+/** Ideas for a little thing, with an example of what to write. */
+const THING_HINTS = {
+  'Coffee order': 'Oat flat white, extra hot', 'Favorite flowers': 'Ranunculus, never lilies', 'Favorite snack': 'Salt and vinegar chips',
+  'Comfort food': 'Grandma’s chicken soup', Sizes: 'Shirt M, shoes 9, ring 6', Allergies: 'Peanuts (bad), cats (mild)',
+  'Love language': 'Quality time', 'Can’t stand': 'Cilantro, loud chewing', 'Favorite color': 'Sage green',
+  'Dream trip': 'Northern lights in Norway', 'Favorite song': 'The one from the car that night', 'Makes them laugh': 'Bad puns about cheese',
+};
+function noteText(t) { return esc(t).replace(/\n/g, '<br>'); }
+function thingForm(p, n = null) {
+  const used = new Set(S.notesAbout(p.id, 'thing').map((x) => x.label));
+  const ideas = Object.keys(THING_HINTS).filter((l) => !used.has(l));
+  return `<form data-form="note" data-kind="thing" data-about="${esc(p.id)}" ${n ? `data-id="${esc(n.id)}"` : ''} style="gap:8px">
+    ${!n && ideas.length ? `<div class="chips quick" style="justify-content:flex-start;margin:0">${ideas.slice(0, 5).map((l) => `<button type="button" class="chip" data-act="note-label" data-label="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    <input type="text" name="label" value="${esc(n?.label || '')}" maxlength="60" placeholder="What is it? (optional)" aria-label="What it is" autocomplete="off">
+    <textarea name="body" rows="2" maxlength="1000" placeholder="${n ? '' : 'Something to remember'}" aria-label="The little thing" required>${esc(n?.body || '')}</textarea>
+    <div class="row">${n ? `<button class="btn primary" style="min-height:44px">Save</button><button type="button" class="btn quiet" data-act="note-cancel">Cancel</button>
+      <span class="grow"></span><button type="button" class="btn quiet" data-act="note-delete" data-id="${esc(n.id)}">Delete</button>`
+    : '<span class="grow"></span><button class="btn primary" style="min-height:44px">Add</button>'}</div></form>`;
+}
+function giftForm(p, n = null) {
+  return `<form data-form="note" data-kind="gift" data-about="${esc(p.id)}" ${n ? `data-id="${esc(n.id)}"` : ''} style="gap:8px">
+    <textarea name="body" rows="2" maxlength="1000" placeholder="${n ? '' : `${esc(p.display_name)} mentioned wanting…`}" aria-label="Gift idea" required>${esc(n?.body || '')}</textarea>
+    <div class="row">${n ? `<button class="btn primary" style="min-height:44px">Save</button><button type="button" class="btn quiet" data-act="note-cancel">Cancel</button>
+      <span class="grow"></span><button type="button" class="btn quiet" data-act="note-delete" data-id="${esc(n.id)}">Delete</button>`
+    : '<span class="grow"></span><button class="btn primary" style="min-height:44px">Tuck it away</button>'}</div></form>`;
+}
+function viewPerson(p) {
+  const self = p.id === S.state.meId;
+  const things = S.notesAbout(p.id, 'thing');
+  const gifts = self ? [] : S.notesAbout(p.id, 'gift');
+  const open = gifts.filter((g) => !g.done), given = gifts.filter((g) => g.done);
+  const by = (n) => (n.author === S.state.meId ? 'you' : nameOf(n.author));
+  const giftRow = (g) => (ui.editNote === g.id ? giftForm(p, g) : `<div class="row note${g.done ? ' given' : ''}" style="align-items:flex-start">
+      <button class="icon-btn" data-act="gift-given" data-id="${esc(g.id)}" aria-pressed="${!!g.done}" aria-label="${g.done ? 'Not given yet' : 'Mark as given'}" style="color:${g.done ? 'var(--rose)' : 'var(--muted)'}">${icon(g.done ? 'heart' : 'gift', 20, g.done ? 'fill="currentColor"' : '')}</button>
+      <p class="grow" style="padding-top:8px">${noteText(g.body)}${g.pending ? ' <span class="small muted">· saving</span>' : ''}</p>
+      <button class="icon-btn" data-act="note-edit" data-id="${esc(g.id)}" aria-label="Edit">${icon('edit', 16)}</button></div>`);
+  return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
+      <button class="btn quiet" data-act="person" data-id="${esc(p.id)}">${icon('edit', 16)} Edit details</button></header>
+    <div class="row">${avatar(p, 'lg')}<div class="grow"><h2 style="font-size:30px">${esc(p.display_name)}</h2>
+      <p class="small muted">${self ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : ''}</p></div></div>
+    <div id="person-edit"></div>
+    <div class="card"><h3>${icon('heart', 18)} Little things</h3>
+      <p class="small muted">${self ? 'Things about you worth remembering.' : `The things to remember about ${esc(p.display_name)}.`} Everyone in ${esc(S.state.space?.name || 'this space')} can see and add to these.</p>
+      ${things.map((n) => (ui.editNote === n.id ? thingForm(p, n) : `<div class="row note" style="align-items:flex-start">
+        <div class="grow">${n.label ? `<p class="small" style="color:var(--rose-deep)"><b>${esc(n.label)}</b></p>` : ''}<p>${noteText(n.body)}</p>
+        <p class="small muted">Added by ${esc(by(n))}${n.pending ? ' · saving' : ''}</p></div>
+        <button class="icon-btn" data-act="note-edit" data-id="${esc(n.id)}" aria-label="Edit">${icon('edit', 16)}</button></div>`)).join('')}
+      ${ui.editNote && things.some((n) => n.id === ui.editNote) ? '' : thingForm(p)}
+    </div>
+    ${self ? '' : `<div class="card pink"><h3>${icon('gift', 18)} Gift ideas</h3>
+      <p class="small">${icon('lock', 14)} Only you can see these. ${esc(p.display_name)} never will.</p>
+      ${open.map(giftRow).join('')}
+      ${ui.editNote && gifts.some((n) => n.id === ui.editNote) ? '' : giftForm(p)}
+      ${given.length ? `<details><summary class="small muted">Given · ${given.length}</summary>${given.map(giftRow).join('')}</details>` : ''}
+    </div>`}`;
 }
 
 function personForm(p) {
@@ -1318,8 +1391,31 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'rm-device': await S.api('DELETE', `/api/devices/${encodeURIComponent(el.dataset.id)}`).catch((err) => toast(err.message)); el.closest('.item').remove(); break;
-    case 'person': { const p = S.state.people[el.dataset.id]; $('#person-edit').innerHTML = personForm(p); $('#person-edit input').focus(); break; }
-    case 'person-cancel': $('#person-edit').innerHTML = ''; break;
+    case 'person': { const p = S.state.people[el.dataset.id]; $('#person-edit', sheet).innerHTML = personForm(p); $('#person-edit input', sheet).focus(); break; }
+    case 'person-cancel': $('#person-edit', sheet).innerHTML = ''; break;
+    case 'note-label': {
+      const form = el.closest('form'), label = $('input[name=label]', form);
+      label.value = el.dataset.label;
+      $('textarea', form).placeholder = THING_HINTS[el.dataset.label] || '';
+      $('textarea', form).focus();
+      break;
+    }
+    case 'note-edit': ui.editNote = el.dataset.id; renderSheet(); $(`form[data-id="${CSS.escape(el.dataset.id)}"] textarea`, sheet)?.focus(); break;
+    case 'note-cancel': ui.editNote = null; renderSheet(); break;
+    case 'note-delete': {
+      const n = S.state.notes[el.dataset.id];
+      if (!n || !confirm(n.kind === 'gift' ? 'Delete this gift idea?' : `Delete this for everyone in ${S.state.space?.name || 'this space'}?`)) break;
+      ui.editNote = null;
+      await S.deleteNote(n.id);
+      break;
+    }
+    case 'gift-given': {
+      const n = S.state.notes[el.dataset.id];
+      if (!n) break;
+      await S.saveNote({ ...n, done: !n.done });
+      if (!n.done) { buzz(15); toast('Given ♥'); }
+      break;
+    }
     case 'rename-space': {
       const name = prompt('Name this space', S.state.space?.name || '');
       if (name?.trim()) { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { name: name.trim() }).catch((err) => toast(err.message)); S.sync(); }
@@ -1443,6 +1539,18 @@ document.addEventListener('submit', async (e) => {
       form.reset();
       document.activeElement?.blur();
       renderSheet();
+    }
+    if (kind === 'note') {
+      const text = String(d.get('body') || '').trim();
+      if (!text) return;
+      const old = form.dataset.id ? S.state.notes[form.dataset.id] : null;
+      // Cleared first, so the redraw that saving causes doesn't carry the words over as a draft.
+      form.reset();
+      ui.editNote = null;
+      await S.saveNote({ ...old, id: form.dataset.id || undefined, kind: form.dataset.kind, about: form.dataset.about, label: String(d.get('label') || '').trim() || null, body: text });
+      document.activeElement?.blur();
+      renderSheet();
+      if (!old) toast(form.dataset.kind === 'gift' ? 'Tucked away. Only you can see it.' : 'Saved ♥');
     }
     if (kind === 'lock') {
       if (lockOn() && !(await checkLock(String(d.get('old') || '')))) throw new Error('The current passcode isn\'t right.');
