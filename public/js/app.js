@@ -438,7 +438,8 @@ function viewCalendar() {
       <button class="icon-btn" data-act="month" data-d="1" aria-label="Next month">${icon('back', 20, 'style="transform:rotate(180deg)"')}</button>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>
     </header>
-    <div class="legend">${Object.values(KINDS).map((k) => `<span><i style="background:${k.color}"></i>${k.label}s</span>`).join('')}</div>
+    <div class="legend">${Object.values(KINDS).map((k) => `<span><i style="background:${k.color}"></i>${k.label}s</span>`).join('')}
+      <button class="btn quiet today-btn" data-act="cal-today">${icon('calendar', 16)} Today</button></div>
     <div class="cal">${cells.join('')}</div>
     <div class="card"><div class="row"><h3 class="grow">${esc(fmtDay(sel, { weekday: true }))}</h3>
       <button class="btn quiet" data-act="log" data-day="${sel}">${icon('plus', 18)} Add</button></div>
@@ -1219,6 +1220,7 @@ document.addEventListener('click', async (e) => {
     case 'tap': sendTap(el.dataset.say); break;
     case 'day': ui.cal.sel = el.dataset.day; renderTab(); break;
     case 'month': changeMonth(Number(el.dataset.d)); break;
+    case 'cal-today': { const d = new Date(); ui.cal = { y: d.getFullYear(), m: d.getMonth(), sel: today() }; renderTab(); break; }
     case 'gallery': ui.gallery = el.dataset.g; renderTab(); break;
     case 'photo': {
       if (ui.select) { ui.select.has(el.dataset.id) ? ui.select.delete(el.dataset.id) : ui.select.add(el.dataset.id); renderTab(); break; }

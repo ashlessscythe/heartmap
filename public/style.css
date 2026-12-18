@@ -141,6 +141,7 @@ input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-an
 .cal .dots { display: flex; gap: 2px; height: 6px; }
 .cal .dots i { width: 6px; height: 6px; border-radius: 50%; }
 .legend { display: flex; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 700; }
+.legend .today-btn { margin-left: auto; min-height: 32px; padding: 0 12px; font-size: 14px; }
 .legend span { display: flex; align-items: center; gap: 6px; background: var(--white); padding: 6px 10px; border-radius: 12px; }
 .legend i { width: 10px; height: 10px; border-radius: 50%; }
 
