@@ -5,7 +5,7 @@ import * as S from './store.js';
 import {
   $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
   daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid, timezone, onYear, nextAnniversary, yearsLabel,
-  distanceKm, fmtDistance, clockIn, zoneGap, callWindow,
+  distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
@@ -145,6 +145,26 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
   sheet.addEventListener('touchcancel', end);
 })();
 
+// Swipe left or right on the calendar to go to the next or previous month.
+(() => {
+  let x0 = 0, y0 = 0, on = false;
+  app.addEventListener('touchstart', (e) => {
+    on = tab === 'calendar' && !sheetRoute && e.touches.length === 1 && !!e.target.closest('.cal, .legend, header.top');
+    if (on) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }
+  }, { passive: true });
+  app.addEventListener('touchend', (e) => {
+    if (!on) return;
+    on = false;
+    const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 400);
+    changeMonth(dx < 0 ? 1 : -1);
+    const cal = $('.cal', app);
+    cal?.animate([{ transform: `translateX(${dx < 0 ? 40 : -40}px)`, opacity: 0.3 }, { transform: 'none', opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  }, { passive: true });
+  app.addEventListener('touchcancel', () => { on = false; }, { passive: true });
+})();
+
 S.on((type, data) => {
   if (type === 'change') {
     if (!S.state.spaceId) return route();
@@ -187,7 +207,7 @@ function momentRow(m, { showDate = true } = {}) {
   const ph = S.photosOf(m.id).length;
   return `<a class="item" href="#/moment/${esc(m.id)}">
     <span class="dot" style="background:${k.color}" aria-hidden="true"></span>
-    <span class="grow"><span class="t">${esc(m.title)}</span>${m.place_name ? `<span class="d" style="display:block">${esc(m.place_name)}</span>` : ''}</span>
+    <span class="grow"><span class="t">${esc(m.title)}</span>${m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
     ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
     ${showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
   </a>`;
@@ -397,6 +417,12 @@ function viewCalendar() {
     </div>
     ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
   </section>`;
+}
+
+function changeMonth(step) {
+  const d = new Date(ui.cal.y, ui.cal.m + step, 1);
+  ui.cal = { y: d.getFullYear(), m: d.getMonth(), sel: ymd(d.getMonth() === new Date().getMonth() && d.getFullYear() === new Date().getFullYear() ? new Date() : d) };
+  renderTab();
 }
 
 // ---------- Search ----------
@@ -615,7 +641,7 @@ function viewUs() {
     <div class="card"><h3>Import and export</h3>
       <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first. To bring photos too, pick the file and the photos together, or a .zip of them all.</p>
       <div class="chips">
-        <a class="btn ghost" href="/import-template.md" download="heartmap-import-template.md">Download template</a>
+        <button class="btn ghost" data-act="template">Download template</button>
         <label class="btn ghost">Import a file<input type="file" accept=".json,application/json,.zip,application/zip,image/*" multiple data-act="import-file" class="sr"></label>
         <button class="btn ghost" data-act="export">Export everything</button>
       </div>
@@ -798,11 +824,11 @@ function newForm(m) {
   const kind = pendingKind, day = pendingDay;
   pendingKind = pendingDay = null;
   return m ? {
-    forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', sticker: m.sticker,
+    forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
     note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     files: [], removed: [], kindTouched: true,
   } : {
-    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', sticker: null, note: '', favorite: false, yearly: true,
+    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
     with: S.people().map((p) => p.id), place: null, files: [], removed: [], kindTouched: !!kind,
   };
 }
@@ -821,9 +847,10 @@ function viewForm() {
     <label class="f">Title<input id="f-title" type="text" name="title" value="${esc(f.title)}" maxlength="120" placeholder="${f.kind === 'trip' ? 'Weekend in Lisbon' : f.kind === 'milestone' ? 'Moved in together' : f.kind === 'plan' ? 'Dinner at Sora' : 'Ice skating'}" required></label>
     <div class="f" style="font-size:13px;font-weight:800;color:var(--muted);display:flex;flex-direction:column;gap:6px"><span id="where-label">Where</span>
       <div id="place">${placeHtml()}</div></div>
-    <div class="two"><label class="f">${f.kind === 'trip' ? 'From' : 'Day'}<input type="date" name="day" value="${esc(f.day)}" required></label>
-      ${f.kind === 'trip' ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
+    <div class="two"><label class="f">${spans(f) ? 'From' : 'Day'}<input type="date" name="day" value="${esc(f.day)}" required></label>
+      ${spans(f) ? `<label class="f">To<input type="date" name="end" value="${esc(f.end)}" min="${esc(f.day)}"></label>`
         : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
+    ${f.kind === 'trip' ? '' : `<label class="switch"><span>More than one day</span><input type="checkbox" name="multi" data-act="multi" ${f.multi ? 'checked' : ''}></label>`}
     ${f.kind === 'milestone' ? `<label class="switch"><span>Repeats every year<small class="d" style="display:block;font-weight:600">Counts down on Home and reminds you both on the day</small></span><input type="checkbox" name="yearly" ${f.yearly ? 'checked' : ''}></label>` : ''}
     <label class="switch"><span>Hide when presenting<small class="d" style="display:block;font-weight:600">It and its photos stay out of view in presentation mode, for everyone in ${esc(S.state.space?.name || 'your space')}</small></span><input type="checkbox" name="discreet" ${f.discreet ? 'checked' : ''}></label>
     ${S.isCircle() ? `<label class="switch"><span>Only who was there can see it<small class="d" style="display:block;font-weight:600">Otherwise everyone in ${esc(S.state.space?.name || 'the circle')} sees it</small></span><input type="checkbox" name="private" ${f.private ? 'checked' : ''}></label>` : ''}
@@ -843,6 +870,8 @@ function viewForm() {
   </form>`;
 }
 
+/** Trips always have a From and To; any other moment can when “More than one day” is on. */
+const spans = (f) => f.kind === 'trip' || f.multi;
 const isAhead = (f) => f.kind === 'plan' || f.day > today();
 const notePrompt = (f) => (isAhead(f) ? 'Anything to remember for the day?' : 'What was it like?');
 
@@ -866,6 +895,7 @@ function readForm() {
   f.day = d.get('day') || f.day;
   if (d.has('time')) f.time = d.get('time') || '';
   if (d.has('end')) f.end = d.get('end') || '';
+  if ($('input[name=multi]', form)) f.multi = d.has('multi');
   f.note = d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
   if ($('input[name=private]', form)) f.private = d.has('private');
@@ -917,12 +947,12 @@ async function saveForm() {
   const err = $('#f-err', sheet);
   if (!f.title.trim()) { err.textContent = 'Give it a title.'; $('#f-title', sheet).focus(); return; }
   if (!f.day) { err.textContent = 'Pick a day.'; return; }
-  if (f.kind === 'trip' && f.end && f.end < f.day) { err.textContent = 'The trip has to end on or after it starts.'; return; }
+  if (spans(f) && f.end && f.end < f.day) { err.textContent = f.kind === 'trip' ? 'The trip has to end on or after it starts.' : 'It has to end on or after it starts.'; return; }
   if (S.isCircle() && f.private && f.with.length < 2) { err.textContent = 'Pick who was there: only they will see it.'; return; }
   const old = f.forId ? S.state.moments[f.forId] : null;
   const id = await S.saveMoment({
-    id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: f.kind !== 'trip' && f.time ? `${f.day}T${f.time}` : f.day,
-    ends_at: f.kind === 'trip' && f.end ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
+    id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: !spans(f) && f.time ? `${f.day}T${f.time}` : f.day,
+    ends_at: spans(f) && f.end && f.end > f.day ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
     sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: S.isCircle() && !!f.private, discreet: !!f.discreet,
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
@@ -1093,11 +1123,7 @@ document.addEventListener('click', async (e) => {
     case 'back': back(); break;
     case 'tap': sendTap(el.dataset.say); break;
     case 'day': ui.cal.sel = el.dataset.day; renderTab(); break;
-    case 'month': {
-      const d = new Date(ui.cal.y, ui.cal.m + Number(el.dataset.d), 1);
-      ui.cal = { y: d.getFullYear(), m: d.getMonth(), sel: ymd(d.getMonth() === new Date().getMonth() && d.getFullYear() === new Date().getFullYear() ? new Date() : d) };
-      renderTab(); break;
-    }
+    case 'month': changeMonth(Number(el.dataset.d)); break;
     case 'gallery': ui.gallery = el.dataset.g; renderTab(); break;
     case 'photo': {
       if (ui.select) { ui.select.has(el.dataset.id) ? ui.select.delete(el.dataset.id) : ui.select.add(el.dataset.id); renderTab(); break; }
@@ -1275,15 +1301,21 @@ document.addEventListener('click', async (e) => {
       if (name?.trim()) { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { name: name.trim() }).catch((err) => toast(err.message)); S.sync(); }
       break;
     }
+    case 'template': {
+      try {
+        const r = await fetch('/import-template.md');
+        if (!r.ok) throw new Error('Could not load the template.');
+        await saveFile(new Blob([await r.text()], { type: 'text/markdown' }), 'heartmap-import-template.md', 'Heartmap import template');
+      } catch (err) { toast(err.message || 'Could not save the template.'); }
+      break;
+    }
     case 'export': {
+      el.disabled = true;
       try {
         const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/export`, undefined, { raw: true });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(await r.blob());
-        a.download = `heartmap-${today()}.json`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      } catch (err) { toast(err.message); }
+        await saveFile(new Blob([await r.blob()], { type: 'application/json' }), `heartmap-${today()}.json`, 'Heartmap export');
+      } catch (err) { toast(err.message || 'Could not export.'); }
+      el.disabled = false;
       break;
     }
     case 'confirm-import': {
@@ -1324,6 +1356,8 @@ document.addEventListener('change', async (e) => {
     const files = [...el.files];
     toast(`Adding ${plural(files.length, 'photo')}…`);
     for (const file of files) await S.addPhoto(el.dataset.id, file).catch(() => toast('One photo could not be read.'));
+  } else if (act === 'multi') {
+    rerenderForm();
   } else if (act === 'import-file' && el.files[0]) {
     await previewImport([...el.files]);
     el.value = '';

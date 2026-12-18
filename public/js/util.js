@@ -163,6 +163,27 @@ export function toast(text, ms = 2600) {
   setTimeout(() => t.remove(), ms + 400);
 }
 
+/**
+ * Hands a file to the person. In the iPhone app the native share sheet opens (Save to Files, AirDrop, Mail…): a plain
+ * download link there would open the file full screen with no way back. Phones and tablets in the browser use the Web
+ * Share sheet when it takes files; everything else downloads. Resolves 'shared' or 'downloaded', or false if the person closed the sheet.
+ */
+export async function saveFile(blob, name, title = name) {
+  const native = globalThis.HeartmapNative;
+  if (native?.saveFile) return native.saveFile(blob, name, title);
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title }); return 'shared'; }
+    catch (e) { if (e.name === 'AbortError') return false; /* otherwise fall back to a download */ }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  return 'downloaded';
+}
+
 export const buzz = (p = 30) => { try { navigator.vibrate?.(p); } catch { /* not supported */ } };
 export const timezone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 

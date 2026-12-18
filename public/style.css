@@ -62,6 +62,9 @@ button { cursor: pointer; }
 .item:hover { background: color-mix(in srgb, var(--rose) 8%, transparent); }
 .item .t { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .d { font-size: 13px; color: var(--muted); white-space: nowrap; }
+/* The title and place sit in a block of their own so long ones end in … instead of running under the sticker and date. */
+.item .grow > .t, .item .grow > .d { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item > svg, .item > .d { flex-shrink: 0; }
 .dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
 .avatars { display: flex; }
 .avatar { width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--cream); display: grid; place-items: center; font-weight: 800; font-size: 14px; color: var(--ink); }

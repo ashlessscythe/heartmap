@@ -4,7 +4,7 @@
 
 import * as S from './store.js';
 import { loadLib, STYLE } from './map.js';
-import { $, esc, icon, sticker, KINDS, dayOf, fmtDay, parseDay, plural, toast, distanceKm, fmtDistance } from './util.js';
+import { $, esc, icon, sticker, KINDS, dayOf, fmtDay, parseDay, plural, toast, distanceKm, fmtDistance, saveFile } from './util.js';
 
 const STEP = 3800, INTRO = 3200;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -248,17 +248,7 @@ async function shareYear(st, btn) {
   btn.disabled = true;
   try {
     const blob = await yearPicture(st);
-    const file = new File([blob], `heartmap-${st.year}.png`, { type: 'image/png' });
-    if (navigator.canShare?.({ files: [file] })) {
-      await navigator.share({ files: [file], title: `Our ${st.year}` }).catch(() => {});
-    } else {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = file.name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast('Saved the picture');
-    }
+    if (await saveFile(blob, `heartmap-${st.year}.png`, `Our ${st.year}`) === 'downloaded') toast('Saved the picture');
   } catch (e) { toast(e.message || 'Could not make the picture.'); }
   btn.disabled = false;
 }

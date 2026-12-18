@@ -5,16 +5,35 @@
 //  - Taps buzz through the Taptic Engine (navigator.vibrate does nothing on iPhone).
 //  - The bar above the iOS keyboard is hidden; the layout doesn't move when the keyboard opens.
 //  - The app syncs when it comes back to the front.
+//  - Files (the import template, Export everything, the year picture) go to the share sheet: a download link in the
+//    web view would open the file full screen with no way back.
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const Haptics = registerPlugin('Haptics');
 const Keyboard = registerPlugin('Keyboard');
 const App = registerPlugin('App');
+const Filesystem = registerPlugin('Filesystem');
+const Share = registerPlugin('Share');
+
+const base64 = (blob) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(String(r.result).slice(String(r.result).indexOf(',') + 1));
+  r.onerror = () => rej(r.error);
+  r.readAsDataURL(blob);
+});
+
+/** Writes the file to the app's cache and opens the share sheet on it. Resolves 'shared', or false if closed. */
+async function saveFile(blob, name, title) {
+  const { uri } = await Filesystem.writeFile({ path: name, data: await base64(blob), directory: 'CACHE' });
+  try { await Share.share({ title, files: [uri], dialogTitle: title }); return 'shared'; }
+  catch (e) { if (/cancel/i.test(e?.message || '')) return false; throw e; }
+}
 
 globalThis.HeartmapNative = {
   api: 'https://heartmap.tonysapps.info',
   web: 'https://heartmap.tonysapps.info',
   platform: Capacitor.getPlatform(),
+  saveFile,
 };
 
 if (Capacitor.getPlatform() === 'ios') Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {});
