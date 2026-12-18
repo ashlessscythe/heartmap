@@ -634,7 +634,11 @@ test('the iPhone app origin may call the API; other sites get no CORS headers', 
   const env = fresh();
   const pre = await worker.fetch(new Request('https://heartmap.test/api/me', { method: 'OPTIONS', headers: { origin: 'capacitor://localhost' } }), env, ctx);
   assert.equal(pre.status, 204);
-  assert.match(pre.headers.get('access-control-allow-headers'), /authorization/);
+  // Every header the app sends must be allowed, or the iPhone app's requests fail as if offline.
+  const allowed = pre.headers.get('access-control-allow-headers').split(',').map((h) => h.trim());
+  const sent = [...readFileSync(new URL('../public/js/store.js', import.meta.url), 'utf8').matchAll(/'(x-heartmap-[a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.ok(sent.length >= 2, 'found the headers store.js sends');
+  for (const h of ['authorization', 'content-type', ...sent]) assert.ok(allowed.includes(h), `CORS allows ${h}`);
   const r = await worker.fetch(new Request('https://heartmap.test/api/me', { headers: { origin: 'capacitor://localhost' } }), env, ctx);
   assert.equal(r.status, 401);
   assert.equal(r.headers.get('access-control-allow-origin'), 'capacitor://localhost');

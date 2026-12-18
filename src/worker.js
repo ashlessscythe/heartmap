@@ -1328,7 +1328,7 @@ const APP_ORIGINS = ['capacitor://localhost', 'https://localhost'];
 const corsHeaders = (origin) => ({
   'access-control-allow-origin': origin, vary: 'origin',
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type, x-heartmap-as',
+  'access-control-allow-headers': 'authorization, content-type, x-heartmap-as, x-heartmap-e2e',
   'access-control-expose-headers': 'content-disposition',
   'access-control-max-age': '86400',
 });
