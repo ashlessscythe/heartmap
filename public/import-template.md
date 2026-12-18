@@ -23,6 +23,9 @@ Rules:
 - "with" lists the names of the people who were there, spelled the same way every time. Use the same names in "people".
 - "note" is one or two sentences in the writer's own words, if there is something worth keeping.
 - "photos" lists photo file names only when the notes name them (like IMG_0412.jpg), or https links to photos online.
+- "little_things" lists things worth remembering about a person: a coffee order, sizes, allergies, favorite flowers, what they can't stand. "about" is their name (as in "people"), "label" says what it is ("Coffee order"), "text" is the thing itself.
+- "gift_ideas" lists things a person mentioned wanting. "for" is their name, "text" is the idea, and "given": true if it was already given. Only whoever imports the file will see gift ideas.
+- Leave "little_things" or "gift_ideas" out if the notes have none.
 - Leave any field you are not sure about out. Never guess.
 
 My notes:
@@ -53,6 +56,12 @@ My notes:
       "yearly": false,                  optional, milestones only: they repeat every year (an anniversary) unless this is false
       "photos": ["IMG_0412.jpg"]        optional: file names of photos you'll import with this file, or https links
     }
+  ],
+  "little_things": [                    optional: things to remember about someone (everyone in your space sees these)
+    { "about": "Riley", "label": "Coffee order", "text": "Oat cortado, extra hot" }
+  ],
+  "gift_ideas": [                       optional: only you will see these, never the person they're for
+    { "for": "Riley", "text": "Green ceramic mug from the Sunday market", "given": false }
   ]
 }
 ```
@@ -67,6 +76,14 @@ My notes:
     { "date": "2024-02-14", "kind": "milestone", "title": "First date", "place": "Menya Ramen, Denver", "with": ["Yael", "Riley"], "note": "First time we got the spicy one", "sticker": "spicy", "favorite": true },
     { "date": "2024-06-21", "end_date": "2024-06-24", "kind": "trip", "title": "Weekend in Santa Fe", "place": "Santa Fe, New Mexico", "with": ["Yael", "Riley"] },
     { "date": "2025-12-12", "time": "19:00", "kind": "date", "title": "Ice skating", "place": "Civic Park ice rink, Denver", "lat": 39.7337, "lng": -104.9856, "with": ["Yael", "Riley"], "note": "Riley fell twice", "sticker": "heart" }
+  ],
+  "little_things": [
+    { "about": "Riley", "label": "Coffee order", "text": "Oat cortado, extra hot" },
+    { "about": "Riley", "label": "Can't stand", "text": "Cilantro" },
+    { "about": "Yael", "label": "Favorite flowers", "text": "Ranunculus" }
+  ],
+  "gift_ideas": [
+    { "for": "Riley", "text": "Green ceramic mug from the Sunday market" }
   ]
 }
 ```

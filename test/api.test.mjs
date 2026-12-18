@@ -766,3 +766,25 @@ test('gift ideas: only the author ever sees one, never the person it is about; i
   assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM notes WHERE id = 'gggggggg-0003'").get().n, 0);
   assert.equal((await a.get(url('/sync?since=0'))).body.notes.length, 1);
 });
+
+test('import: little things and gift ideas come in, skip repeats, gift ideas stay mine, and undo takes them out', async () => {
+  const { a, b, space, yael, riley } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  await a.put(url('/notes/nnnnnnnn-0100'), { kind: 'thing', about: riley, label: 'Coffee order', body: 'Oat cortado' });
+  const file = { version: 1, people: [{ name: 'Riley' }],
+    little_things: [{ about: 'Riley', label: 'Coffee order', text: 'oat  cortado' }, { about: 'riley', text: 'Hates cilantro' }, { about: 'Nobody', text: 'x' }, { about: 'Riley' }],
+    gift_ideas: [{ for: 'Riley', text: 'Green mug', given: true }, { for: 'Yael', text: 'about myself' }] };
+  const dry = (await a.post(url('/import?dry=1'), file)).body;
+  assert.deepEqual([dry.things, dry.gifts, dry.noteDuplicates, dry.batch], [1, 1, 1, null]);
+  assert.ok(dry.warnings.some((w) => w.field === 'little_things'));
+  const done = (await a.post(url('/import'), file)).body;
+  assert.ok(done.batch);
+  const mine = (await a.get(url('/sync?since=0'))).body.notes;
+  assert.deepEqual(mine.map((n) => [n.kind, n.body, n.done]).sort(), [['gift', 'Green mug', true], ['thing', 'Hates cilantro', false], ['thing', 'Oat cortado', false]]);
+  assert.ok(!(await b.get(url('/sync?since=0'))).body.notes.some((n) => n.kind === 'gift'), 'Riley never sees the imported gift idea');
+  // an export imports back as all repeats
+  const again = (await a.post(url('/import?dry=1'), (await a.get(url('/export'))).body)).body;
+  assert.deepEqual([again.things, again.gifts], [0, 0]);
+  assert.equal((await a.post(url(`/import/${done.batch}/undo`))).status, 200);
+  assert.deepEqual((await a.get(url('/sync?since=0'))).body.notes.map((n) => n.body), ['Oat cortado']);
+});

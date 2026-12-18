@@ -5,6 +5,7 @@ export const FORMAT_VERSION = 1;
 export const KINDS = ['date', 'happening', 'trip', 'milestone', 'plan'];
 export const STICKERS = ['heart', 'star', 'laugh', 'cozy', 'spicy', 'sparkle', 'flower', 'coffee'];
 export const MAX_MOMENTS = 2000;
+export const MAX_NOTES = 500;
 export const LIMITS = { title: 120, place: 160, note: 2000, name: 40, noteLabel: 60, noteBody: 1000 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -49,8 +50,10 @@ export function checkFile(data) {
     seen.add(normName(name));
     people.push({ name: name.slice(0, LIMITS.name), color: /^#[0-9a-fA-F]{6}$/.test(p.color || '') ? p.color : null });
   }
-  const list = Array.isArray(data.moments) ? data.moments : null;
-  if (!list) { errors.push({ row: null, field: 'moments', msg: 'moments must be a list.' }); return { people, moments, errors, warnings }; }
+  const notes = checkNotes(data, warnings);
+  // A file may hold only little things or gift ideas.
+  const list = Array.isArray(data.moments) ? data.moments : data.moments == null && notes.length ? [] : null;
+  if (!list) { errors.push({ row: null, field: 'moments', msg: 'moments must be a list.' }); return { people, moments, notes, errors, warnings }; }
   if (list.length > MAX_MOMENTS) errors.push({ row: null, field: 'moments', msg: `Only the first ${MAX_MOMENTS} moments are read.` });
   list.slice(0, MAX_MOMENTS).forEach((m, row) => {
     const bad = (field, msg) => errors.push({ row, field, msg });
@@ -94,8 +97,31 @@ export function checkFile(data) {
       postponed: kind === 'plan' && m.postponed === true,
     });
   });
-  return { people, moments, errors, warnings };
+  return { people, moments, notes, errors, warnings };
 }
+
+/** little_things [{ about, label, text }] and gift_ideas [{ for, text, given }] to { kind, name, label, body, done }. */
+function checkNotes(data, warnings) {
+  const out = [];
+  const read = (key, kind, nameKey) => {
+    const list = data[key];
+    if (list == null) return;
+    if (!Array.isArray(list)) { warnings.push({ row: null, field: key, msg: `${key} must be a list; it was left out.` }); return; }
+    let skipped = 0;
+    for (const n of list.slice(0, MAX_NOTES)) {
+      const name = str(n?.[nameKey]), body = str(n?.text);
+      if (!name || !body) { skipped++; continue; }
+      out.push({ kind, name: name.slice(0, LIMITS.name), label: kind === 'thing' ? (str(n.label) || '').slice(0, LIMITS.noteLabel) || null : null,
+        body: body.slice(0, LIMITS.noteBody), done: kind === 'gift' && n.given === true });
+    }
+    if (skipped) warnings.push({ row: null, field: key, msg: `${skipped} in ${key} had no "${nameKey}" or "text" and were left out.` });
+  };
+  read('little_things', 'thing', 'about');
+  read('gift_ideas', 'gift', 'for');
+  return out;
+}
+/** Same note about the same person = already there. */
+export const noteKey = (kind, about, body) => [kind, about, normName(body)].join('|');
 
 /** Same date, same place and the same people = the same moment. `withIds` must be sorted person ids. */
 export const dedupeKey = (date, place, withIds) => [date, normPlace(place), withIds.join(',')].join('|');
@@ -120,8 +146,9 @@ export function matchPeople(names, spacePeople) {
  * Builds the import plan: which moments are new, which are duplicates, and which places have no pin yet.
  * `existingKeys` is a Set of dedupeKey()s already in the space.
  */
-export function planImport(checked, spacePeople, existingKeys) {
-  const allNames = [...checked.people.map((p) => p.name), ...checked.moments.flatMap((m) => m.with)];
+export function planImport(checked, spacePeople, existingKeys, existingNotes = new Set(), meId = null) {
+  const notes = checked.notes || [];
+  const allNames = [...checked.people.map((p) => p.name), ...checked.moments.flatMap((m) => m.with), ...notes.map((n) => n.name)];
   const { byName, unmatched } = matchPeople(allNames, spacePeople);
   const add = [], duplicates = [];
   const keys = new Set(existingKeys);
@@ -133,8 +160,19 @@ export function planImport(checked, spacePeople, existingKeys) {
     add.push({ ...m, withIds });
   }
   const toGeocode = [...new Set(add.filter((m) => m.place && m.lat == null).map((m) => m.place))];
+  // Little things and gift ideas go to people already in the space; a gift idea can't be about yourself.
+  const addNotes = [], seenNotes = new Set(existingNotes);
+  let noteDuplicates = 0;
+  for (const n of notes) {
+    const about = byName.get(normName(n.name));
+    if (!about || (n.kind === 'gift' && about === meId)) continue;
+    const key = noteKey(n.kind, about, n.body);
+    if (seenNotes.has(key)) { noteDuplicates++; continue; }
+    seenNotes.add(key);
+    addNotes.push({ ...n, about });
+  }
   return {
-    add, duplicates, toGeocode,
+    add, duplicates, toGeocode, addNotes, noteDuplicates,
     matched: [...byName.entries()].map(([name, id]) => ({ name, id })),
     unmatched,
   };

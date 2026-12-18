@@ -5,7 +5,7 @@
 import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
-import { checkFile, planImport, toExport, dedupeKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
+import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
 
 export { SpaceHub };
 
@@ -70,7 +70,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '10';
+const SCHEMA_VERSION = '11';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -571,7 +571,8 @@ async function existingKeys(env, space) {
 async function importFile(env, space, me, accountId, data, dry) {
   const checked = checkFile(data);
   const people = await all(env, 'SELECT id, display_name FROM people WHERE space_id = ? AND deleted = 0', space);
-  const plan = planImport(checked, people, await existingKeys(env, space));
+  const known = await all(env, "SELECT kind, about, body FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?)", space, me.id);
+  const plan = planImport(checked, people, await existingKeys(env, space), new Set(known.map((n) => noteKey(n.kind, n.about, n.body))), me.id);
   const summary = {
     found: checked.moments.length, add: plan.add.length, duplicates: plan.duplicates.length,
     matched: plan.matched.map((m) => people.find((p) => p.id === m.id)?.display_name).filter(Boolean),
@@ -579,12 +580,18 @@ async function importFile(env, space, me, accountId, data, dry) {
     errors: checked.errors.slice(0, 50), errorCount: checked.errors.length, warnings: checked.warnings.slice(0, 20),
     sample: plan.add.slice(0, 5).map((m) => ({ date: m.date, kind: m.kind, title: m.title, place: m.place })),
     files: [...new Set(plan.add.flatMap((m) => m.files))],
+    things: plan.addNotes.filter((n) => n.kind === 'thing').length, gifts: plan.addNotes.filter((n) => n.kind === 'gift').length,
+    noteDuplicates: plan.noteDuplicates,
   };
-  if (dry || !plan.add.length) return { ...summary, batch: null };
+  if (dry || !(plan.add.length + plan.addNotes.length)) return { ...summary, batch: null };
   const batch = uid();
   const rev = await bump(env, space);
   const now = Date.now();
-  const stmts = [q(env, 'INSERT INTO import_batches (id, space_id, account_id, created_at, count) VALUES (?, ?, ?, ?, ?)', batch, space, accountId, now, plan.add.length)];
+  const stmts = [q(env, 'INSERT INTO import_batches (id, space_id, account_id, created_at, count) VALUES (?, ?, ?, ?, ?)', batch, space, accountId, now, plan.add.length + plan.addNotes.length)];
+  for (const n of plan.addNotes) {
+    stmts.push(q(env, `INSERT INTO notes (id, space_id, about, author, kind, label, body, done, created_at, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, uid(), space, n.about, me.id, n.kind, n.label, n.body, n.done ? 1 : 0, now, batch, rev, now));
+  }
   const added = [];
   for (const m of plan.add) {
     const mid = uid();
@@ -611,6 +618,7 @@ async function undoImport(env, space, batch) {
   await env.DB.batch([
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE deleted = 0 AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', rev, now, batch, space),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE import_batch = ? AND space_id = ? AND deleted = 0', rev, now, batch, space),
+    q(env, 'UPDATE notes SET deleted = 1, rev = ?, updated_at = ? WHERE import_batch = ? AND space_id = ? AND deleted = 0', rev, now, batch, space),
     q(env, 'UPDATE import_batches SET undone = 1 WHERE id = ?', batch),
   ]);
   return rev;

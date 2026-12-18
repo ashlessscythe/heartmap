@@ -94,4 +94,6 @@ export const MIGRATIONS = [
   'ALTER TABLE photos ADD COLUMN discreet INTEGER NOT NULL DEFAULT 0',
   // A plan that was put off: off Coming up and Home, no morning-of reminder, until someone picks a new day.
   'ALTER TABLE moments ADD COLUMN postponed INTEGER NOT NULL DEFAULT 0',
+  // Little things and gift ideas brought in by an import, so undoing it takes them out again.
+  'ALTER TABLE notes ADD COLUMN import_batch TEXT',
 ];

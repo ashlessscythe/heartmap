@@ -778,6 +778,7 @@ function importResultHtml(r) {
   if (r.error) return `<p class="err">${esc(r.error)}</p>`;
   const lines = [
     `<b>${plural(r.found, 'moment')}</b> found in the file. <b>${r.add}</b> ${r.batch ? 'added' : 'would be added'}${r.duplicates ? `, ${r.duplicates} already here (skipped)` : ''}.`,
+    r.things || r.gifts ? `${[r.things && plural(r.things, 'little thing'), r.gifts && `${plural(r.gifts, 'gift idea')} (only you will see them)`].filter(Boolean).join(' and ')} ${r.batch ? 'added' : 'would be added'}${r.noteDuplicates ? `, ${r.noteDuplicates} already here` : ''}.` : '',
     r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
     r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
     r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
@@ -787,7 +788,7 @@ function importResultHtml(r) {
   const errs = r.errors?.length ? `<pre class="import">${r.errors.map((e) => esc(`${e.row != null ? `Moment ${e.row + 1}` : 'File'}: ${e.msg}`)).join('\n')}</pre>` : '';
   const sample = r.sample?.length && !r.batch ? `<div class="list">${r.sample.map((m) => `<p class="small">• ${esc(fmtDay(m.date, { year: true }))} · ${esc(m.title)}${m.place ? ` · ${esc(m.place)}` : ''}</p>`).join('')}</div>` : '';
   const actions = r.batch ? `<button class="btn ghost" data-act="undo-import" data-id="${esc(r.batch)}">Undo this import</button>`
-    : r.add ? `<div class="row"><button class="btn primary grow" data-act="confirm-import">Import ${plural(r.add, 'moment')}</button><button class="btn ghost" data-act="cancel-import">Cancel</button></div>` : '';
+    : r.add || r.things || r.gifts ? `<div class="row"><button class="btn primary grow" data-act="confirm-import">Import ${r.add ? plural(r.add, 'moment') : 'them'}</button><button class="btn ghost" data-act="cancel-import">Cancel</button></div>` : '';
   return `<div class="card lav" style="margin-top:8px">${lines}${errs}${sample}${actions}</div>`;
 }
 
