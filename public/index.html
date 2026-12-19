@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Heartmap: map your time together</title>
 <meta name="description" content="A shared diary of every date, trip and anniversary, on a calendar and a map. For couples, long distance, circles or just you. Free, with no ads and no tracking.">
 <meta name="theme-color" content="#FFF7F4">
@@ -28,7 +28,8 @@
 }
 .hm-check body { visibility: hidden; }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+/* Like the app: no pinch or double-tap zoom (iOS Safari ignores user-scalable=no, so touch-action does it there). */
+html { scroll-behavior: smooth; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin: 0; background: var(--cream); color: var(--ink); font: 18px/1.6 Nunito, system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
 h1, h2, h3 { font-family: Fredoka, Nunito, sans-serif; font-weight: 600; line-height: 1.12; margin: 0; }
 p { margin: 0; }
