@@ -321,3 +321,9 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .note .icon-btn { background: none; box-shadow: none; width: 40px; height: 40px; }
 .note.given p { text-decoration: line-through; opacity: 0.7; }
 .card details summary { cursor: pointer; padding: 6px 0; }
+
+/* Photos dragged in from another app: a banner says where they'll go, and the moment under the finger lights up. */
+body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; right: 12px; top: calc(12px + var(--safe-t)); z-index: 100; pointer-events: none;
+  padding: 14px 18px; border: 3px dashed var(--rose); border-radius: 22px; background: var(--cream); color: var(--rose-ink); font-weight: 800; font-size: 17px; text-align: center;
+  box-shadow: 0 8px 24px rgba(30, 20, 28, 0.2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drop-on { outline: 3px solid var(--rose); outline-offset: 2px; border-radius: 16px; }

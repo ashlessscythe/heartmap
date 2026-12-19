@@ -429,7 +429,7 @@ function viewCalendar() {
     const kinds = [...new Set(list.map((x) => x.kind))].slice(0, 3);
     // A day with photos shows the first one behind the date.
     const cover = [...list].sort(byStart).map((x) => S.photosOf(x.id)[0]).find(Boolean);
-    cells.push(`<button data-act="day" data-day="${k}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''}" aria-pressed="${k === sel}"
+    cells.push(`<button data-act="day" data-day="${k}" data-moments="${list.map((x) => esc(x.id)).join(' ')}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''}" aria-pressed="${k === sel}"
       aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}">
       ${cover ? `<span class="cover" aria-hidden="true">${photoImg(cover)}</span>` : ''}<span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
   }
@@ -1149,18 +1149,96 @@ function commentsHtml(m) {
 // ---------- log a moment ----------
 
 function newForm(m) {
-  const kind = pendingKind, day = pendingDay;
-  pendingKind = pendingDay = null;
+  const kind = pendingKind, day = pendingDay, dropped = !m && pendingFiles;
+  pendingKind = pendingDay = pendingFiles = null;
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
     note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
-    with: S.people().map((p) => p.id), place: null, files: [], removed: [], order: [], kindTouched: !!kind,
+    with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), removed: [], kindTouched: !!kind,
   };
 }
+const droppedFiles = (list) => {
+  const files = (list || []).map((file) => ({ id: uid(), file, preview: URL.createObjectURL(file) }));
+  return { files, order: files.map((x) => x.id) };
+};
 let pendingKind = null, pendingDay = null;
+/** Adds picked or dropped photo files to the moment form (after what's there). */
+function formAddFiles(files) {
+  readForm();
+  for (const file of files) { const id = uid(); ui.form.files.push({ id, file, preview: URL.createObjectURL(file) }); ui.form.order.push(id); }
+  rerenderForm();
+}
+
+// Drop photos in from another app (on iPhone: hold one in Photos, switch to Heartmap with another finger, let go) or
+// from the desktop. They go to the moment you drop them on: the form or moment that's open, or the moment card or
+// photo under your finger (it lights up, and the banner names it). Dropped anywhere else they start a new moment.
+(() => {
+  const images = (dt) => [...(dt?.files || [])].filter((f) => /^image\//.test(f.type) || (!f.type && /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(f.name)));
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const ready = () => S.state.spaceId && !tabs.hidden && !S.presenting();
+  /** What a drop at this spot does: { form } for the open form, { id, el } for a moment, {} for a new moment. */
+  const target = (e) => {
+    if (ui.form && sheetRoute?.name === 'log') return { form: true };
+    if (sheetRoute?.name === 'moment') return S.state.moments[sheetRoute.arg] ? { id: sheetRoute.arg } : null;
+    if (sheetRoute) return null;
+    const a = e.target.closest?.('a[href^="#/moment/"]');
+    if (a) { const id = decodeURIComponent(a.getAttribute('href').slice(9)); return S.state.moments[id] ? { id, el: a } : null; }
+    const ph = e.target.closest?.('[data-act="photo"][data-id]');
+    const mid = ph && S.state.photos[ph.dataset.id]?.moment_id;
+    if (mid && S.state.moments[mid]) return { id: mid, el: ph };
+    // A calendar day: its one moment, or a new moment on that day; with several, open the day and pick one.
+    const day = e.target.closest?.('.cal [data-act="day"][data-day]');
+    if (day) {
+      const list = day.dataset.moments.split(' ').filter((id) => S.state.moments[id]);
+      if (list.length === 1) return { id: list[0], el: day };
+      if (!list.length) return { day: day.dataset.day, el: day };
+      return { el: day, msg: `${list.length} moments that day: tap it, then drop on one` };
+    }
+    return {};
+  };
+  let depth = 0, lit = null;
+  const light = (el) => { if (lit === el) return; lit?.classList.remove('drop-on'); lit = el || null; lit?.classList.add('drop-on'); };
+  const off = () => { depth = 0; light(null); document.body.classList.remove('dropping'); };
+  addEventListener('dragenter', (e) => { if (hasFiles(e) && ready()) depth++; });
+  addEventListener('dragleave', (e) => { if (hasFiles(e) && --depth <= 0) off(); });
+  addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); // without this the browser would open the photo instead
+    const t = ready() && target(e);
+    e.dataTransfer.dropEffect = t ? 'copy' : 'none';
+    if (!t) return off();
+    if (t.msg) e.dataTransfer.dropEffect = 'none';
+    light(t.el);
+    const title = t.id && S.state.moments[t.id].title;
+    document.body.dataset.drop = t.msg || (t.form ? 'Drop to add to this moment' : t.id ? `Drop to add to “${title}”`
+      : t.day ? `Drop to start a moment on ${fmtDay(t.day)}` : 'Drop to start a new moment');
+    document.body.classList.add('dropping');
+  });
+  addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    off();
+    const t = ready() && target(e);
+    if (!t || t.msg) return;
+    const files = images(e.dataTransfer);
+    if (!files.length) return toast('Only photos can go in a moment.');
+    buzz(15);
+    if (t.form) return formAddFiles(files);
+    if (t.id) {
+      const m = S.state.moments[t.id];
+      toast(`Adding ${plural(files.length, 'photo')} to “${m.title}”…`);
+      for (const file of files) await S.addPhoto(t.id, file).catch(() => toast('One photo could not be read.'));
+      return;
+    }
+    ui.form = null; pendingFiles = files; pendingDay = t.day || null;
+    go('#/log');
+  });
+  addEventListener('dragend', off);
+})();
+let pendingFiles = null;
 
 function viewForm() {
   const f = ui.form;
@@ -1791,9 +1869,7 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   const act = el.dataset?.act;
   if (act === 'pick-photos') {
-    readForm();
-    for (const file of el.files) { const id = uid(); ui.form.files.push({ id, file, preview: URL.createObjectURL(file) }); ui.form.order.push(id); }
-    rerenderForm();
+    formAddFiles([...el.files]);
   } else if (act === 'add-photos') {
     const files = [...el.files];
     toast(`Adding ${plural(files.length, 'photo')}…`);
