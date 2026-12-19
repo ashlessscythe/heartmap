@@ -2,8 +2,8 @@ import Capacitor
 import LocalAuthentication
 
 /// Face ID (or Touch ID) for the app lock, through iOS's own LocalAuthentication. The face never reaches the app:
-/// iOS only answers yes or no. The web app reaches it as HeartmapNative.biometric (native-entry.js) and keeps its own
-/// passcode as the fallback (public/js/lock.js), so it asks for biometrics only, not the iPhone's passcode.
+/// iOS only answers yes or no. The web app reaches it as HeartmapNative.biometric (native-entry.js). With a Heartmap
+/// passcode set, that passcode is the fallback (biometrics only here); without one, the iPhone's own passcode is.
 @objc(BiometricPlugin)
 public class BiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "BiometricPlugin"
@@ -31,13 +31,21 @@ public class BiometricPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Resolves { ok: true } when iOS recognised the person. Otherwise { ok: false, reason }, where reason is
-    /// "fallback" (they tapped Use passcode), "cancel" or "failed".
+    /// "fallback" (they tapped Use passcode), "cancel", "unavailable" (the iPhone has no passcode at all, so there is
+    /// nothing to check) or "failed". devicePasscode: true lets the iPhone's passcode stand in when Face ID can't.
     @objc func verify(_ call: CAPPluginCall) {
         let ctx = LAContext()
-        ctx.localizedFallbackTitle = call.getString("fallback") ?? "Use passcode"
+        let device = call.getBool("devicePasscode") ?? false
+        let policy: LAPolicy = device ? .deviceOwnerAuthentication : .deviceOwnerAuthenticationWithBiometrics
+        if !device { ctx.localizedFallbackTitle = call.getString("fallback") ?? "Use passcode" }
         ctx.localizedCancelTitle = call.getString("cancel") ?? "Cancel"
         let reason = call.getString("reason") ?? "Unlock Heartmap"
-        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, error in
+        var canError: NSError?
+        if !ctx.canEvaluatePolicy(policy, error: &canError) {
+            let code = (canError as? LAError)?.code
+            call.resolve(["ok": false, "reason": code == .passcodeNotSet ? "unavailable" : "failed"]); return
+        }
+        ctx.evaluatePolicy(policy, localizedReason: reason) { ok, error in
             if ok { call.resolve(["ok": true]); return }
             let code = (error as? LAError)?.code
             let why: String

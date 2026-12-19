@@ -73,8 +73,9 @@ globalThis.HeartmapNative = {
   biometric: {
     /** 'faceID', 'touchID' or 'opticID' when it can be used now, else null. */
     kind: async () => { try { const { kind } = await Biometric.kind(); return kind && kind !== 'none' ? kind : null; } catch { return null; } },
-    /** { ok, reason }: reason is 'fallback' (Use passcode), 'cancel' or 'failed'. */
-    verify: async (reason) => { try { return await Biometric.verify({ reason }); } catch { return { ok: false, reason: 'failed' }; } },
+    /** { ok, reason }: reason is 'fallback' (Use passcode), 'cancel', 'unavailable' (no iPhone passcode) or 'failed'.
+     *  devicePasscode lets the iPhone's own passcode stand in when Face ID can't. */
+    verify: async (reason, { devicePasscode = false } = {}) => { try { return await Biometric.verify({ reason, devicePasscode }); } catch { return { ok: false, reason: 'failed' }; } },
   },
 };
 

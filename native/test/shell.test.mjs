@@ -88,4 +88,5 @@ test('Face ID unlock: the permission text is in Info.plist and the plugin is bui
   assert.match(read(here, 'ios', 'App', 'App', 'BiometricPlugin.swift'), /deviceOwnerAuthenticationWithBiometrics/);
   assert.match(read(here, 'native-entry.js'), /registerPlugin\('Biometric'\)/);
   assert.match(read(pub, 'js', 'lock.js'), /HeartmapNative\?\.biometric/);
+  assert.match(read(here, 'ios', 'App', 'App', 'BiometricPlugin.swift'), /\.deviceOwnerAuthentication :/, 'the iPhone passcode can stand in when there is no Heartmap passcode');
 });

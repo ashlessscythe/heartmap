@@ -1,8 +1,9 @@
 // App lock: a passcode for this device. It keeps a person who picks up the phone out of Heartmap; it doesn't
 // encrypt anything (the data on the server is still guarded by the device's sign-in). Only a salted PBKDF2 hash
 // of the passcode is kept, in this browser's localStorage. Locks on open and after a minute in the background.
-// In the iPhone app, Face ID (or Touch ID) can unlock it instead: iOS's own LocalAuthentication answers yes or no
-// (HeartmapNative.biometric), and the passcode stays as the fallback. It is off until turned on under Us › App lock.
+// In the iPhone app, Face ID (or Touch ID) is its own switch under Us › Face ID lock: iOS's own LocalAuthentication
+// answers yes or no (HeartmapNative.biometric). With a Heartmap passcode set, that passcode is the fallback; without
+// one, the iPhone's own passcode is. Either one, or both, locks the app.
 
 const KEY = 'heartmap-lock';
 const BIO = 'heartmap-lock-bio';
@@ -25,22 +26,31 @@ export async function checkLock(code) {
   const s = saved();
   return !s || (await derive(code, s.salt, s.iter)) === s.hash;
 }
-export const clearLock = () => { localStorage.removeItem(KEY); localStorage.removeItem(BIO); };
+export const clearLock = () => localStorage.removeItem(KEY);
 
 // ---- Face ID ----
 let bioKind = null;
 const BIO_NAMES = { faceID: 'Face ID', touchID: 'Touch ID', opticID: 'Optic ID' };
+const native = () => globalThis.HeartmapNative?.biometric;
 /** Asks the device which biometrics it can use right now (none on the web, or when it's off in iOS Settings). */
-export async function initBio() { bioKind = (await globalThis.HeartmapNative?.biometric?.kind?.().catch(() => null)) || null; return bioKind; }
+export async function initBio() { bioKind = (await native()?.kind?.().catch(() => null)) || null; return bioKind; }
 /** 'Face ID', 'Touch ID' or 'Optic ID' when this device can use it, else null. */
 export const bioName = () => BIO_NAMES[bioKind] || null;
-export const bioOn = () => !!bioName() && lockOn() && localStorage.getItem(BIO) === '1';
-const verifyBio = (reason) => globalThis.HeartmapNative.biometric.verify(reason);
-/** Turns Face ID unlock on (after one successful scan, which is also when iOS asks permission) or off. */
+/** The Face ID lock is on. It stays on even if Face ID is later switched off for Heartmap in iOS Settings: then the
+ *  iPhone's passcode (or the Heartmap one) still guards it, so changing that setting can't open the app. */
+export const bioOn = () => !!native() && localStorage.getItem(BIO) === '1';
+/** Something locks the app: a Heartmap passcode, Face ID, or both. */
+export const lockActive = () => lockOn() || bioOn();
+const verifyBio = (reason) => native().verify(reason, { devicePasscode: !lockOn() });
+/** Turns the Face ID lock on (after one successful scan, which is also when iOS asks permission) or off. */
 export async function setBio(on) {
-  if (!on) { localStorage.removeItem(BIO); return true; }
-  if (!bioName() || !lockOn()) return false;
-  const r = await verifyBio(`Use ${bioName()} to unlock Heartmap`);
+  if (!on) {
+    // Turning it off takes the same check as getting in, so a picked-up phone can't just switch it off.
+    if (bioOn() && !lockOn()) { const r = await verifyBio(`Turn off ${bioName() || 'Face ID'} lock`); if (!r?.ok && r?.reason !== 'unavailable') return false; }
+    localStorage.removeItem(BIO); return true;
+  }
+  if (!native()) return false;
+  const r = await native().verify(`Use ${bioName() || 'Face ID'} to lock Heartmap`, { devicePasscode: false });
   if (!r?.ok) { await initBio(); return false; }
   localStorage.setItem(BIO, '1');
   return true;
@@ -48,9 +58,10 @@ export async function setBio(on) {
 
 let shown = false, hiddenAt = 0, misses = 0, waitUntil = 0;
 
-/** Shows the lock screen if a passcode is set; resolves once it's unlocked. */
+/** Shows the lock screen if a passcode or Face ID is on; resolves once it's unlocked. */
 export function lockScreen({ onForgot, cancelable = false, title = '' } = {}) {
-  if (!lockOn()) return Promise.resolve(true);
+  if (!lockActive()) return Promise.resolve(true);
+  const code = lockOn(), bio = bioOn(), name = bioName() || 'Face ID';
   if (shown) return Promise.resolve(false);
   shown = true;
   return new Promise((done) => {
@@ -60,32 +71,35 @@ export function lockScreen({ onForgot, cancelable = false, title = '' } = {}) {
     el.setAttribute('aria-label', 'Heartmap is locked');
     el.innerHTML = `<form class="lock-box">
         <h1 class="wordmark" style="font-size:34px">heartmap</h1>${title ? `<p style="text-align:center;font-weight:700">${title}</p>` : ''}
-        <label class="f" style="text-align:center">Passcode<input type="password" name="code" inputmode="numeric" autocomplete="current-password" maxlength="32" required
-          style="font-size:26px;letter-spacing:0.3em;text-align:center"></label>
+        ${code ? `<label class="f" style="text-align:center">Passcode<input type="password" name="code" inputmode="numeric" autocomplete="current-password" maxlength="32" required
+          style="font-size:26px;letter-spacing:0.3em;text-align:center"></label>` : ''}
         <p class="err" role="alert"></p>
-        <button class="btn primary block">Unlock</button>
-        ${bioOn() ? `<button type="button" class="btn ghost block" data-bio>Use ${bioName()}</button>` : ''}
-        ${cancelable ? '<button type="button" class="btn quiet" data-cancel>Cancel</button>' : '<button type="button" class="btn quiet" data-forgot>Forgot it?</button>'}
+        ${code ? '<button class="btn primary block">Unlock</button>' : ''}
+        ${bio ? `<button type="button" class="btn ${code ? 'ghost' : 'primary'} block" data-bio>${code ? 'Use' : 'Unlock with'} ${name}</button>` : ''}
+        ${cancelable ? '<button type="button" class="btn quiet" data-cancel>Cancel</button>' : code ? '<button type="button" class="btn quiet" data-forgot>Forgot it?</button>' : ''}
       </form>`;
     document.body.append(el);
     document.body.style.overflow = 'hidden';
     const input = el.querySelector('input'), err = el.querySelector('.err');
     const unlock = () => { if (!el.isConnected) return; misses = 0; shown = false; el.remove(); document.body.style.overflow = ''; done(true); };
     // With Face ID on, it asks right away and the keyboard stays down; "Use passcode" (or a failed scan) brings it up.
+    // Without a Heartmap passcode, iOS offers the iPhone's passcode itself. An iPhone with no passcode at all has
+    // nothing to check against, so it opens.
     let scanning = false;
     const scan = async () => {
       if (scanning) return;
       scanning = true;
       const r = await verifyBio(title || 'Unlock Heartmap');
       scanning = false;
-      if (r?.ok) unlock();
-      else if (el.isConnected) input.focus();
+      if (r?.ok || (!code && r?.reason === 'unavailable')) unlock();
+      else if (input && el.isConnected) input.focus();
     };
     const b = el.querySelector('[data-bio]');
     if (b) { b.onclick = scan; setTimeout(scan, 150); }
     else setTimeout(() => input.focus(), 50);
     el.querySelector('form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!input) return;
       if (Date.now() < waitUntil) { err.textContent = `Too many tries. Wait ${Math.ceil((waitUntil - Date.now()) / 1000)} seconds.`; return; }
       if (await checkLock(input.value)) {
         unlock();
@@ -106,6 +120,6 @@ export function lockScreen({ onForgot, cancelable = false, title = '' } = {}) {
 export function watchLock(opts) {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') hiddenAt = Date.now();
-    else if (hiddenAt && Date.now() - hiddenAt > AWAY) initBio().finally(() => lockScreen(opts));
+    else if (hiddenAt && Date.now() - hiddenAt > AWAY && lockActive()) initBio().finally(() => lockScreen(opts));
   });
 }
