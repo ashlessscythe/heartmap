@@ -10,7 +10,7 @@ import {
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
 import * as B from './backup.js';
-import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock } from './lock.js';
+import { lockOn, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio } from './lock.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -892,6 +892,7 @@ function viewUs() {
     ${backupCard()}
     <div class="card"><h3>App lock</h3>
       <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. ${lockOn() ? 'It is on.' : ''}</p>
+      ${lockOn() && bioName() ? `<label class="switch"><span>Unlock with ${bioName()}<small class="d" style="display:block;font-weight:600">Your passcode still works if it doesn't recognise you</small></span><input type="checkbox" data-act="lock-bio" ${bioOn() ? 'checked' : ''}></label>` : ''}
       <div id="lock-form"></div>
       <div class="chips">${lockOn() ? '<button class="btn ghost" data-act="lock-change">Change passcode</button><button class="btn ghost" data-act="lock-off">Turn off</button>'
         : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
@@ -1580,9 +1581,9 @@ document.addEventListener('click', async (e) => {
       catch (err) { toast(err.message); }
       break;
     }
-    case 'present': S.setPresenting(true); ui.select = null; toast(lockOn() ? 'Presenting. Leaving asks for your passcode.' : 'Presenting. Hidden moments and photos are out of view.', 3500); break;
+    case 'present': S.setPresenting(true); ui.select = null; toast(lockOn() ? `Presenting. Leaving asks for ${bioOn() ? bioName() + ' or ' : ''}your passcode.` : 'Presenting. Hidden moments and photos are out of view.', 3500); break;
     case 'present-exit': {
-      if (lockOn() && !(await lockScreen({ cancelable: true, title: 'Passcode to stop presenting' }))) break;
+      if (lockOn() && !(await lockScreen({ cancelable: true, title: 'Unlock to stop presenting' }))) break;
       S.setPresenting(false); toast('Everything is back'); break;
     }
     case 'privacy-ask': case 'privacy-agree': case 'privacy-decline': case 'privacy-start': case 'privacy-stop': case 'key-ask': case 'key-approve': case 'key-deny':
@@ -1809,6 +1810,10 @@ document.addEventListener('change', async (e) => {
   } else if (act === 'long-distance') {
     try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { long_distance: el.checked }); await S.sync(); toast(el.checked ? 'Long distance is on. See Home.' : 'Long distance is off'); }
     catch (err) { el.checked = !el.checked; toast(err.message); }
+  } else if (act === 'lock-bio') {
+    const name = bioName() || 'Face ID';
+    if (await setBio(el.checked)) toast(el.checked ? `${name} unlock is on` : `${name} unlock is off`);
+    else { el.checked = false; toast(bioName() ? `${name} wasn't confirmed, so it's still off.` : `Heartmap can't use ${name}. Allow it in iOS Settings › Heartmap.`, 4000); if (tab === 'us') renderTab(); }
   } else if (act === 'push') {
     try { await setPush(el.checked); toast(el.checked ? 'Notifications on' : 'Notifications off'); }
     catch (err) { el.checked = !el.checked; toast(err.message, 4000); }
@@ -1917,6 +1922,7 @@ document.addEventListener('submit', async (e) => {
   if ('serviceWorker' in navigator && !globalThis.HeartmapNative) navigator.serviceWorker.register('/sw.js').catch(() => {});
   const forgot = { onForgot: () => { if (confirm('Forgot the passcode? Sign out of Heartmap on this device to reset it. Your moments stay safe; sign back in with a device code from another device or a sign-in link from someone in your space.')) { clearLock(); S.signOutHere(); } } };
   watchLock(forgot);
+  await initBio();
   await lockScreen(forgot);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();

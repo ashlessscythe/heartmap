@@ -36,6 +36,8 @@
 	<string>Take a photo to add to a moment.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save your year picture to Photos.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock Heartmap with Face ID instead of typing your passcode.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Pin a moment where you are right now. Your location is only saved with moments you log.</string>
 	<key>UILaunchStoryboardName</key>

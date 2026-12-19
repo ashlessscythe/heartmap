@@ -78,3 +78,14 @@ test('the app opens into the app page, not the website\'s landing page', { skip:
   assert.ok(!fs.existsSync(path.join(www, 'welcome')), 'landing page files stay on the web');
   assert.ok(!fs.existsSync(path.join(www, 'sw.js')));
 });
+
+test('Face ID unlock: the permission text is in Info.plist and the plugin is built and registered', () => {
+  const plist = read(here, 'ios', 'App', 'App', 'Info.plist');
+  assert.match(plist, /<key>NSFaceIDUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
+  const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
+  assert.equal(pbx.match(/BiometricPlugin\.swift in Sources/g)?.length, 2, 'in the build phase and its file list');
+  assert.match(read(here, 'ios', 'App', 'App', 'KeychainPlugin.swift'), /registerPluginInstance\(BiometricPlugin\(\)\)/);
+  assert.match(read(here, 'ios', 'App', 'App', 'BiometricPlugin.swift'), /deviceOwnerAuthenticationWithBiometrics/);
+  assert.match(read(here, 'native-entry.js'), /registerPlugin\('Biometric'\)/);
+  assert.match(read(pub, 'js', 'lock.js'), /HeartmapNative\?\.biometric/);
+});

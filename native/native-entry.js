@@ -7,6 +7,7 @@
 //  - The app syncs when it comes back to the front.
 //  - Files (the import template, Export everything, the year picture) go to the share sheet: a download link in the
 //    web view would open the file full screen with no way back.
+//  - Face ID (BiometricPlugin.swift, iOS's LocalAuthentication) can unlock the app lock; the passcode stays the fallback.
 //  - Private spaces' keys are also kept in the iOS Keychain (KeychainPlugin.swift), which outlives the web view's storage.
 //  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
@@ -18,6 +19,7 @@ const App = registerPlugin('App');
 const Filesystem = registerPlugin('Filesystem');
 const Share = registerPlugin('Share');
 const Keychain = registerPlugin('Keychain');
+const Biometric = registerPlugin('Biometric');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -67,6 +69,12 @@ globalThis.HeartmapNative = {
     get: async (key) => (await Keychain.get({ key })).value ?? null,
     set: (key, value) => Keychain.set({ key, value }),
     remove: (key) => Keychain.remove({ key }),
+  },
+  biometric: {
+    /** 'faceID', 'touchID' or 'opticID' when it can be used now, else null. */
+    kind: async () => { try { const { kind } = await Biometric.kind(); return kind && kind !== 'none' ? kind : null; } catch { return null; } },
+    /** { ok, reason }: reason is 'fallback' (Use passcode), 'cancel' or 'failed'. */
+    verify: async (reason) => { try { return await Biometric.verify({ reason }); } catch { return { ok: false, reason: 'failed' }; } },
   },
 };
 
