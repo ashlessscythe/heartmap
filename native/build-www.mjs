@@ -9,14 +9,18 @@ import { build } from 'esbuild';
 const here = import.meta.dirname;
 const src = path.join(here, '..', 'public');
 const out = path.join(here, 'www');
+// The website's landing page (public/index.html and public/welcome/) stays on the web: the app opens straight into
+// the app page, public/app.html, which becomes www/index.html.
 export const SKIP = new Set(['sw.js', 'manifest.json', '_headers', '_redirects', '.DS_Store']);
+const WEB_ONLY = new Set(['index.html', 'welcome']);
 
 fs.rmSync(out, { recursive: true, force: true });
-fs.cpSync(src, out, { recursive: true, filter: (f) => !SKIP.has(path.basename(f)) });
+fs.cpSync(src, out, { recursive: true, filter: (f) => !SKIP.has(path.basename(f)) && !(path.dirname(f) === src && WEB_ONLY.has(path.basename(f))) });
 const index = path.join(out, 'index.html');
+fs.renameSync(path.join(out, 'app.html'), index);
 let html = fs.readFileSync(index, 'utf8');
 const first = html.indexOf('<script');
-if (first < 0) throw new Error('public/index.html: no <script> to load the native bridge before');
+if (first < 0) throw new Error('public/app.html: no <script> to load the native bridge before');
 html = html.slice(0, first) + '<script src="/native.js"></script>\n' + html.slice(first);
 html = html.replace(/<link rel="manifest"[^>]*>\n?/, '');
 fs.writeFileSync(index, html);

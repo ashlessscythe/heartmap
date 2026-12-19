@@ -19,7 +19,7 @@ for (const [n, p] of [['A', A], ['B', B]]) {
 }
 const shot = (p, name) => p.screenshot({ path: `${OUT}/${name}.png` });
 
-await A.goto(BASE);
+await A.goto(`${BASE}/app`);
 await A.getByText("Who's in your story?").waitFor();
 await shot(A, '01-setup');
 await A.fill('input[name=me]', 'Yael');
@@ -34,14 +34,14 @@ await shot(A, '02-invite');
 async function letIn(joiner, approver) {
   await joiner.waitForSelector('text=Almost in');
   const check = (await joiner.locator('.code').textContent()).trim();
-  await approver.goto(`${BASE}/#/home`);
+  await approver.goto(`${BASE}/app#/home`);
   await approver.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
   await approver.click(`.request:has-text("${check}") [data-act="req-approve"]`);
   await joiner.waitForSelector('.wordmark >> visible=true', { timeout: 15000 });
   await joiner.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
 }
 
-await B.goto(`${BASE}/#/join/${code}`);
+await B.goto(`${BASE}/app#/join/${code}`);
 await B.getByText('Yael invited you').waitFor();
 await shot(B, '03-join');
 await B.click('text=Join as Riley');
@@ -67,7 +67,7 @@ await shot(A, '05-moment');
 ok(true, 'moment saved with photo');
 
 // Hide that photo when presenting: pick it in Gallery, hide it, present, and it's gone until you stop
-await A.goto(`${BASE}/#/gallery`);
+await A.goto(`${BASE}/app#/gallery`);
 await A.waitForSelector('.grid [data-act="photo"]');
 await A.click('[data-act="select-start"]');
 await A.click('.grid [data-act="photo"]');
@@ -84,7 +84,7 @@ ok(await B.evaluate(async () => { const S = await import('/js/store.js'); return
 // Plan for tomorrow
 const t = new Date(Date.now() + 2 * 86400e3);
 const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('text=Plan something');
 await A.fill('#f-title', 'Dinner at Sora');
 await A.fill('input[name=day]', day);
@@ -126,7 +126,7 @@ await B.click('a[aria-label="Edit"]');
 await B.fill('#f-title', 'Ice skating at Civic Park');
 await B.click('text=Save changes');
 await B.waitForSelector('h2:has-text("Ice skating at Civic Park")');
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('a.item:has-text("Ice skating at Civic Park")');
 await A.waitForSelector('.comment:has-text("I did NOT fall twice")', { timeout: 10000 });
 await A.waitForSelector('text=Edited by Riley');
@@ -135,12 +135,12 @@ await A.waitForSelector('.history:has-text("renamed it")');
 await shot(A, '10-comments-history');
 ok(true, 'comments, edited-by and history show on the other phone');
 // A plan asks about the plan, not how it went
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('.fab');
 await A.fill('input[name=day]', '2099-01-01');
 await A.dispatchEvent('input[name=day]', 'change');
 ok((await A.getAttribute('textarea[name=note]', 'placeholder')) === 'Anything to remember for the day?', 'future entries ask about the plan');
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 // Night theme
 await A.click('a[data-tab=us]');
 await A.click('[data-act="theme"][data-t="night"]');
@@ -150,7 +150,7 @@ await A.click('a[data-tab=us]');
 await A.click('[data-act="theme"][data-t="blush"]');
 
 // Quick send from B: A sees what was sent
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.click('[data-act="tap"][data-say="night"]');
 await A.waitForSelector('.tap-burst:has-text("Riley says goodnight")', { timeout: 8000 });
 ok(true, 'quick send arrived live with its words');
@@ -158,7 +158,7 @@ ok(true, 'quick send arrived live with its words');
 // A yearly milestone two years ago, three days from now: it counts down on Home
 const ann = new Date(Date.now() + 3 * 86400e3);
 const annDay = `${ann.getFullYear() - 2}-${String(ann.getMonth() + 1).padStart(2, '0')}-${String(ann.getDate()).padStart(2, '0')}`;
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('.fab');
 await A.click('[data-act="kind"][data-k="milestone"]');
 ok(await A.isChecked('input[name=yearly]'), 'milestones repeat every year by default');
@@ -166,12 +166,12 @@ await A.fill('#f-title', 'Moved in together');
 await A.fill('input[name=day]', annDay);
 await A.click('text=Save to our story');
 await A.waitForSelector('text=Every year');
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.waitForSelector('.anniv:has-text("2 years since Moved in together")', { timeout: 10000 });
 ok((await B.textContent('.anniv .big')).trim() === '3 days', 'anniversary counts down on the partner\'s Home');
 
 // Long distance: A switches it on; each sets a home city and time zone
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.check('input[data-act="long-distance"]');
 await A.waitForSelector('text=Long distance is on');
 await A.click('[data-act="person"] >> nth=0');
@@ -179,13 +179,13 @@ await A.fill('#person-edit input[name=home]', 'Denver');
 await A.selectOption('#person-edit select[name=timezone]', 'America/Denver');
 await A.click('#person-edit button:has-text("Save")');
 await A.waitForSelector('.item:has-text("Denver")', { timeout: 10000 });
-await B.goto(`${BASE}/#/us`);
+await B.goto(`${BASE}/app#/us`);
 await B.click('[data-act="person"]:has-text("Riley")');
 await B.fill('#person-edit input[name=home]', 'Berlin');
 await B.selectOption('#person-edit select[name=timezone]', 'Europe/Berlin');
 await B.click('#person-edit button:has-text("Save")');
 await B.waitForSelector('.item:has-text("Berlin")', { timeout: 10000 });
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.waitForSelector('.card.apart .clock >> nth=1');
 const apart = await B.textContent('.card.apart');
 ok(/Denver/.test(apart) && /Berlin/.test(apart), 'both home cities on the long-distance card');
@@ -195,7 +195,7 @@ await B.evaluate(() => scrollTo(0, 0));
 await shot(B, '12-long-distance');
 
 // Search
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('a[aria-label="Search moments"]');
 await A.fill('#search-q', 'sora');
 await A.waitForSelector('#search-results a.item:has-text("Dinner at Sora")');
@@ -241,7 +241,7 @@ ok(true, 'zip import added its moments and the photo inside it');
 await A.click('a[data-tab=gallery]');
 await A.waitForSelector('header a:has-text("Replay")');
 ok(true, 'gallery offers a replay');
-await A.goto(`${BASE}/#/replay/2023`);
+await A.goto(`${BASE}/app#/replay/2023`);
 await A.waitForSelector('.replay-card.intro:has-text("Our 2023")');
 ok(/3 moments/.test(await A.textContent('.replay-card')), 'replay opens with the year in numbers');
 await A.click('[data-r=next]');
@@ -261,13 +261,13 @@ ok(true, 'replay closes back to the app');
 
 // Riley signs out; Yael sends a sign-in link and Riley is back in as themselves
 B.on('dialog', (d) => d.accept());
-await B.goto(`${BASE}/#/us`);
+await B.goto(`${BASE}/app#/us`);
 await B.click('[data-act="signout"]');
 await B.waitForSelector("text=Who's in your story?");
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.click('[data-act="rejoin-link"]');
 const back = (await A.textContent('.code')).replace(/-/g, '');
-await B.goto(`${BASE}/#/join/${back}`);
+await B.goto(`${BASE}/app#/join/${back}`);
 await B.click('text=Sign in as Riley');
 await letIn(B, A);
 await B.waitForSelector('text=Moved in together', { timeout: 10000 });
@@ -282,7 +282,7 @@ await A.click('text=Save to our story');
 await A.waitForSelector('h2:has-text("Movie night")');
 await A.context().setOffline(false);
 await A.evaluate(() => dispatchEvent(new Event('online')));
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.waitForSelector('text=Movie night at home', { timeout: 15000 });
 ok(true, 'moment logged offline synced after reconnect');
 
@@ -290,7 +290,7 @@ ok(true, 'moment logged offline synced after reconnect');
 const D = await (await browser.newContext(phone)).newPage();
 const E = await (await browser.newContext(phone)).newPage();
 for (const [n, p] of [['D', D], ['E', E]]) p.on('pageerror', (e) => errors.push(`${n}: ${e.message}`));
-await D.goto(BASE);
+await D.goto(`${BASE}/app`);
 await D.click('[data-act="shape"][data-shape="circle"]');
 await D.fill('input[name=me]', 'Ana');
 await D.click('[data-act="circle-more"]');
@@ -300,10 +300,10 @@ await D.click('text=Start our story');
 await D.waitForSelector('h3:has-text("Invite Ben")');
 ok(await D.locator('h3:has-text("Invite")').count() === 3, 'a circle has an invite for each person');
 const benCode = (await D.locator('.card:has(h3:has-text("Invite Ben")) .code').textContent()).replace(/-/g, '');
-await E.goto(`${BASE}/#/join/${benCode}`);
+await E.goto(`${BASE}/app#/join/${benCode}`);
 await E.click('text=Join as Ben');
 await letIn(E, D);
-await D.goto(`${BASE}/#/home`);
+await D.goto(`${BASE}/app#/home`);
 await D.waitForSelector('#tap-to');
 ok(true, 'circle Home lets you pick who a tap goes to');
 await D.click('.fab');
@@ -313,11 +313,11 @@ await D.click('[data-act="with"]:has-text("Dee")');
 await D.check('input[name=private]');
 await D.click('text=Save to our story');
 await D.waitForSelector('text=Only Ana, Ben can see this');
-await E.goto(`${BASE}/#/home`);
+await E.goto(`${BASE}/app#/home`);
 await E.waitForSelector('text=Coffee, just us', { timeout: 10000 });
 await shot(D, '16-circle-private');
 ok(true, 'a private moment reaches who was there');
-await D.goto(`${BASE}/#/us`);
+await D.goto(`${BASE}/app#/us`);
 await D.click('[data-act="person"]:has-text("Dee")');
 D.on('dialog', (d) => d.accept());
 await D.click('[data-act="remove-person"]');
@@ -327,7 +327,7 @@ ok(true, 'someone who has not joined can be removed');
 // Just me, with a profile on this phone; write as the profile; then lock the app
 const F = await (await browser.newContext(phone)).newPage();
 F.on('pageerror', (e) => errors.push(`F: ${e.message}`));
-await F.goto(BASE);
+await F.goto(`${BASE}/app`);
 await F.click('[data-act="shape"][data-shape="me"]');
 await F.fill('input[name=me]', 'Sky');
 await F.fill('input[name=profile]', 'Ember');
@@ -344,7 +344,7 @@ await F.click('text=Save to our story');
 await F.waitForSelector('text=— Ember');
 ok(true, 'a profile on this phone writes as themselves');
 await shot(F, '17-profile');
-await F.goto(`${BASE}/#/us`);
+await F.goto(`${BASE}/app#/us`);
 await F.waitForSelector('text=On this phone');
 await F.click('[data-act="lock-set"]');
 await F.fill('#lock-form input[name=code]', '2468');

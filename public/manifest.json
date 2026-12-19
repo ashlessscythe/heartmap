@@ -2,7 +2,7 @@
   "name": "Heartmap",
   "short_name": "Heartmap",
   "description": "A shared log of your time together: a calendar, a gallery and a map of every place you've been.",
-  "start_url": "/#/home",
+  "start_url": "/app#/home",
   "scope": "/",
   "display": "standalone",
   "background_color": "#FFF7F4",

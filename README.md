@@ -5,7 +5,10 @@ a gallery and a map of every place you've been. This is the MVP from the plannin
 people, each on their own phone, stored the flexible way (a person is not an account) so circles, long distance and
 solo profiles can switch on later without a migration.
 
-- Live (once deployed and the custom domain is added): https://heartmap.tonysapps.info
+- Live: https://heartmap.tonysapps.info is the landing page (`public/index.html`, images in `public/welcome/`); the
+  app itself is `/app` (`public/app.html`). Older app links (`/#/join/…`, `/#/home`) and anyone with Heartmap already
+  in that browser go straight on to `/app` (`public/welcome/go.js`); `/?about` always shows the landing page. The
+  iPhone app ships `app.html` as its `index.html` and leaves the landing page out.
 - License: MIT (see `LICENSE`). Self-contained so it can move to its own repo.
 
 ## What works

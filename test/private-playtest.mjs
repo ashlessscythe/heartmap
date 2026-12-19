@@ -24,7 +24,7 @@ const shot = (p, name) => p.screenshot({ path: `${OUT}/${name}.png` });
 const store = (p, fn, arg) => p.evaluate(async ([src, a]) => { const S = await import('/js/store.js'); return (0, eval)(src)(S, a); }, [fn.toString(), arg]);
 const syncBoth = async () => { for (const p of [A, B]) await store(p, (S) => S.sync()); };
 
-await A.goto(BASE);
+await A.goto(`${BASE}/app`);
 await A.getByText("Who's in your story?").waitFor();
 await A.fill('input[name=me]', 'Yael');
 await A.fill('input[name=other]', 'Riley');
@@ -34,12 +34,12 @@ const code = (await A.textContent('.code')).replace(/-/g, '');
 async function letIn(joiner, approver) {
   await joiner.waitForSelector('text=Almost in');
   const check = (await joiner.locator('.code').textContent()).trim();
-  await approver.goto(`${BASE}/#/home`);
+  await approver.goto(`${BASE}/app#/home`);
   await store(approver, (S) => S.sync());
   await approver.click(`.request:has-text("${check}") [data-act="req-approve"]`);
   await joiner.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
 }
-await B.goto(`${BASE}/#/join/${code}`);
+await B.goto(`${BASE}/app#/join/${code}`);
 await B.click('text=Join as Riley');
 await letIn(B, A);
 ok(true, 'paired');
@@ -63,16 +63,16 @@ await store(A, (S) => S.flush());
 ok(true, 'moment, photo, comment and a gift idea logged in Standard');
 
 // Yael asks; Riley agrees on Home; Yael sets it up and gets the recovery key.
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.click('[data-act="privacy-ask"]');
 await A.waitForSelector('text=You asked to make this space private');
 await shot(A, 'p1-asked');
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await store(B, (S) => S.sync());
 await B.waitForSelector('[data-act="privacy-agree"]');
 await shot(B, 'p2-vote');
 await B.click('[data-act="privacy-agree"]');
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await store(A, (S) => S.sync());
 await A.click('[data-act="privacy-start"]');
 await A.waitForSelector('[aria-label="Recovery key"]');
@@ -82,13 +82,13 @@ await shot(A, 'p3-recovery');
 
 // Riley's phone has no key yet: everything shows locked; it asks, Yael hands it over after comparing numbers.
 await store(B, (S) => S.sync());
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.waitForSelector('#need-key');
 await B.click('[data-act="key-ask"]');
 const check = (await B.locator('#need-key .code').textContent()).trim();
 ok(/^\d{6}$/.test(check), 'Riley\'s phone shows a 6-digit number to compare');
 await shot(B, 'p4-need-key');
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await store(A, (S) => S.sync());
 await A.waitForSelector(`.card:has-text("${check}") [data-act="key-approve"]`);
 await shot(A, 'p5-hand-over');
@@ -111,7 +111,7 @@ ok(/"e2e": ?1/.test(rows) && !/"e2e": ?0/.test(rows), 'every row is marked end-t
 
 // Both phones still read everything, photo included.
 await store(B, (S) => { S.state.rev = 0; return S.sync(); });
-await B.goto(`${BASE}/#/moment/${mid}`);
+await B.goto(`${BASE}/app#/moment/${mid}`);
 await B.waitForSelector('text=Riley fell twice', { timeout: 10000 });
 await B.waitForSelector('.hero img[src^="blob:"]', { timeout: 10000 });
 await B.waitForSelector('text=The skates were clearly broken');
@@ -128,16 +128,16 @@ ok(hist.some((c) => c.title?.[1] === 'Ice skating (again)'), 'the edit history s
 // A third device with the recovery key: signed in as Yael by a device code, unlocked by typing the key.
 const linkCode = (await store(A, (S) => S.api('POST', '/api/link'))).code;
 const C = await page('C');
-await C.goto(BASE);
+await C.goto(`${BASE}/app`);
 await store(C, (S, c) => S.claimLink(c), linkCode);
-await C.goto(`${BASE}/#/home`);
+await C.goto(`${BASE}/app#/home`);
 await C.waitForSelector('#need-key');
 await C.click('[data-act="recovery-use"]');
 await C.fill('form[data-form="recovery"] input', recovery.toLowerCase());
 await C.click('form[data-form="recovery"] button');
 const unlocked = await C.waitForFunction(async (id) => (await import('/js/store.js')).state.moments[id]?.title === 'Ice skating (again)', mid, { timeout: 10000 }).then(() => true, () => false);
 ok(unlocked, 'the recovery key unlocks a new device');
-await C.goto(`${BASE}/#/us`);
+await C.goto(`${BASE}/app#/us`);
 await C.waitForSelector('[data-act="recovery-show"]');
 await C.click('[data-act="recovery-show"]');
 await C.waitForTimeout(300);

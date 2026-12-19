@@ -1,9 +1,9 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v15';
+const VERSION = 'heartmap-v16';
 const SHELL = [
-  '/', '/index.html', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
+  '/app', '/', '/welcome/go.js', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
   '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/zip.js',
   '/fonts/nunito-latin-400-normal.woff2', '/fonts/nunito-latin-600-normal.woff2', '/fonts/nunito-latin-700-normal.woff2',
   '/fonts/nunito-latin-800-normal.woff2', '/fonts/fredoka-latin-500-normal.woff2', '/fonts/fredoka-latin-600-normal.woff2',
@@ -18,6 +18,9 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
+// The app lives at /app (the landing page is /): each page is cached under its own path, without the #route.
+const page = (url) => (url.pathname === '/app.html' ? '/app' : url.pathname);
+
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
@@ -27,10 +30,10 @@ self.addEventListener('fetch', (e) => {
     const cache = await caches.open(VERSION);
     try {
       const res = await fetch(e.request);
-      if (res.ok && (SHELL.includes(url.pathname) || url.pathname.startsWith('/fonts/') || e.request.mode === 'navigate')) cache.put(e.request.mode === 'navigate' ? '/' : e.request, res.clone());
+      if (res.ok && (SHELL.includes(url.pathname) || url.pathname.startsWith('/fonts/') || e.request.mode === 'navigate')) cache.put(e.request.mode === 'navigate' ? page(url) : e.request, res.clone());
       return res;
     } catch {
-      return (await cache.match(e.request.mode === 'navigate' ? '/' : e.request)) || Response.error();
+      return (await cache.match(e.request.mode === 'navigate' ? page(url) : e.request)) || (e.request.mode === 'navigate' && await cache.match('/app')) || Response.error();
     }
   })());
 });
@@ -63,7 +66,7 @@ self.addEventListener('push', (e) => {
       if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', text: n.title });
       await self.registration.showNotification(n.title, {
         body: n.body || '', tag: n.kind === 'tap' ? 'tap' : n.id, icon: '/icon-192.png', badge: '/icon-192.png',
-        data: { url: n.kind === 'reminder' ? '/#/calendar' : '/#/home' }, vibrate: n.kind === 'tap' ? [30, 60, 30, 60, 30] : [40],
+        data: { url: n.kind === 'reminder' ? '/app#/calendar' : '/app#/home' }, vibrate: n.kind === 'tap' ? [30, 60, 30, 60, 30] : [40],
       });
     }
   })());
@@ -71,7 +74,7 @@ self.addEventListener('push', (e) => {
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const url = e.notification.data?.url || '/#/home';
+  const url = e.notification.data?.url || '/app#/home';
   e.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of list) if ('focus' in c) { c.navigate?.(url).catch(() => {}); return c.focus(); }

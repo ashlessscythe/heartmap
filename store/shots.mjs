@@ -58,7 +58,7 @@ for (const [n, p] of [['A', A], ['B', B]]) p.on('pageerror', (e) => errors.push(
 // Illustrated photos, drawn in the browser and zipped with the import file
 const zipDir = join(OUT, 'tmp', 'import');
 rmSync(zipDir, { recursive: true, force: true }); mkdirSync(zipDir, { recursive: true });
-await A.goto(BASE);
+await A.goto(`${BASE}/app`);
 const urls = await A.evaluate(`(() => { ${sceneSrc}; return ${JSON.stringify(photoNames)}.map((f) => scene(f.replace('.jpg', ''), 1600, 1200)); })()`);
 photoNames.forEach((f, i) => writeFileSync(join(zipDir, f), Buffer.from(urls[i].split(',')[1], 'base64')));
 writeFileSync(join(zipDir, 'heartmap.json'), JSON.stringify({ version: 1, people: both.map((name) => ({ name })), moments }));
@@ -72,30 +72,30 @@ await A.fill('input[name=other]', 'Jordan');
 await A.click('text=Start our story');
 await A.waitForSelector('.code');
 const code = (await A.textContent('.code')).replace(/-/g, '');
-await B.goto(`${BASE}/#/join/${code}`);
+await B.goto(`${BASE}/app#/join/${code}`);
 await B.click('text=Join as Jordan');
 // Joining waits until someone in the space lets the device in (matching number)
 await B.waitForSelector('text=Almost in');
 const check = (await B.locator('.code').textContent()).trim();
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.evaluate(async () => { const S = await import('/js/store.js'); await S.sync(); });
 await A.click(`.request:has-text("${check}") [data-act="req-approve"]`);
 await B.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
 
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.setInputFiles('input[data-act="import-file"]', zipPath);
 await A.waitForSelector('[data-act="confirm-import"]', { timeout: 20000 });
 await A.click('[data-act="confirm-import"]');
 await A.waitForSelector('text=Undo this import', { timeout: 30000 });
 
 // A little back and forth on the skating date
-await B.goto(`${BASE}/#/home`);
+await B.goto(`${BASE}/app#/home`);
 await B.waitForSelector('a.item:has-text("Ice skating downtown")', { timeout: 15000 });
 await B.click('a.item:has-text("Ice skating downtown")');
 await B.fill('textarea[name=body]', 'For the record, the left skate was definitely broken');
 await B.click('button:has-text("Comment")');
 await B.waitForSelector('.comment');
-await A.goto(`${BASE}/#/home`);
+await A.goto(`${BASE}/app#/home`);
 await A.click('a.item:has-text("Ice skating downtown")');
 await A.waitForSelector('.comment', { timeout: 10000 });
 await A.fill('textarea[name=body]', 'Same time next week? I\'ll hold your hand this time');
@@ -110,23 +110,23 @@ const shots = { iphone: {}, ipad: {} };
 
 async function captureCouple(size) {
   for (const p of [A, B]) await p.setViewportSize(SIZES[size]);
-  await A.goto(`${BASE}/#/home`); await A.waitForSelector('text=Next together');
+  await A.goto(`${BASE}/app#/home`); await A.waitForSelector('text=Next together');
   await A.waitForFunction(() => !/Saving/.test(document.body.innerText), null, { timeout: 20000 }).catch(() => {}); await settle(A);
   shots[size].home = await raw(A, 'home', size);
   await A.click('a.item:has-text("Ice skating downtown")'); await A.waitForSelector('.hero img'); await settle(A, 1200);
   shots[size].moment = await raw(A, 'moment', size);
-  await A.goto(`${BASE}/#/map`); await settle(A, 5000);
+  await A.goto(`${BASE}/app#/map`); await settle(A, 5000);
   shots[size].map = await raw(A, 'map', size);
-  await A.goto(`${BASE}/#/gallery`); await A.waitForSelector('.grid img'); await settle(A, 1500);
+  await A.goto(`${BASE}/app#/gallery`); await A.waitForSelector('.grid img'); await settle(A, 1500);
   shots[size].gallery = await raw(A, 'gallery', size);
-  await A.goto(`${BASE}/#/calendar`); await settle(A);
+  await A.goto(`${BASE}/app#/calendar`); await settle(A);
   await A.click(`[data-act="day"][data-day="${moments.find((m) => m.title === 'Dinner at Sora').date}"]`); await settle(A, 400);
   shots[size].calendar = await raw(A, 'calendar', size);
   // Three of the themes, for the "make it yours" frame
   shots[size].themes = [];
   for (const t of ['neon', 'apothecary', 'lavender']) {
     await A.evaluate((t) => localStorage.setItem('heartmap-theme', t), t);
-    await A.goto(`${BASE}/#/home`); await A.reload(); await A.waitForSelector('text=Next together'); await A.evaluate(() => document.fonts.ready); await settle(A);
+    await A.goto(`${BASE}/app#/home`); await A.reload(); await A.waitForSelector('text=Next together'); await A.evaluate(() => document.fonts.ready); await settle(A);
     shots[size].themes.push(await raw(A, `theme-${t}`, size));
   }
   await A.evaluate(() => localStorage.setItem('heartmap-theme', 'blush')); await A.reload(); await settle(A);
@@ -135,7 +135,7 @@ await captureCouple('iphone');
 
 // Little things and gift ideas about Jordan, on Maya's phone (gift ideas are only ever seen by who wrote them)
 await A.setViewportSize(SIZES.iphone);
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.locator('a.item:has-text("Jordan")').filter({ visible: true }).first().click({ force: true });
 await A.waitForSelector('form[data-form="note"][data-kind="thing"]');
 for (const [label, body] of [['Coffee order', 'Oat flat white, extra hot'], ['Favorite flowers', 'Ranunculus, the peach ones'], ['Comfort food', 'Green chile stew when it snows']]) {
@@ -160,7 +160,7 @@ await A.reload();
 // Long distance: Maya in Denver, Jordan in Lisbon (shown on Jordan's phone). Clicks are forced: on CI's slow
 // software rendering the Us list never counts as "stable".
 await A.setViewportSize(SIZES.iphone);
-await A.goto(`${BASE}/#/us`);
+await A.goto(`${BASE}/app#/us`);
 await A.waitForSelector('input[data-act="long-distance"]');
 await A.check('input[data-act="long-distance"]', { force: true });
 await A.waitForSelector('text=Long distance is on');
@@ -171,7 +171,7 @@ await A.fill('#person-edit input[name=home]', 'Denver');
 await A.selectOption('#person-edit select[name=timezone]', 'America/Denver');
 await A.click('#person-edit button:has-text("Save")', { force: true });
 await A.waitForSelector('.item:has-text("Denver")', { timeout: 10000 });
-await B.goto(`${BASE}/#/us`);
+await B.goto(`${BASE}/app#/us`);
 await B.locator('a.item:has-text("Jordan")').filter({ visible: true }).first().click({ force: true });
 await B.locator('[data-act="person"]:has-text("Edit details")').filter({ visible: true }).first().click({ force: true });
 await B.fill('#person-edit input[name=home]', 'Lisbon');
@@ -180,7 +180,7 @@ await B.click('#person-edit button:has-text("Save")', { force: true });
 await B.waitForSelector('.item:has-text("Lisbon")', { timeout: 10000 });
 for (const size of ['iphone']) {
   await B.setViewportSize(SIZES[size]);
-  await B.goto(`${BASE}/#/home`); await B.waitForSelector('.card.apart .clock >> nth=1'); await settle(B);
+  await B.goto(`${BASE}/app#/home`); await B.waitForSelector('.card.apart .clock >> nth=1'); await settle(B);
   shots[size].apart = await raw(B, 'apart', size);
 }
 
@@ -188,7 +188,7 @@ for (const size of ['iphone']) {
 const ctxC = await browser.newContext({ ...phone, timezoneId: 'America/Denver' });
 const C = await ctxC.newPage();
 C.on('pageerror', (e) => errors.push(`C: ${e.message}`));
-await C.goto(BASE);
+await C.goto(`${BASE}/app`);
 await C.getByText("Who's in your story?").waitFor();
 await C.click('[data-act="shape"][data-shape="circle"]');
 await C.click('[data-act="circle-more"]');
@@ -200,13 +200,13 @@ await C.click('text=Start our story');
 await C.waitForSelector('[data-tab=us]');
 for (const size of ['iphone']) {
   await C.setViewportSize(SIZES[size]);
-  await C.goto(`${BASE}/#/us`); await settle(C);
+  await C.goto(`${BASE}/app#/us`); await settle(C);
   shots[size].circle = await raw(C, 'circle', size);
 }
 C.on('dialog', (d) => d.accept());
-await C.goto(`${BASE}/#/us`);
+await C.goto(`${BASE}/app#/us`);
 await C.locator('[data-act="privacy-ask"][data-want="on"]').click({ force: true });
-await C.goto(`${BASE}/#/home`);
+await C.goto(`${BASE}/app#/home`);
 await C.locator('[data-act="privacy-start"]').click({ force: true, timeout: 15000 });
 await C.waitForSelector('text=Private space 🔒', { timeout: 20000 });
 await C.locator('[data-act="recovery-hide"]').click({ force: true, timeout: 5000 }).catch(() => {});
@@ -222,14 +222,14 @@ await C.screenshot({ path: shots.iphone.private });
 // GPU process on CI (software WebGL), which stalls screenshots in every tab.
 for (const size of ['iphone']) {
   await A.setViewportSize(SIZES[size]);
-  await A.goto(`${BASE}/#/replay/${today.getFullYear()}`);
+  await A.goto(`${BASE}/app#/replay/${today.getFullYear()}`);
   // Stop on a moment that has a photo (Santa Fe, mid-year), with the map behind it
   await A.waitForFunction(() => [...document.querySelectorAll('.replay h2, .replay h3, .replay b')].some((e) => /Santa Fe/.test(e.textContent)) && document.querySelector('.replay-photo img[src]'), null, { timeout: 90000 }).catch(() => {});
   await settle(A, 1500);
   const pause = A.locator('[data-r="pause"]'); if (await pause.count()) await pause.click({ force: true, timeout: 5000 }).catch(() => {});
   try { shots[size].replay = await raw(A, 'replay', size); } catch (e) { console.error(`No ${size} replay screenshot: ${e.message.split('\n')[0]}`); }
   // A fresh page for the next size, so a busy replay doesn't carry over
-  await A.close({ runBeforeUnload: false }); A = await ctxA.newPage(); await A.goto(BASE, { waitUntil: 'commit' }).catch(() => {});
+  await A.close({ runBeforeUnload: false }); A = await ctxA.newPage(); await A.goto(`${BASE}/app`, { waitUntil: 'commit' }).catch(() => {});
 }
 
 await browser.close();

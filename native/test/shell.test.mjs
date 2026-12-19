@@ -34,7 +34,7 @@ test('the worker lets the app origin call it', () => {
 });
 
 test('every file the page loads is in public/', () => {
-  const html = read(pub, 'index.html');
+  const html = read(pub, 'app.html');
   for (const [, f] of html.matchAll(/(?:href|src)="\/([^"]+)"/g)) if (f !== 'manifest.json') assert.ok(fs.existsSync(path.join(pub, f)), f);
 });
 
@@ -64,4 +64,17 @@ test('the Keychain plugin is built into the app and is what the web app uses for
   assert.match(swift, /kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly/);
   assert.match(read(here, 'native-entry.js'), /registerPlugin\('Keychain'\)/);
   assert.match(read(pub, 'js', 'store.js'), /HeartmapNative\?\.keychain/);
+});
+
+// Runs build-www.mjs, which bundles with esbuild: the iOS workflow (after npm ci) runs it; the repo-wide check skips it.
+const built = fs.existsSync(path.join(here, 'node_modules', 'esbuild'));
+test('the app opens into the app page, not the website\'s landing page', { skip: !built && 'needs npm ci in native/' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, [path.join(here, 'build-www.mjs')], { cwd: here, stdio: 'pipe' });
+  const www = path.join(here, 'www');
+  const html = read(www, 'index.html');
+  assert.match(html, /<script src="\/native.js"><\/script>\n<script type="module" src="\/js\/app.js">/);
+  assert.ok(!fs.existsSync(path.join(www, 'app.html')), 'app.html is renamed to index.html');
+  assert.ok(!fs.existsSync(path.join(www, 'welcome')), 'landing page files stay on the web');
+  assert.ok(!fs.existsSync(path.join(www, 'sw.js')));
 });

@@ -2,31 +2,226 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Heartmap</title>
-<meta name="description" content="A shared log of your time together: a calendar, a gallery and a map of every place you've been.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heartmap: map your time together</title>
+<meta name="description" content="A shared diary of every date, trip and anniversary, on a calendar and a map. For couples, long distance, circles or just you. Free, with no ads and no tracking.">
 <meta name="theme-color" content="#FFF7F4">
-<link rel="manifest" href="/manifest.json">
+<meta property="og:title" content="Heartmap: map your time together">
+<meta property="og:description" content="A shared diary of every date, trip and anniversary, on a calendar and a map. For couples, long distance, circles or just you.">
+<meta property="og:image" content="https://heartmap.tonysapps.info/welcome/01-home.webp">
+<meta property="og:url" content="https://heartmap.tonysapps.info/">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-180.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="preload" href="/fonts/nunito-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<!-- Sends app links and people who already use Heartmap on to /app before anything paints. -->
+<script src="/welcome/go.js"></script>
 <link rel="preload" href="/fonts/fredoka-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/themes.css">
+<link rel="preload" href="/fonts/nunito-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Fredoka; font-weight: 600; font-display: swap; src: url(/fonts/fredoka-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: Nunito; font-weight: 400; font-display: swap; src: url(/fonts/nunito-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: Nunito; font-weight: 700; font-display: swap; src: url(/fonts/nunito-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: Nunito; font-weight: 800; font-display: swap; src: url(/fonts/nunito-latin-800-normal.woff2) format('woff2'); }
+:root {
+  --cream: #FFF7F4; --pink: #FBE1E7; --rose: #E0607E; --rose-deep: #B2445E; --ink: #3A2E39; --muted: #6F616D;
+  --line: #EBDDE2; --lav: #E6E0FA; --lav-ink: #5E4BC2; --mint: #EAF3EC; --white: #fff;
+  color-scheme: light;
+}
+.hm-check body { visibility: hidden; }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--cream); color: var(--ink); font: 18px/1.6 Nunito, system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+h1, h2, h3 { font-family: Fredoka, Nunito, sans-serif; font-weight: 600; line-height: 1.12; margin: 0; }
+p { margin: 0; }
+a { color: var(--rose-deep); }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+.top { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; padding-top: max(18px, env(safe-area-inset-top)); }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 26px Fredoka, sans-serif; color: var(--rose); text-decoration: none; }
+.brand img { width: 34px; height: 34px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; padding: 0 26px; border-radius: 999px;
+  font: 800 17px Nunito, sans-serif; text-decoration: none; border: 2px solid transparent; transition: transform .15s, box-shadow .15s; }
+.btn:hover { transform: translateY(-1px); }
+.btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.btn.primary { background: var(--rose); color: var(--white); box-shadow: 0 8px 22px rgba(224, 96, 126, .32); }
+.btn.primary:hover { box-shadow: 0 10px 26px rgba(224, 96, 126, .42); }
+.btn.ghost { color: var(--ink); border-color: var(--ink); background: transparent; }
+.btn.small { min-height: 42px; padding: 0 18px; font-size: 15px; }
+.btn.soon { color: var(--muted); border-color: var(--line); background: var(--white); cursor: default; }
+.btn.soon:hover { transform: none; }
+.btn.soon small { font-weight: 700; font-size: 13px; color: var(--rose-deep); background: var(--pink); border-radius: 999px; padding: 2px 9px; }
+
+.hero { display: grid; grid-template-columns: 1.1fr .9fr; gap: 48px; align-items: center; padding: 36px 0 72px; }
+.eyebrow { display: inline-block; font-weight: 800; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--rose-deep);
+  background: var(--pink); padding: 6px 14px; border-radius: 999px; margin-bottom: 20px; }
+.hero h1 { font-size: clamp(44px, 7vw, 76px); letter-spacing: -.01em; }
+.hero h1 em { font-style: normal; color: var(--rose); }
+.lede { font-size: 21px; color: var(--muted); margin: 20px 0 30px; max-width: 34em; }
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+.fine { margin-top: 18px; font-size: 15px; color: var(--muted); }
+.phone { position: relative; justify-self: center; width: min(100%, 360px); }
+.phone::before { content: ''; position: absolute; inset: 8% -18% 4%; background: radial-gradient(closest-side, #F8C9D4, transparent); z-index: -1; }
+.phone img, .shot img { display: block; width: 100%; height: auto; border-radius: 30px; box-shadow: 0 24px 60px rgba(90, 50, 70, .18); }
+
+section { padding: 72px 0; }
+.center { text-align: center; }
+.section-title { font-size: clamp(32px, 4.5vw, 48px); }
+.section-sub { color: var(--muted); font-size: 19px; margin: 14px auto 0; max-width: 36em; }
+
+.shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 40px; }
+.card { background: var(--white); border-radius: 28px; padding: 28px; box-shadow: 0 2px 12px rgba(90, 50, 70, .06); }
+.card h3 { font-size: 23px; margin: 12px 0 8px; }
+.card p { color: var(--muted); font-size: 17px; }
+.center .card { text-align: left; }
+.icon { width: 52px; height: 52px; border-radius: 18px; display: grid; place-items: center; font-size: 26px; background: var(--pink); }
+.icon.lav { background: var(--lav); } .icon.mint { background: var(--mint); }
+
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 40px; }
+
+.strip { display: flex; gap: 20px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 36px 22px 28px; margin: 0 -22px;
+  scrollbar-width: thin; scrollbar-color: var(--rose) transparent; }
+.shot { flex: 0 0 min(64vw, 260px); scroll-snap-align: center; }
+.shot img { border-radius: 22px; box-shadow: 0 12px 30px rgba(90, 50, 70, .14); }
+
+.private { background: var(--ink); color: var(--cream); border-radius: 40px; padding: 56px; display: grid; grid-template-columns: 1.2fr .8fr; gap: 48px; align-items: center; }
+.private .eyebrow { background: #5A4858; color: #FFD6E0; }
+.private ul { list-style: none; padding: 0; margin: 26px 0 0; display: grid; gap: 14px; }
+.private li { display: flex; gap: 12px; font-size: 18px; }
+.private li::before { content: '♥'; color: var(--rose); flex: none; }
+.private li b { color: var(--white); }
+.private .shot { flex: none; max-width: 300px; justify-self: center; }
+.private .shot img { box-shadow: 0 20px 50px rgba(0, 0, 0, .35); }
+.private a { color: #FFB3C4; }
+
+.steps { counter-reset: step; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 40px; list-style: none; padding: 0; }
+.steps li { counter-increment: step; }
+.steps li::before { content: counter(step); display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  background: var(--rose); color: var(--white); font: 600 22px Fredoka, sans-serif; }
+
+.end { background: var(--pink); border-radius: 40px; padding: 64px 28px; text-align: center; }
+.end .ctas { justify-content: center; margin-top: 28px; }
+footer { padding: 40px 0 max(40px, env(safe-area-inset-bottom)); color: var(--muted); font-size: 15px; display: flex; flex-wrap: wrap; gap: 10px 22px; justify-content: space-between; }
+footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+footer a { color: var(--muted); }
+
+@media (max-width: 860px) {
+  .hero, .private { grid-template-columns: 1fr; }
+  .hero { padding-top: 12px; gap: 40px; text-align: center; }
+  .hero .ctas { justify-content: center; }
+  .lede { margin-left: auto; margin-right: auto; }
+  .phone { width: min(78%, 320px); }
+  .shapes, .features, .steps { grid-template-columns: 1fr; }
+  .private { padding: 36px 24px; border-radius: 32px; }
+  section { padding: 52px 0; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .btn { transition: none; } }
+</style>
 </head>
 <body>
-<div id="app" aria-live="polite"><div class="boot"><h1 class="wordmark">heartmap</h1></div></div>
-<nav id="tabs" class="tabs" hidden aria-label="Sections">
-  <a href="#/home" data-tab="home"></a>
-  <a href="#/calendar" data-tab="calendar"></a>
-  <a href="#/map" data-tab="map"></a>
-  <a href="#/gallery" data-tab="gallery"></a>
-  <a href="#/us" data-tab="us"></a>
-</nav>
-<div id="sheet" class="sheet" hidden role="dialog" aria-modal="true"></div>
-<noscript><p style="padding:24px">Heartmap needs JavaScript.</p></noscript>
-<script type="module" src="/js/app.js"></script>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="/?about"><img src="/icon.svg" alt="" width="34" height="34">heartmap</a>
+    <a class="btn primary small" href="/app">Open the app</a>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div>
+        <span class="eyebrow">Free · no ads · no tracking</span>
+        <h1>Map your time <em>together</em></h1>
+        <p class="lede">Heartmap is a shared diary of every date, trip and anniversary. Each moment lands on a calendar, in a gallery, and as a pin on a map of every place you've been.</p>
+        <div class="ctas">
+          <a class="btn primary" href="/app">Open Heartmap</a>
+          <!-- App Store placeholder: once the app is live, make this <a class="btn ghost" href="https://apps.apple.com/app/…">Download on the App Store</a>. -->
+          <span class="btn soon" aria-disabled="true">iPhone app <small>Coming soon</small></span>
+        </div>
+        <p class="fine">Works in any browser on your phone or computer. No passwords, no email address.</p>
+      </div>
+      <div class="phone"><img src="/welcome/01-home.webp" width="540" height="1174" alt="Heartmap's Home screen: 3 days until you're next together, an anniversary countdown, and a memory from this day last year." fetchpriority="high"></div>
+    </div>
+
+    <section class="center" id="shapes">
+      <h2 class="section-title">For relationships of any shape</h2>
+      <p class="section-sub">Pick who your story is with when you start. Everyone uses their own phone, and changes show up for the others within a second.</p>
+      <div class="shapes">
+        <div class="card"><div class="icon">💞</div><h3>Just us two</h3><p>Partners, near or far. Long distance mode shows both clocks, the miles between you and the next visit.</p></div>
+        <div class="card"><div class="icon lav">🫶</div><h3>A circle</h3><p>Up to 8 people: partners, a polycule, close friends. A moment can be for everyone or only for who was there.</p></div>
+        <div class="card"><div class="icon mint">📔</div><h3>Just me</h3><p>A journal of your own adventures. Profiles let more than one of you write from the same phone.</p></div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="center">
+        <h2 class="section-title">Everything you did, in one place</h2>
+        <p class="section-sub">Log a date, a trip, a happening, a milestone or a plan in seconds, with the place, who was there, photos and a note.</p>
+      </div>
+      <div class="features">
+        <div class="card"><div class="icon">📍</div><h3>Every place you've been</h3><p>A pin for every moment, with filters for favorites, trips and this year. Replay a year, flying pin to pin.</p></div>
+        <div class="card"><div class="icon lav">⏳</div><h3>Count down to the next one</h3><p>See when you're next together, upcoming anniversaries and "on this day" memories, with gentle 8 am reminders.</p></div>
+        <div class="card"><div class="icon mint">💌</div><h3>Send a tap</h3><p>A heart, a "miss you" or a "goodnight", straight to their phone. Comment on each other's moments too.</p></div>
+        <div class="card"><div class="icon mint">🌷</div><h3>Remember the little things</h3><p>Their coffee order, favorite flowers, sizes and allergies. Gift ideas stay visible only to you.</p></div>
+        <div class="card"><div class="icon">🗓️</div><h3>Photos on the calendar</h3><p>Pictures show right on the days they belong to, and the gallery keeps them all together.</p></div>
+        <div class="card"><div class="icon lav">🎨</div><h3>Make it yours</h3><p>13 themes, each with its own colors and fonts, from soft Blush to neon Arcade and candlelit Spellbook.</p></div>
+      </div>
+      <div class="strip" aria-label="Screenshots">
+        <div class="shot"><img src="/welcome/02-map.webp" width="540" height="1174" loading="lazy" alt="The map, with a pin for every moment."></div>
+        <div class="shot"><img src="/welcome/04-calendar.webp" width="540" height="1174" loading="lazy" alt="The calendar, with photos on the days they belong to."></div>
+        <div class="shot"><img src="/welcome/03-moment.webp" width="540" height="1174" loading="lazy" alt="A moment with its place, photos, note and comments."></div>
+        <div class="shot"><img src="/welcome/07-apart.webp" width="540" height="1174" loading="lazy" alt="Long distance mode: both clocks and the next visit."></div>
+        <div class="shot"><img src="/welcome/05-person.webp" width="540" height="1174" loading="lazy" alt="A person's page with the little things and gift ideas."></div>
+        <div class="shot"><img src="/welcome/08-circle.webp" width="540" height="1174" loading="lazy" alt="A circle of five people."></div>
+        <div class="shot"><img src="/welcome/09-themes.webp" width="540" height="1174" loading="lazy" alt="Heartmap in several themes."></div>
+        <div class="shot"><img src="/welcome/10-replay.webp" width="540" height="1174" loading="lazy" alt="Replay a year on the map."></div>
+      </div>
+    </section>
+
+    <section id="privacy">
+      <div class="private">
+        <div>
+          <span class="eyebrow">Private by design</span>
+          <h2 class="section-title">Your story stays yours</h2>
+          <ul>
+            <li><span><b>No ads, no tracking, no analytics.</b> No passwords and no email address either.</span></li>
+            <li><span><b>Only people you invite, and let in,</b> can see your space. Both screens show the same number before anyone joins.</span></li>
+            <li><span><b>Private spaces are end-to-end encrypted.</b> Everything personal is locked on your phones, so not even Heartmap can read it. Photos and words in every space are stored encrypted.</span></li>
+            <li><span><b>Hide moments when presenting,</b> and lock the app with a passcode.</span></li>
+            <li><span><b>Export everything any time.</b> Heartmap is open source (MIT), so anyone can check how it works.</span></li>
+          </ul>
+          <p class="fine" style="color:#D9C9D2">Read the <a href="/privacy/">privacy policy</a>.</p>
+        </div>
+        <div class="shot"><img src="/welcome/06-private.webp" width="540" height="1174" loading="lazy" alt="Turning on a Private space, end-to-end encrypted with a recovery key."></div>
+      </div>
+    </section>
+
+    <section class="center" id="start">
+      <h2 class="section-title">Start in a minute</h2>
+      <ol class="steps">
+        <li class="card"><h3>Open Heartmap</h3><p>Pick just us two, a circle or just you. Add it to your Home Screen if you like.</p></li>
+        <li class="card"><h3>Invite them</h3><p>Send each person their own invite link. They open it on their phone.</p></li>
+        <li class="card"><h3>Let them in</h3><p>When both screens show the same number, tap Let in. Then log your first moment.</p></li>
+      </ol>
+    </section>
+
+    <section>
+      <div class="end">
+        <h2 class="section-title">Every place you've been, together</h2>
+        <p class="section-sub">Free, forever. No ads, nothing to unlock.</p>
+        <div class="ctas">
+          <a class="btn primary" href="/app">Open Heartmap</a>
+          <span class="btn soon" aria-disabled="true">iPhone app <small>Coming soon</small></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>© 2026 Tony's Apps · Heartmap is free and open source.</span>
+    <nav aria-label="More">
+      <a href="/app">Open the app</a>
+      <a href="/support/">Support</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="https://ko-fi.com/tonyagua" rel="noopener">Support on Ko-fi</a>
+      <a href="https://github.com/ashlessscythe/heartmap" rel="noopener">Source code</a>
+    </nav>
+  </footer>
+</div>
 </body>
 </html>

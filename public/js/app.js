@@ -1409,7 +1409,7 @@ function requestCard(r) {
 const timeAgo = (t) => { const m = Math.round((Date.now() - t) / 60e3); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
 
 const fmtCode = (c) => c.match(/.{1,4}/g).join('-');
-function inviteLink(code) { return `${globalThis.HeartmapNative?.web || location.origin}/#/join/${code}`; }
+function inviteLink(code) { return `${globalThis.HeartmapNative?.web || location.origin}/app#/join/${code}`; }
 async function shareInvite(code, rejoin = false) {
   const url = inviteLink(code);
   const line = rejoin ? 'Sign back in to Heartmap' : 'Join me on Heartmap';

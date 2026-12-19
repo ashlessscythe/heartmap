@@ -480,7 +480,7 @@ export async function deleteMyData() {
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
-  location.replace('/');
+  location.replace(globalThis.HeartmapNative ? '/' : '/app');
 }
 export async function signOutHere() {
   if (signingOut) return;
@@ -493,7 +493,7 @@ export async function signOutHere() {
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
-  location.replace('/');
+  location.replace(globalThis.HeartmapNative ? '/' : '/app');
 }
 
 // ---------- private spaces (end-to-end) ----------
