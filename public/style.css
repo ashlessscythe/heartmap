@@ -35,6 +35,14 @@ button { cursor: pointer; }
 .boot { display: grid; place-items: center; min-height: 100dvh; }
 .wordmark { font-size: 28px; color: var(--rose-deep); letter-spacing: -0.01em; }
 .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; }
+/* Header buttons keep their words on one line and don't get squeezed; the title gives way instead. */
+.top > .btn, .top > .icon-btn, .sub-top > .btn { white-space: nowrap; flex-shrink: 0; }
+.top > h1, .top > h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top > .avatars { flex-shrink: 0; }
+/* The month may wrap onto two lines, and shrinks a little on narrow phones, rather than being cut off. */
+.top > h2.month { white-space: normal; text-overflow: clip; line-height: 1.05; }
+@media (max-width: 360px) { .top > h2.month { font-size: 17px; } }
+.sub-top { margin-top: -6px; min-height: 32px; }
 .top h2 { font-size: 26px; }
 .eyebrow { font-size: 12px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: var(--rose-ink); }
 .muted { color: var(--muted); }

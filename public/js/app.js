@@ -439,7 +439,7 @@ function viewCalendar() {
   return `<section class="page">
     <header class="top">
       <button class="icon-btn" data-act="month" data-d="-1" aria-label="Previous month">${icon('back', 20)}</button>
-      <h2 style="flex:1;text-align:center">${MONTHS[m]}${y !== now.getFullYear() ? ` ${y}` : ''}</h2>
+      <h2 class="month" style="flex:1;text-align:center">${MONTHS[m]}${y !== now.getFullYear() ? ` ${y}` : ''}</h2>
       <button class="icon-btn" data-act="month" data-d="1" aria-label="Next month">${icon('back', 20, 'style="transform:rotate(180deg)"')}</button>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>
     </header>
@@ -549,10 +549,12 @@ function viewGallery() {
       <div class="selbar"><button class="btn dark grow" data-act="select-hide" ${n ? '' : 'disabled'}>${icon('eyeoff', 18)} Hide when presenting</button>
         <button class="btn ghost" data-act="select-show" ${n ? '' : 'disabled'}>${icon('eye', 18)} Show</button></div></section>`;
   }
-  return `<section class="page"><header class="top"><h2>Gallery</h2><span class="small muted grow">${plural(photos.length, 'photo')}</span>
-    ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:36px">Replay ${ry}</a>` : ''}
+  // The count and Replay sit on their own line under the title: beside it they collided in wider theme fonts.
+  return `<section class="page"><header class="top"><h2 class="grow">Gallery</h2>
     ${S.presenting() ? '' : `<button class="icon-btn" data-act="select-start" aria-label="Pick photos to hide when presenting">${icon('eyeoff', 20)}</button>
-    <button class="btn quiet" data-act="present" style="min-height:36px">${icon('eye', 18)} Present</button>`}</header>${seg}${body}</section>`;
+    <button class="btn quiet" data-act="present" style="min-height:36px">${icon('eye', 18)} Present</button>`}</header>
+    <div class="row sub-top"><span class="small muted grow">${plural(photos.length, 'photo')}</span>
+    ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:32px">${icon('map', 16)} Replay ${ry}</a>` : ''}</div>${seg}${body}</section>`;
 }
 function gridPhoto(p, m) {
   const sel = ui.select?.has(p.id);
