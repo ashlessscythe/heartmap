@@ -118,8 +118,13 @@ export function lockScreen({ onForgot, cancelable = false, title = '' } = {}) {
 
 /** Locks again when the app comes back after a minute away. */
 export function watchLock(opts) {
+  // Each time away counts once: the iPhone app also sends 'visible' whenever it becomes active again, which includes
+  // the moment the Face ID sheet closes, so a leftover hiddenAt would lock (and scan) again in a loop. Hiding while
+  // the lock screen is up (the Face ID sheet itself) doesn't count as going away either.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
-    else if (hiddenAt && Date.now() - hiddenAt > AWAY && lockActive()) initBio().finally(() => lockScreen(opts));
+    if (document.visibilityState === 'hidden') { if (!shown) hiddenAt = Date.now(); return; }
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    if (away > AWAY && lockActive()) initBio().finally(() => lockScreen(opts));
   });
 }
