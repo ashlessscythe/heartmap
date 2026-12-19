@@ -97,7 +97,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '13';
+const SCHEMA_VERSION = '14';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -588,7 +588,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
-    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.discreet, p.e2e, p.rev, p.deleted, ${VISIBLE} AS vis
+    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
     all(env, `SELECT e.id, e.moment_id, e.person_id, e.action, e.changes, e.at, e.rev FROM moment_edits e JOIN moments m ON m.id = e.moment_id
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
@@ -1154,6 +1154,26 @@ async function api(request, env, ctx, url) {
     await run(env, `UPDATE photos SET discreet = ?, rev = ?, updated_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, b.discreet ? 1 : 0, rev, Date.now(), ...rows.map((r) => r.id));
     return changed(rev);
   }
+  // Put a moment's photos in a new order (the first one is its cover). Photos not listed keep their place after these.
+  if (rest[0] === 'photos' && rest[1] === 'order' && method === 'POST') {
+    const b = await body(request);
+    const ids = (Array.isArray(b.ids) ? b.ids : []).filter((id) => ID.test(id)).slice(0, 500);
+    if (!ID.test(b.moment_id || '') || !ids.length) fail(400, 'Pick a moment and its photos.');
+    if (!(await visibleMoment(env, space, person.id, b.moment_id))) return json({ rev: null });
+    const rows = await all(env, 'SELECT id FROM photos WHERE space_id = ? AND moment_id = ? AND deleted = 0', space, b.moment_id);
+    const have = new Set(rows.map((r) => r.id));
+    const order = [...new Set(ids)].filter((id) => have.has(id));
+    if (!order.length) return json({ rev: null });
+    const rev = await bump(env, space), now = Date.now();
+    await env.DB.batch([
+      ...order.map((id, i) => q(env, 'UPDATE photos SET pos = ?, rev = ?, updated_at = ? WHERE id = ?', i, rev, now, id)),
+      // Photos left out (added on another phone meanwhile) go after, in the order they had.
+      q(env, `UPDATE photos SET pos = NULL, rev = ?, updated_at = ? WHERE space_id = ? AND moment_id = ? AND deleted = 0 AND pos IS NOT NULL
+        AND id NOT IN (${order.map(() => '?').join(',')})`, rev, now, space, b.moment_id, ...order),
+      await logEdit(env, space, b.moment_id, actor.id, 'photos_reordered', {}, now, rev),
+    ]);
+    return changed(rev);
+  }
   if (rest[0] === 'moments' && rest[1] && method === 'PUT') return changed(await saveMoment(env, space, person, rest[1], await body(request), actor, e2e));
   if (rest[0] === 'moments' && rest[1] && method === 'DELETE') {
     const rev = await deleteMoment(env, space, person, rest[1]);
@@ -1273,7 +1293,7 @@ async function api(request, env, ctx, url) {
       all(env, 'SELECT id, display_name, color FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
       all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
         WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE} ORDER BY m.starts_at`, space, person.id, person.id),
-      all(env, 'SELECT id, moment_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
+      all(env, 'SELECT id, moment_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
     ]);
     const comments = await all(env, 'SELECT moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     const notes = await all(env, "SELECT about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?) ORDER BY created_at", space, person.id);

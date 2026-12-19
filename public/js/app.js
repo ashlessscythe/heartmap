@@ -583,7 +583,8 @@ function openViewer(list, i) {
   const show = async () => {
     const p = list[i], m = S.state.moments[p.moment_id];
     v.innerHTML = `<img alt="${esc(m?.title || '')}" draggable="false"><button class="icon-btn close" data-close aria-label="Close">${icon('close', 20)}</button>
-      ${S.presenting() ? '' : `<button class="btn quiet hide-btn" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>`}
+      ${S.presenting() ? '' : `<div class="viewer-acts"><button class="btn quiet" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>
+        ${isCover(p) ? '' : `<button class="btn quiet" data-cover>${icon('pin', 18)} Make cover</button>`}</div>`}
       <a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>`;
     reset(false);
     $('img', v).src = await S.photoUrl(p, 't');
@@ -658,6 +659,11 @@ function openViewer(list, i) {
       e.stopPropagation();
       const p = list[i];
       S.markDiscreet([p.id], b.dataset.hide === '1').then(() => { toast(b.dataset.hide === '1' ? 'Hidden when presenting' : 'Shown when presenting'); show(); }).catch((err) => toast(err.message));
+      return;
+    }
+    if (b?.matches('[data-cover]')) {
+      e.stopPropagation();
+      makeCover(list[i]).then(() => { toast('Cover photo set: it shows on the Calendar and in Gallery'); show(); }).catch((err) => toast(err.message));
       return;
     }
     if (b?.matches('a')) { close(); return; }
@@ -1094,11 +1100,15 @@ function editedLine(m) {
   if (!last) return '';
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
+/** A moment's cover is its first photo: Calendar, Gallery and memories show it. Only worth offering when it has more than one. */
+const isCover = (p) => { const l = S.photosOf(p.moment_id); return l.length < 2 || l[0].id === p.id; };
+const makeCover = (p) => S.orderPhotos(p.moment_id, [p.id, ...S.photosOf(p.moment_id).map((x) => x.id).filter((x) => x !== p.id)]);
 const FIELD = { postponed: 'postponed', discreet: 'hide when presenting', private: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
   if (e.action === 'photo_removed') return 'removed a photo';
+  if (e.action === 'photos_reordered') return 'reordered the photos';
   const c = e.changes || {};
   if (c.title && Object.keys(c).length === 1) return `renamed it from “${esc(c.title[0])}” to “${esc(c.title[1])}”`;
   if (c.favorite && Object.keys(c).length === 1) return c.favorite[1] ? 'marked it a favorite' : 'took it out of favorites';
@@ -1141,10 +1151,10 @@ function newForm(m) {
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
     note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, private: !!m.private, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
-    files: [], removed: [], kindTouched: true,
+    files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
-    with: S.people().map((p) => p.id), place: null, files: [], removed: [], kindTouched: !!kind,
+    with: S.people().map((p) => p.id), place: null, files: [], removed: [], order: [], kindTouched: !!kind,
   };
 }
 let pendingKind = null, pendingDay = null;
@@ -1152,7 +1162,9 @@ let pendingKind = null, pendingDay = null;
 function viewForm() {
   const f = ui.form;
   const editing = !!f.forId;
-  const existing = editing ? S.photosOf(f.id).filter((p) => !f.removed.includes(p.id)) : [];
+  // Every photo in the form, in the order picked (existing ones and new ones mixed): hold and drag to move one.
+  const shots = f.order.map((id) => (f.files.find((x) => x.id === id) || S.state.photos[id])).filter(Boolean);
+  const rm = (act, id) => `<button type="button" class="icon-btn" data-act="${act}" data-id="${esc(id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button>`;
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button>
     <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}</h2>${writerButton()}</header>
   <form data-form="moment" novalidate>
@@ -1173,9 +1185,8 @@ function viewForm() {
       `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
     <fieldset class="f"><legend>Pick a sticker</legend><div class="stickers">${Object.keys(STICKERS).map((s) =>
       `<button type="button" data-act="sticker" data-s="${s}" aria-pressed="${f.sticker === s}">${sticker(s, 24)}</button>`).join('')}</div></fieldset>
-    <fieldset class="f"><legend>Photos</legend><div class="photos" id="f-photos">
-      ${existing.map((p) => `<span class="ph">${photoImg(p)}<button type="button" class="icon-btn" data-act="rm-photo" data-id="${esc(p.id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button></span>`).join('')}
-      ${f.files.map((file, i) => `<span class="ph"><img src="${file.preview}" alt=""><button type="button" class="icon-btn" data-act="rm-file" data-i="${i}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button></span>`).join('')}
+    <fieldset class="f"><legend>Photos</legend>${shots.length > 1 ? '<p class="small muted" style="margin:0 0 8px">Hold and drag a photo to move it. The first one is the cover, shown on the Calendar: tap the pin to make one the cover.</p>' : ''}<div class="photos" id="f-photos">
+      ${shots.map((p, i) => `<span class="ph" data-ph="${esc(p.id)}" tabindex="0" aria-label="Photo ${i + 1} of ${shots.length}${i ? '' : ', the cover'}. Arrow keys move it.">${p.preview ? `<img src="${p.preview}" alt="">` : photoImg(p)}${i === 0 && shots.length > 1 ? '<span class="cover-tag">Cover</span>' : i ? `<button type="button" class="icon-btn" data-act="form-cover" data-id="${esc(p.id)}" aria-label="Make this the cover" style="position:absolute;left:4px;bottom:4px;width:32px;height:32px">${icon('pin', 14)}</button>` : ''}${rm(p.preview ? 'rm-file' : 'rm-photo', p.id)}</span>`).join('')}
       <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
     </div></fieldset>
     <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="${notePrompt(f)}">${esc(f.note)}</textarea></label>
@@ -1237,6 +1248,64 @@ const rerenderForm = () => { readForm(); const y = sheet.scrollTop, x = $('.chip
   for (const ev of ['pointerup', 'pointercancel', 'pointermove']) app.addEventListener(ev, (e) => { if (ev !== 'pointermove' || Math.abs(e.movementX) + Math.abs(e.movementY) > 6) stop(); });
   app.addEventListener('contextmenu', (e) => { if (e.target.closest('.grid')) e.preventDefault(); });
 })();
+// Reorder photos in the moment form: hold one (or drag it with a mouse) and move it; arrow keys move the focused one.
+(() => {
+  let d = null, t = null;
+  const box = () => $('#f-photos', sheet);
+  const order = () => [...box().querySelectorAll('[data-ph]')].map((e) => e.dataset.ph);
+  const finish = () => {
+    clearTimeout(t); t = null;
+    if (!d) return;
+    const moved = d.on;
+    d.el.classList.remove('lifted'); d.el.style.transform = '';
+    d = null;
+    if (moved && ui.form) { ui.form.order = order(); rerenderForm(); }
+  };
+  const lift = () => { d.on = true; d.el.classList.add('lifted'); buzz(15); };
+  sheet.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('#f-photos [data-ph]');
+    if (!el || !ui.form || e.target.closest('button') || e.button > 0) return;
+    d = { el, id: el.dataset.ph, x: e.clientX, y: e.clientY, on: false, mouse: e.pointerType === 'mouse' };
+    if (!d.mouse) t = setTimeout(lift, 280);
+  });
+  sheet.addEventListener('pointermove', (e) => {
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.on) {
+      if (Math.abs(dx) + Math.abs(dy) < 6) return;
+      if (d.mouse) lift(); else { clearTimeout(t); d = null; return; } // a touch that moves before the hold is a scroll
+    }
+    d.el.style.transform = `translate(${dx}px, ${dy}px) scale(1.06)`;
+    const over = [...box().querySelectorAll('[data-ph]')].find((o) => {
+      if (o === d.el) return false;
+      const r = o.getBoundingClientRect();
+      return e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
+    });
+    if (!over) return;
+    // Move it in the grid, then keep it under the finger from its new spot.
+    const before = d.el.getBoundingClientRect();
+    const list = order();
+    over.parentNode.insertBefore(d.el, list.indexOf(over.dataset.ph) > list.indexOf(d.id) ? over.nextSibling : over);
+    const after = d.el.getBoundingClientRect();
+    d.x += after.left - before.left; d.y += after.top - before.top;
+    d.el.style.transform = `translate(${e.clientX - d.x}px, ${e.clientY - d.y}px) scale(1.06)`;
+  });
+  sheet.addEventListener('pointerup', finish);
+  sheet.addEventListener('pointercancel', finish);
+  // While a photo is lifted the page must not scroll under it.
+  sheet.addEventListener('touchmove', (e) => { if (d?.on) e.preventDefault(); }, { passive: false });
+  sheet.addEventListener('contextmenu', (e) => { if (e.target.closest('#f-photos')) e.preventDefault(); });
+  sheet.addEventListener('keydown', (e) => {
+    const el = e.target.closest?.('#f-photos [data-ph]');
+    if (!el || !ui.form || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const o = ui.form.order, i = o.indexOf(el.dataset.ph), j = i + (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1);
+    if (i < 0 || j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    rerenderForm();
+    $(`#f-photos [data-ph="${CSS.escape(o[j])}"]`, sheet)?.focus();
+  });
+})();
 let suppressClick = false;
 app.addEventListener('click', (e) => { if (suppressClick) { suppressClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
 
@@ -1280,12 +1349,16 @@ async function saveForm() {
     postponed: !!old?.postponed && f.kind === 'plan' && f.day === dayOf(old),
   });
   for (const pid of f.removed) await S.deletePhoto(pid);
-  const files = f.files;
+  const files = f.order.map((fid) => f.files.find((x) => x.id === fid)).filter(Boolean);
+  // Only send an order when it isn't what it would be anyway (the photos already there, then the new ones as added).
+  const asIs = [...(old ? S.photosOf(id).map((p) => p.id).filter((pid) => !f.removed.includes(pid)) : []), ...f.files.map((x) => x.id)];
+  const order = f.order.slice();
   ui.form = null;
   history.replaceState(null, '', `#/moment/${encodeURIComponent(id)}`);
   route();
   toast(old ? 'Saved' : 'Added to your story ♥');
-  for (const file of files) { await S.addPhoto(id, file.file).catch(() => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
+  for (const file of files) { await S.addPhoto(id, file.file, file.id).catch(() => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
+  if (order.join() !== asIs.join()) await S.orderPhotos(id, order.filter((pid) => S.state.photos[pid]));
 }
 
 // ---------- setup, pairing ----------
@@ -1467,8 +1540,13 @@ document.addEventListener('click', async (e) => {
     case 'kind': f.kind = el.dataset.k; f.kindTouched = true; rerenderForm(); break;
     case 'with': f.with = f.with.includes(el.dataset.id) ? f.with.filter((x) => x !== el.dataset.id) : [...f.with, el.dataset.id]; el.setAttribute('aria-pressed', f.with.includes(el.dataset.id)); break;
     case 'sticker': f.sticker = f.sticker === el.dataset.s ? null : el.dataset.s; $$('[data-act="sticker"]', sheet).forEach((b) => b.setAttribute('aria-pressed', b.dataset.s === f.sticker)); break;
-    case 'rm-photo': f.removed.push(el.dataset.id); rerenderForm(); break;
-    case 'rm-file': URL.revokeObjectURL(f.files[+el.dataset.i].preview); f.files.splice(+el.dataset.i, 1); rerenderForm(); break;
+    case 'form-cover': f.order = [el.dataset.id, ...f.order.filter((x) => x !== el.dataset.id)]; rerenderForm(); break;
+    case 'rm-photo': f.removed.push(el.dataset.id); f.order = f.order.filter((x) => x !== el.dataset.id); rerenderForm(); break;
+    case 'rm-file': {
+      const i = f.files.findIndex((x) => x.id === el.dataset.id);
+      if (i >= 0) { URL.revokeObjectURL(f.files[i].preview); f.files.splice(i, 1); }
+      f.order = f.order.filter((x) => x !== el.dataset.id); rerenderForm(); break;
+    }
     case 'place-search': searchPlace($('#place-q', sheet).value); break;
     case 'pick-place': {
       const box = $('#place-results', sheet), i = +el.dataset.i;
@@ -1711,7 +1789,7 @@ document.addEventListener('change', async (e) => {
   const act = el.dataset?.act;
   if (act === 'pick-photos') {
     readForm();
-    for (const file of el.files) ui.form.files.push({ file, preview: URL.createObjectURL(file) });
+    for (const file of el.files) { const id = uid(); ui.form.files.push({ id, file, preview: URL.createObjectURL(file) }); ui.form.order.push(id); }
     rerenderForm();
   } else if (act === 'add-photos') {
     const files = [...el.files];

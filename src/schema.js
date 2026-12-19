@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS moment_people (moment_id TEXT NOT NULL, person_id TEX
 CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, r2_key TEXT, url TEXT,
   width INTEGER, height INTEGER, taken_at TEXT, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_space ON photos(space_id, rev);
--- Who changed what. changes is JSON: {"field": [old, new]} for edits, {} for "created"; action: created, edited, photo_added, photo_removed.
+-- Who changed what. changes is JSON: {"field": [old, new]} for edits, {} for "created"; action: created, edited, photo_added, photo_removed, photos_reordered.
 CREATE TABLE IF NOT EXISTS moment_edits (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, person_id TEXT NOT NULL,
   action TEXT NOT NULL, changes TEXT, at INTEGER NOT NULL, rev INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS edits_space ON moment_edits(space_id, rev);
@@ -119,4 +119,6 @@ export const MIGRATIONS = [
   // A device asking to join a private space sends its public key, and the approver's phone wraps the key for it.
   'ALTER TABLE join_requests ADD COLUMN pub TEXT',
   'ALTER TABLE join_requests ADD COLUMN wrapped TEXT',
+  // Photo order within a moment, set when someone drags them around; NULL keeps the order they were added in.
+  'ALTER TABLE photos ADD COLUMN pos INTEGER',
 ];

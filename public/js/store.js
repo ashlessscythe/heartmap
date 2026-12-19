@@ -81,7 +81,8 @@ const shown = (m) => m && !m.deleted && !(m.discreet && presenting());
 const photoShown = (p) => !p.deleted && !(p.discreet && presenting()) && shown(state.moments[p.moment_id]);
 export const moments = () => Object.values(state.moments).filter(shown);
 export const isShown = shown;
-export const photosOf = (mid) => Object.values(state.photos).filter((p) => p.moment_id === mid && photoShown(p));
+/** A moment's photos in their order: any someone arranged first (the first is the cover), then the rest as added. */
+export const photosOf = (mid) => Object.values(state.photos).filter((p) => p.moment_id === mid && photoShown(p)).sort((a, b) => (a.pos ?? Infinity) - (b.pos ?? Infinity));
 export const editsOf = (mid) => Object.values(state.edits || {}).filter((e) => e.moment_id === mid).sort((a, b) => a.at - b.at);
 export const commentsOf = (mid) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.moment_id === mid).sort((a, b) => a.created_at - b.created_at);
 /** Notes about a person, oldest first: kind 'thing' (shared) or 'gift' (yours alone). */
@@ -232,7 +233,10 @@ export function sync() {
   syncing = (async () => {
     state.syncing = true; emit('net');
     try {
-      const pendingIds = new Set((await outboxAll()).map((o) => o.id));
+      const outbox = await outboxAll();
+      const pendingIds = new Set(outbox.map((o) => o.id));
+      // A new photo order not sent yet stays on screen over what the server still has.
+      const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
       let r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
       const key = await keyFor(r);
       // The key just arrived: what came before it was kept locked, so start over.
@@ -249,7 +253,7 @@ export function sync() {
       state.requests = r.requests || [];
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
-      for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
+      for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = ordering.has(p.moment_id) ? { ...p, pos: state.photos[p.id]?.pos } : p;
       for (const e of r.edits || []) state.edits[e.id] = e;
       for (const c of r.comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const n of r.notes || []) if (!pendingIds.has(n.id)) state.notes[n.id] = n;
@@ -290,6 +294,7 @@ export function flush() {
         } catch (e) {
           if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
           emit('error', `Couldn't save a change: ${e.message}`);
+          if (op.type === 'photoOrder') state.rev = 0;
           if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment' || op.type === 'note') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes' }[op.type]][op.id]; state.rev = 0; }
         }
         await outboxDel(op.seq);
@@ -315,6 +320,7 @@ async function send(op) {
   if (op.type === 'moment') return api('PUT', `${base}/moments/${op.id}`, op.body, o);
   if (op.type === 'deleteMoment') return api('DELETE', `${base}/moments/${op.id}`, undefined, o);
   if (op.type === 'deletePhoto') return api('DELETE', `${base}/photos/${op.id}`, undefined, o);
+  if (op.type === 'photoOrder') return api('POST', `${base}/photos/order`, op.body, o);
   if (op.type === 'comment') return api('PUT', `${base}/comments/${op.id}`, op.body, o);
   if (op.type === 'deleteComment') return api('DELETE', `${base}/comments/${op.id}`, undefined, o);
   if (op.type === 'note') return api('PUT', `${base}/notes/${op.id}`, op.body, o);
@@ -373,14 +379,19 @@ export async function deleteNote(id) {
   if (state.notes[id]) state.notes[id].deleted = true;
   await queue({ type: 'deleteNote', space: state.spaceId, id });
 }
-export async function addPhoto(momentId, file) {
+export async function addPhoto(momentId, file, id = uid()) {
   const s = await shrinkPhoto(file);
-  const id = uid();
   state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
   localBlobs.set(id + 't', URL.createObjectURL(s.thumb));
   localBlobs.set(id + 'f', URL.createObjectURL(s.full));
   await queue({ type: 'photo', space: state.spaceId, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
   return id;
+}
+/** Puts a moment's photos in this order (ids, first = cover), here at once and for everyone once it's sent. */
+export async function orderPhotos(momentId, ids) {
+  ids.forEach((id, i) => { if (state.photos[id]) state.photos[id].pos = i; });
+  for (const p of Object.values(state.photos)) if (p.moment_id === momentId && !ids.includes(p.id)) delete p.pos;
+  await queue({ type: 'photoOrder', space: state.spaceId, id: `order-${momentId}`, body: { moment_id: momentId, ids } });
 }
 export async function deletePhoto(id) {
   if (state.photos[id]) state.photos[id].deleted = true;

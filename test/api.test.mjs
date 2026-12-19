@@ -692,6 +692,33 @@ test('presentation mode: moments and photos can be marked to hide; anyone in the
   assert.equal(m.discreet, false);
 });
 
+test('photo order: anyone in the space can reorder a moment\'s photos; it syncs, is logged, and leaves out unknown ids', async () => {
+  const { a, b, space } = await couple();
+  const mid = 'mmmmmmmm-0500';
+  await a.put(`/api/spaces/${space}/moments/${mid}`, { kind: 'date', title: 'Beach', starts_at: '2026-03-01' });
+  const ids = ['pppppppp-0501', 'pppppppp-0502', 'pppppppp-0503'];
+  for (const id of ids) {
+    const f = new FormData();
+    f.set('id', id); f.set('moment_id', mid);
+    f.set('full', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), 'f.jpg');
+    f.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+    assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, f)).status, 200);
+  }
+  let s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.ok(s.photos.every((p) => p.pos === null), 'no order until someone sets one');
+  const since = s.rev;
+  assert.equal((await b.post(`/api/spaces/${space}/photos/order`, { moment_id: mid, ids: ['pppppppp-0503', 'pppppppp-0501', 'pppppppp-0502', 'nope-not-here'] })).status, 200);
+  s = (await a.get(`/api/spaces/${space}/sync?since=${since}`)).body;
+  const pos = Object.fromEntries(s.photos.map((p) => [p.id, p.pos]));
+  assert.deepEqual(pos, { 'pppppppp-0503': 0, 'pppppppp-0501': 1, 'pppppppp-0502': 2 });
+  assert.ok(s.edits.some((e) => e.action === 'photos_reordered' && e.moment_id === mid));
+  // A shorter list puts the rest after, back in the order they were added.
+  await a.post(`/api/spaces/${space}/photos/order`, { moment_id: mid, ids: ['pppppppp-0502'] });
+  s = (await a.get(`/api/spaces/${space}/sync?since=0`)).body;
+  assert.deepEqual(Object.fromEntries(s.photos.map((p) => [p.id, p.pos])), { 'pppppppp-0501': null, 'pppppppp-0502': 0, 'pppppppp-0503': null });
+  assert.equal((await a.post(`/api/spaces/${space}/photos/order`, { moment_id: mid, ids: [] })).status, 400);
+});
+
 test('postponed plans: only a plan can be postponed, it syncs and exports, and it gets no morning-of reminder', async () => {
   const { env, a, b, space } = await couple();
   const mid = 'mmmmmmmm-0500';
