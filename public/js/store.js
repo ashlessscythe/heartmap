@@ -401,11 +401,12 @@ export async function deletePhoto(id) {
 // ---------- photos on screen ----------
 
 const localBlobs = new Map();
-const photoKey = (id, size) => `/api/spaces/${state.spaceId}/photos/${id}${size === 't' ? '?size=t' : ''}`;
+const photoKey = (id, size) => `/api/spaces/${state.spaceId}/photos/${id}${size === 'link' ? '/link' : size === 't' ? '?size=t' : ''}`;
 const inflight = new Map();
-/** An URL an <img> can show: the outside link, a blob from this phone, or the photo fetched once and cached. */
+/** An URL an <img> can show: a blob from this phone, or the photo fetched once and cached. A photo that is a link to
+ *  another site is fetched through Heartmap's server (same for every size), so that site never sees this device. */
 export function photoUrl(p, size = 't') {
-  if (p.url) return Promise.resolve(p.url);
+  if (p.url) size = 'link';
   const k = p.id + size;
   if (localBlobs.has(k)) return Promise.resolve(localBlobs.get(k));
   if (inflight.has(k)) return inflight.get(k);

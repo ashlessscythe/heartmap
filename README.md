@@ -29,7 +29,10 @@ solo profiles can switch on later without a migration.
   place searches per account per hour. Imports past the moment cap are refused whole (the preview says so).
 - **Photos are sniffed**: the bytes must be JPEG, PNG or WebP and are stored and served as what they are, with
   `nosniff` and a sandbox CSP; private-space photos are ciphertext, stored and served as `application/octet-stream`.
-  Photos given as links in an import load from their own site (the preview and privacy page say so).
+  Photos given as links in an import are fetched by the worker (`GET /api/spaces/<s>/photos/<id>/link`, `fetchLinkPhoto`:
+  https on 443, host names only (no IPs or local names), each redirect re-checked, 4 hops, 10 MB, 8 s, sniffed image
+  type, cached a day, 600 uncached per account per hour), so the other site never sees the phone. The web CSP no
+  longer allows outside images.
 - **Setup and pairing**: "Who's in your story?" (just us two, just me, or a circle), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.

@@ -219,6 +219,7 @@ export const QUOTA = {
   bytesPerSpace: 2e9,      // full + thumbnail, as uploaded
   photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
   geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
+  linksPerHour: 600,       // photo links fetched for an account that weren't cached
 };
 const HOUR = 3600e3;
 /** Counts one action in `bucket`, or refuses with 429 once `max` happened in the last hour. Older rows go. */
@@ -240,6 +241,58 @@ export function sniffImage(u8) {
   if (u8.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
   return null;
 }
+
+// ---------- photos given as links ----------
+
+// An import can list photos as https links. Phones never load those themselves (the other site would see who is
+// looking): they ask GET /api/spaces/<space>/photos/<id>/link and the worker fetches it. Guards: https on the default
+// port, a host name (no IP addresses, no localhost or .local/.internal names), every redirect checked the same way,
+// at most 4 hops, 10 MB, 8 seconds, and the bytes must be a JPEG, PNG or WebP. Fetched copies are cached a day.
+const LINK_MAX = 10e6;
+const LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|home|intranet|corp)$/i;
+/** The URL if the worker may fetch it, else null. */
+export function safeLinkUrl(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null;
+  const h = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || LOCAL_NAME.test(h)) return null;
+  if (h.startsWith('[') || /^[\d.]+$/.test(h)) return null; // IP addresses (the URL parser already turned 0x7f.1 into 127.0.0.1)
+  return u;
+}
+/** Fetches a photo link with the guards above: { bytes, type } or null. */
+export async function fetchLinkPhoto(raw, fetchImpl = fetch) {
+  let u = safeLinkUrl(raw);
+  for (let hop = 0; u && hop < 4; hop++) {
+    const r = await fetchImpl(u.href, { redirect: 'manual', signal: AbortSignal.timeout(8000),
+      headers: { 'user-agent': 'Heartmap/1.0 (photo link)', accept: 'image/jpeg,image/png,image/webp' } }).catch(() => null);
+    if (!r) return null;
+    const drop = () => { try { r.body?.cancel(); } catch { /* nothing to drain */ } };
+    if ([301, 302, 303, 307, 308].includes(r.status)) {
+      const loc = r.headers.get('location');
+      drop();
+      try { u = loc ? safeLinkUrl(new URL(loc, u).href) : null; } catch { u = null; }
+      continue;
+    }
+    if (!r.ok || Number(r.headers.get('content-length') || 0) > LINK_MAX || !r.body) { drop(); return null; }
+    const reader = r.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > LINK_MAX) { try { await reader.cancel(); } catch { /* gone */ } return null; }
+      parts.push(value);
+    }
+    const bytes = new Uint8Array(n);
+    let at = 0;
+    for (const p of parts) { bytes.set(p, at); at += p.length; }
+    const type = sniffImage(bytes);
+    return type ? { bytes, type } : null;
+  }
+  return null;
+}
+const imageHeaders = (type, extra = {}) => ({ 'content-type': type, 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox", ...extra });
 
 // ---------- live sync and push ----------
 
@@ -1333,6 +1386,21 @@ async function api(request, env, ctx, url) {
     return json({ rev });
   }
   if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor, e2e));
+  if (rest[0] === 'photos' && rest[1] && rest[2] === 'link' && method === 'GET') {
+    const p = await first(env, 'SELECT url, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p?.url || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
+    const cache = typeof caches !== 'undefined' ? caches.default : null;
+    const ck = new Request(`https://heartmap-link-cache.invalid/${await sha256(p.url)}`);
+    let hit = cache && await cache.match(ck).catch(() => null);
+    if (!hit) {
+      await rateLimit(env, `link:${me.accountId}`, QUOTA.linksPerHour, 'Too many photo links at once. Try again in a little while.');
+      const got = await fetchLinkPhoto(p.url);
+      if (!got) fail(404, 'That photo link can\u2019t be loaded.');
+      hit = new Response(got.bytes, { headers: imageHeaders(got.type, { 'cache-control': 'public, max-age=86400' }) });
+      if (cache) ctx?.waitUntil?.(cache.put(ck, hit.clone()).catch(() => {}));
+    }
+    return new Response(hit.body, { headers: imageHeaders(hit.headers.get('content-type'), { 'cache-control': 'private, max-age=86400' }) });
+  }
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p?.r2_key || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');

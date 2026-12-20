@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath } from '../src/worker.js';
+import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath, safeLinkUrl, fetchLinkPhoto } from '../src/worker.js';
 import { generateVapid } from '../src/push.js';
 
 function fakeD1() {
@@ -1263,4 +1263,60 @@ test('encryption at rest is bound to each row: a sealed value copied to another 
   assert.equal((await b.get(url('/sync?since=0'))).body.moments.find((m) => m.id === 'mmmmmmmm-b003').title, 'Old picnic');
   assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-b001'))).body)[3], 4);
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM moments WHERE title LIKE 'hm1:%'").get().n, 0);
+});
+
+test('link photos: the worker fetches them for members, so the other site never sees the phone', async () => {
+  const { a, space, env } = await couple();
+  const stranger = client(env);
+  const file = { version: 1, moments: [{ date: '2022-06-01', kind: 'trip', title: 'Lisbon', photos: ['https://img.example.com/lisbon.png', 'https://127.0.0.1/x.png'] }] };
+  const dry = await a.post(`/api/spaces/${space}/import?dry=1`, file);
+  assert.equal(dry.body.links, 2, 'the preview counts link photos');
+  await a.post(`/api/spaces/${space}/import`, file);
+  const photos = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.photos;
+  const id = (u) => photos.find((p) => p.url === u).id;
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (u, init) => {
+    seen.push(u);
+    assert.equal(init.redirect, 'manual');
+    if (u === 'https://img.example.com/lisbon.png') return new Response(PNG, { headers: { 'content-type': 'text/html' } });
+    return new Response('nope', { status: 500 });
+  };
+  try {
+    const r = await a.get(`/api/spaces/${space}/photos/${id('https://img.example.com/lisbon.png')}/link`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(new Uint8Array(r.body), PNG);
+    assert.equal(r.r.headers.get('content-type'), 'image/png', 'sniffed, not what the site said');
+    assert.equal(r.r.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(r.r.headers.get('content-security-policy'), /sandbox/);
+    assert.equal((await a.get(`/api/spaces/${space}/photos/${id('https://127.0.0.1/x.png')}/link`)).status, 404);
+    assert.deepEqual(seen, ['https://img.example.com/lisbon.png'], 'an IP address is never fetched');
+    await stranger.signUp();
+    assert.equal((await stranger.get(`/api/spaces/${space}/photos/${id('https://img.example.com/lisbon.png')}/link`)).status, 403);
+  } finally { globalThis.fetch = real; }
+});
+
+test('link photos: SSRF guards on the address, every redirect, size and type', async () => {
+  for (const bad of ['http://img.example.com/a.png', 'https://localhost/a.png', 'https://printer.local/a.png', 'https://10.0.0.1/a.png',
+    'https://0x7f.1/a.png', 'https://[::1]/a.png', 'https://user:pw@img.example.com/a.png', 'https://img.example.com:8443/a.png', 'https://intranet/a.png', 'not a url']) {
+    assert.equal(safeLinkUrl(bad), null, bad);
+  }
+  assert.ok(safeLinkUrl('https://img.example.com/a.png'));
+  const jpeg = jpg(100);
+  const site = (routes) => async (u) => { const r = routes[u]; return typeof r === 'function' ? r() : r ?? new Response('', { status: 404 }); };
+  const redirect = (to) => () => new Response(null, { status: 302, headers: { location: to } });
+  // A redirect to a fine host is followed; to a private one, or plain http, is not.
+  assert.ok(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': redirect('/q'), 'https://a.example.com/q': () => new Response(jpeg) })));
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': redirect('https://127.0.0.1/x') })), null);
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': redirect('http://a.example.com/x') })), null);
+  // Endless redirects stop.
+  let hops = 0;
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', async () => { hops++; return new Response(null, { status: 301, headers: { location: 'https://a.example.com/p' } }); }), null);
+  assert.equal(hops, 4);
+  // Not an image, or too big (by header or by what actually arrives).
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': () => new Response('<html>hi</html>', { headers: { 'content-type': 'image/png' } }) })), null);
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': () => new Response(jpeg, { headers: { 'content-length': '20000000' } }) })), null);
+  const huge = new ReadableStream({ start(c) { c.enqueue(jpg(6e6)); c.enqueue(new Uint8Array(6e6)); c.close(); } });
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': () => new Response(huge) })), null);
+  assert.equal(await fetchLinkPhoto('https://a.example.com/p', async () => { throw new Error('down'); }), null);
 });

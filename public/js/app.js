@@ -1011,7 +1011,7 @@ function importResultHtml(r) {
     r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
     r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
     r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
-    r.links && !r.batch ? `${plural(r.links, 'photo')} ${r.links === 1 ? 'is a link' : 'are links'} to another website. ${r.links === 1 ? 'It loads' : 'They load'} from there, so that site sees your device's internet address when ${r.links === 1 ? 'it shows' : 'they show'}.` : '',
+    r.links && !r.batch ? `${plural(r.links, 'photo')} ${r.links === 1 ? 'is a link' : 'are links'} to another website. Heartmap fetches ${r.links === 1 ? 'it' : 'them'} for you, so that site never sees your device. If the link stops working, the photo goes blank.` : '',
     r.files?.length && !r.batch ? `${plural(r.files.length - (r.missing?.length || 0), 'photo')} to add from your files.${r.missing?.length ? ` Not found among what you picked: ${r.missing.slice(0, 5).map(esc).join(', ')}${r.missing.length > 5 ? ` and ${r.missing.length - 5} more` : ''}.` : ''}` : '',
     r.errorCount ? `${plural(r.errorCount, 'row')} with errors left out:` : '',
   ].filter(Boolean).map((l) => `<p class="small">${l}</p>`).join('');
