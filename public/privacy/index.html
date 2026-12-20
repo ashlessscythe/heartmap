@@ -23,7 +23,7 @@
 <ul>
 <li><strong>Names</strong> you give yourself and the people in your space, and the color each one picks.</li>
 <li><strong>Moments</strong>: title, kind, day and time, place name and its map position, who was there, sticker, note, favorite, and whether it is hidden when presenting.</li>
-<li><strong>Photos</strong> you add to moments. They are shrunk on your phone before upload, which also removes hidden photo data such as the camera's GPS position.</li>
+<li><strong>Photos</strong> you add to moments. They are shrunk on your phone before upload, which also removes hidden photo data such as the camera's GPS position. If an import lists photos as links to another website, those aren't copied: your phone loads them from that website each time they show, so that site sees your device's internet address (the import preview says so first).</li>
 <li><strong>Comments</strong>, and a history of who changed what on each moment.</li>
 <li><strong>Little things and gift ideas</strong> you write about someone in your space (like a coffee order or an allergy). Little things are shared with the space; gift ideas are kept for you alone and are erased if you leave or delete your data.</li>
 <li><strong>Your time zone</strong>, so reminders arrive at 8 am your time, and, if you turn on long distance, each person's home city.</li>
@@ -33,6 +33,9 @@
 <p><strong>Encrypted at rest.</strong> Photos, and the words in moments (titles, notes, place names and map positions), comments, edit history, little things, gift ideas, notifications and home cities are stored encrypted (AES-256), so they can't be read by browsing the storage. The app's server holds the key and unlocks them to send to your devices, so this protects against casual access and leaked storage, not against the server itself. Names, days, kinds of moment and who was there are stored as they are, because the app needs them to sort, remind and decide who sees what.</p>
 <p><strong>Private spaces (end-to-end encrypted).</strong> Anyone in a space can ask to make it private, and everyone in it has to agree. In a private space, photos, moment titles, places and map positions, notes, comments, little things and gift ideas are encrypted on your devices with a key that only your devices have. Heartmap stores them but cannot read them, and notifications don't say what a moment is called. The key reaches a new device only when someone already in the space hands it over (both screens show the same number), or when you type the recovery key. If every device and the recovery key are lost, that data cannot be recovered by anyone. Names, days, kinds of moment and who was there are still stored as they are.</p>
 <p>We do not collect your contacts, your email address, your phone number, your browsing, or any advertising identifier.</p>
+
+<p><strong>Letting a device in.</strong> A new device joins a space, or signs back in, only after someone already in the space approves it on their phone. Both screens show the same number; that check is what keeps a stranger with a copied link out, so only approve when the number matches the one on the other person's screen. Any device already in the space can approve.</p>
+<p><strong>App lock and Face ID</strong> keep out someone who picks up your phone. They don't encrypt your data.</p>
 
 <h2>Location</h2>
 <p>Heartmap only asks for your location when you tap "Use where I am" while logging a moment, and then only saves the position on that moment. It never tracks where you go.</p>
@@ -49,8 +52,9 @@
 </ul>
 <p>There is no analytics service, no advertising network and no other third party.</p>
 
-<h2>Wrong codes</h2>
+<h2>Wrong codes and limits</h2>
 <p>To slow down anyone guessing invite or sign-in codes, a wrong code is recorded with the network address it came from. These records are deleted after a day.</p>
+<p>To stop automated abuse, Heartmap also counts new accounts per network (stored only as a scrambled hash, kept for an hour), and photo uploads and place searches per account (kept for an hour). A space holds up to 20,000 moments and 5,000 photos (2 GB).</p>
 
 <h2>Keeping and removing your data</h2>
 <ul>

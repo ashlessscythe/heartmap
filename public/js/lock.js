@@ -19,7 +19,8 @@ const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null
 
 export const lockOn = () => !!saved();
 export async function setLock(code) {
-  const salt = hex(crypto.getRandomValues(new Uint8Array(16))), iter = 150000;
+  // New passcodes get 600,000 rounds (OWASP's PBKDF2-SHA256 figure); one saved earlier keeps its own count, checked as saved.
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16))), iter = 600000;
   localStorage.setItem(KEY, JSON.stringify({ salt, iter, hash: await derive(code, salt, iter) }));
 }
 export async function checkLock(code) {

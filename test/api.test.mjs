@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache } from '../src/worker.js';
+import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage } from '../src/worker.js';
 
 function fakeD1() {
   const db = new DatabaseSync(':memory:');
@@ -45,6 +45,8 @@ function fakeHub() {
 const TEST_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const fresh = () => { resetSchemaCache(); return { DB: fakeD1(), PHOTOS: fakeR2(), HUB: fakeHub(), ASSETS: { fetch: async () => new Response('asset') }, ...(!process.env.HEARTMAP_TEST_PLAIN && { HEARTMAP_DATA_KEY: TEST_KEY }) }; };
 const ctx = { waitUntil: () => {} };
+/** Bytes that start like a JPEG (photos are sniffed), `n` long, the rest filled with `fill`. */
+const jpg = (n, fill = 0) => { const u = new Uint8Array(Math.max(n, 3)).fill(fill); u.set([0xff, 0xd8, 0xff]); return u; };
 
 function client(env) {
   let token = null;
@@ -209,8 +211,8 @@ test('photos: upload with thumbnail, fetch, delete; only members can see them', 
   await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0003`, { kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01', ends_at: '2026-05-06' });
   const f = new FormData();
   f.set('id', 'pppppppp-0001'); f.set('moment_id', 'mmmmmmmm-0003'); f.set('width', '1600'); f.set('height', '1200');
-  f.set('full', new Blob([new Uint8Array(2000)], { type: 'image/jpeg' }), 'p.jpg');
-  f.set('thumb', new Blob([new Uint8Array(200)], { type: 'image/jpeg' }), 't.jpg');
+  f.set('full', new Blob([jpg(2000)], { type: 'image/jpeg' }), 'p.jpg');
+  f.set('thumb', new Blob([jpg(200)], { type: 'image/jpeg' }), 't.jpg');
   const up = await a.req('POST', `/api/spaces/${space}/photos`, f);
   assert.equal(up.status, 200, JSON.stringify(up.body));
   assert.equal(env.PHOTOS.m.size, 2);
@@ -404,8 +406,8 @@ test('import with photo files: the commit says which new moments want which file
   assert.deepEqual(r.body.added[0].files, ['img_1.jpg', 'img_2.jpg']);
   const fd = new FormData();
   fd.set('id', 'pppppppp-0001'); fd.set('moment_id', r.body.added[0].id);
-  fd.set('full', new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' }), 'f.jpg');
-  fd.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+  fd.set('full', new Blob([jpg(4)], { type: 'image/jpeg' }), 'f.jpg');
+  fd.set('thumb', new Blob([jpg(4)], { type: 'image/jpeg' }), 't.jpg');
   assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, fd)).status, 200);
   assert.equal(env.PHOTOS.m.size, 2);
   await a.post(`/api/spaces/${space}/import/${r.body.batch}/undo`);
@@ -565,8 +567,8 @@ test('delete my data: a shared space keeps its moments but loses my comments; a 
   await b.put(`/api/spaces/${solo}/moments/mmmmmmmm-0901`, { kind: 'date', title: 'Alone time', starts_at: '2026-04-03' });
   const f = new FormData();
   f.set('id', 'pppppppp-0901'); f.set('moment_id', 'mmmmmmmm-0901'); f.set('width', '10'); f.set('height', '10');
-  f.set('full', new Blob([new Uint8Array(20)], { type: 'image/jpeg' }), 'p.jpg');
-  f.set('thumb', new Blob([new Uint8Array(5)], { type: 'image/jpeg' }), 't.jpg');
+  f.set('full', new Blob([jpg(20)], { type: 'image/jpeg' }), 'p.jpg');
+  f.set('thumb', new Blob([jpg(5)], { type: 'image/jpeg' }), 't.jpg');
   assert.equal((await b.req('POST', `/api/spaces/${solo}/photos`, f)).status, 200);
   assert.ok([...env.PHOTOS.m.keys()].some((k) => k.startsWith(`s/${solo}/`)));
 
@@ -679,8 +681,8 @@ test('presentation mode: moments and photos can be marked to hide; anyone in the
   assert.equal(m.discreet, true);
   const f = new FormData();
   f.set('id', 'pppppppp-0400'); f.set('moment_id', mid);
-  f.set('full', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), 'f.jpg');
-  f.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+  f.set('full', new Blob([jpg(4)], { type: 'image/jpeg' }), 'f.jpg');
+  f.set('thumb', new Blob([jpg(4)], { type: 'image/jpeg' }), 't.jpg');
   assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, f)).status, 200);
   assert.equal((await b.post(`/api/spaces/${space}/photos/discreet`, { ids: ['pppppppp-0400'], discreet: true })).status, 200);
   const p = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.photos.find((x) => x.id === 'pppppppp-0400');
@@ -700,8 +702,8 @@ test('photo order: anyone in the space can reorder a moment\'s photos; it syncs,
   for (const id of ids) {
     const f = new FormData();
     f.set('id', id); f.set('moment_id', mid);
-    f.set('full', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), 'f.jpg');
-    f.set('thumb', new Blob([new Uint8Array([1])], { type: 'image/jpeg' }), 't.jpg');
+    f.set('full', new Blob([jpg(4)], { type: 'image/jpeg' }), 'f.jpg');
+    f.set('thumb', new Blob([jpg(4)], { type: 'image/jpeg' }), 't.jpg');
     assert.equal((await a.req('POST', `/api/spaces/${space}/photos`, f)).status, 200);
   }
   let s = (await b.get(`/api/spaces/${space}/sync?since=0`)).body;
@@ -834,9 +836,9 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
   const raw = (sql) => env.DB.raw.prepare(sql).get();
   assert.equal(raw("SELECT title FROM moments WHERE id = 'mmmmmmmm-0101'").title, 'Old picnic');
   const photo = (id, mid) => { const f = new FormData(); f.set('id', id); f.set('moment_id', mid);
-    f.set('full', new Blob([new Uint8Array(3000).fill(9)], { type: 'image/jpeg' }), 'p.jpg'); f.set('thumb', new Blob([new Uint8Array(300).fill(8)], { type: 'image/jpeg' }), 't.jpg'); return f; };
+    f.set('full', new Blob([jpg(3000, 9)], { type: 'image/jpeg' }), 'p.jpg'); f.set('thumb', new Blob([jpg(300, 8)], { type: 'image/jpeg' }), 't.jpg'); return f; };
   assert.equal((await a.req('POST', url('/photos'), photo('pppppppp-0101', 'mmmmmmmm-0101'))).status, 200);
-  assert.equal(new Uint8Array(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).bytes)[0], 9);
+  assert.equal(new Uint8Array(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).bytes)[3], 9);
 
   // The key arrives: new writes are sealed.
   env.HEARTMAP_DATA_KEY = key;
@@ -866,8 +868,8 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
   assert.equal(s.body.comments[0].body, 'Best trip ever');
   assert.equal(s.body.notes.find((n) => n.id === 'tttttttt-0101').label, 'Coffee');
   const got = new Uint8Array((await b.get(url('/photos/pppppppp-0102'))).body);
-  assert.equal(got.length, 3000); assert.equal(got[0], 9);
-  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-0102?size=t'))).body)[0], 8);
+  assert.equal(got.length, 3000); assert.equal(got[3], 9);
+  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-0102?size=t'))).body)[3], 8);
   const notices = (await a.get('/api/notices')).body;
   assert.ok(notices.some((n) => n.title === 'Riley commented on Lisbon' && n.body === 'Best trip ever'), JSON.stringify(notices));
   const exp = (await a.get(url('/export'))).body;
@@ -884,7 +886,7 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
   assert.equal(await sealOldData(env), 0, 'nothing left to seal');
   const old = (await a.get(url('/sync?since=0'))).body.moments.find((x) => x.id === 'mmmmmmmm-0101');
   assert.deepEqual([old.title, old.place_name, old.note, old.lat], ['Old picnic', 'Liberty Park', 'Ants everywhere', 40.74]);
-  assert.equal(new Uint8Array((await a.get(url('/photos/pppppppp-0101'))).body)[0], 9);
+  assert.equal(new Uint8Array((await a.get(url('/photos/pppppppp-0101'))).body)[3], 9);
 
   // A different key is refused rather than mixing data nobody could read.
   resetSchemaCache();
@@ -1012,4 +1014,131 @@ test('private spaces: a device joining sends its public key; the check number co
   const done = await b.get(`/api/requests/${r.body.request}?s=${r.body.secret}`);
   assert.equal(done.body.status, 'approved');
   assert.equal(await E.keyCheck(await E.unwrap(done.body.key.wrapped, dev.privateKey, dev.pub)), await E.keyCheck(key));
+});
+
+// ---------- abuse limits and photo types (security audit, Dec 2026) ----------
+
+/** Runs `fn` with some QUOTA values lowered, then puts them back. */
+async function withQuota(over, fn) {
+  const was = { ...QUOTA };
+  Object.assign(QUOTA, over);
+  try { return await fn(); } finally { Object.assign(QUOTA, was); }
+}
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
+const photoForm = (id, mid, full = jpg(400), thumb = jpg(40), type = 'image/jpeg') => {
+  const f = new FormData(); f.set('id', id); f.set('moment_id', mid);
+  f.set('full', new Blob([full], { type }), 'p.jpg'); f.set('thumb', new Blob([thumb], { type }), 't.jpg'); return f;
+};
+
+test('limits: new accounts are rate limited per network, kept only as a hash', async () => {
+  const env = fresh();
+  const make = (ip) => worker.fetch(new Request('https://heartmap.test/api/account', { method: 'POST', body: '{}', headers: { 'cf-connecting-ip': ip } }), env, ctx);
+  await withQuota({ accountsPerHour: 3 }, async () => {
+    for (let i = 0; i < 3; i++) assert.equal((await make('203.0.113.9')).status, 201);
+    const over = await make('203.0.113.9');
+    assert.equal(over.status, 429);
+    assert.match((await over.json()).error, /Too many new accounts/);
+    assert.equal((await make('198.51.100.4')).status, 201, 'another network is unaffected');
+  });
+  assert.doesNotMatch(JSON.stringify(env.DB.raw.prepare('SELECT * FROM hits').all()), /203\.0\.113/, 'the address itself is never stored');
+});
+
+test('limits: spaces per account, moments per space, and imports past the cap are refused whole', async () => {
+  const { a, space } = await couple();
+  await withQuota({ spacesPerAccount: 2 }, async () => {
+    assert.equal((await a.post('/api/spaces', { me: { name: 'Yael' } })).status, 201);
+    const over = await a.post('/api/spaces', { me: { name: 'Yael' } });
+    assert.equal(over.status, 403);
+    assert.match(over.body.error, /2 spaces/);
+  });
+  await withQuota({ momentsPerSpace: 3 }, async () => {
+    for (const i of [1, 2]) assert.equal((await a.put(`/api/spaces/${space}/moments/mmmmmmmm-c00${i}`, { kind: 'date', title: `M${i}`, starts_at: '2026-01-0' + i })).status, 200);
+    const file = { version: 1, moments: [{ date: '2022-06-01', kind: 'date', title: 'A' }, { date: '2022-06-02', kind: 'date', title: 'B' }] };
+    for (const q of ['?dry=1', '']) {
+      const r = await a.post(`/api/spaces/${space}/import${q}`, file);
+      assert.equal(r.status, 413);
+      assert.match(r.body.error, /past 3 moments \(it has 2\)\. Nothing was imported/);
+    }
+    assert.equal((await a.get(`/api/spaces/${space}/sync?since=0`)).body.moments.length, 2, 'nothing imported');
+    assert.equal((await a.put(`/api/spaces/${space}/moments/mmmmmmmm-c003`, { kind: 'date', title: 'M3', starts_at: '2026-01-03' })).status, 200);
+    const full = await a.put(`/api/spaces/${space}/moments/mmmmmmmm-c004`, { kind: 'date', title: 'M4', starts_at: '2026-01-04' });
+    assert.equal(full.status, 413);
+    assert.match(full.body.error, /up to 3 moments/);
+    assert.equal((await a.put(`/api/spaces/${space}/moments/mmmmmmmm-c001`, { kind: 'date', title: 'M1 edited', starts_at: '2026-01-01' })).status, 200, 'editing is fine at the cap');
+  });
+});
+
+test('limits: photos per space, storage per space and photos per hour; existing photos are untouched', async () => {
+  const { a, space, env } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  await a.put(url('/moments/mmmmmmmm-p001'), { kind: 'date', title: 'Zoo', starts_at: '2026-02-01' });
+  await withQuota({ photosPerSpace: 2 }, async () => {
+    for (const id of ['pppppppp-c001', 'pppppppp-c002']) assert.equal((await a.req('POST', url('/photos'), photoForm(id, 'mmmmmmmm-p001'))).status, 200);
+    const over = await a.req('POST', url('/photos'), photoForm('pppppppp-c003', 'mmmmmmmm-p001'));
+    assert.equal(over.status, 403);
+    assert.match(over.body.error, /up to 2 photos/);
+    assert.equal(env.PHOTOS.m.size, 4, 'nothing new stored');
+    assert.equal((await a.get(url('/photos/pppppppp-c001'))).status, 200, 'existing photos still there');
+    assert.equal((await a.req('POST', url('/photos'), photoForm('pppppppp-c001', 'mmmmmmmm-p001'))).status, 200, 're-sending a photo already there is fine');
+  });
+  await withQuota({ bytesPerSpace: 1000 }, async () => {
+    const over = await a.req('POST', url('/photos'), photoForm('pppppppp-c004', 'mmmmmmmm-p001', jpg(600)));
+    assert.equal(over.status, 413);
+    assert.match(over.body.error, /out of photo storage/);
+  });
+  await withQuota({ photosPerHour: 3 }, async () => {
+    // Two uploads already counted this hour, plus this one.
+    assert.equal((await a.req('POST', url('/photos'), photoForm('pppppppp-c005', 'mmmmmmmm-p001'))).status, 200);
+    const busy = await a.req('POST', url('/photos'), photoForm('pppppppp-c006', 'mmmmmmmm-p001'));
+    assert.equal(busy.status, 429, 'the app keeps it and tries again later');
+  });
+});
+
+test('limits: place searches that reach the search service are limited per account', async () => {
+  const { a } = await couple();
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify([{ display_name: 'Lisbon, Portugal', lat: '38.7', lon: '-9.1' }])); };
+  try {
+    await withQuota({ geoPerHour: 2 }, async () => {
+      assert.equal((await a.get('/api/geo?q=lisbon')).status, 200);
+      assert.equal((await a.get('/api/geo?q=porto')).status, 200);
+      const over = await a.get('/api/geo?q=faro');
+      assert.equal(over.status, 429);
+      assert.match(over.body.error, /breather/);
+      assert.equal(calls, 2);
+    });
+  } finally { globalThis.fetch = real; }
+});
+
+test('photo types: bytes are sniffed, stored and served as what they are, never rendered as a page', async () => {
+  const { a, b, space, env } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  await a.put(url('/moments/mmmmmmmm-s001'), { kind: 'date', title: 'Zoo', starts_at: '2026-02-01' });
+  assert.equal(sniffImage(jpg(4)), 'image/jpeg');
+  assert.equal(sniffImage(PNG), 'image/png');
+  assert.equal(sniffImage(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 ')), 'image/webp');
+  const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+  const bad = await a.req('POST', url('/photos'), photoForm('pppppppp-s001', 'mmmmmmmm-s001', html, html, 'image/png'));
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /JPEG, WebP or PNG/);
+  assert.equal(env.PHOTOS.m.size, 0);
+  const badThumb = await a.req('POST', url('/photos'), photoForm('pppppppp-s001', 'mmmmmmmm-s001', jpg(40), html));
+  assert.equal(badThumb.status, 400, 'the thumbnail is checked too');
+  // A real PNG labelled as a JPEG is kept as a PNG.
+  assert.equal((await a.req('POST', url('/photos'), photoForm('pppppppp-s002', 'mmmmmmmm-s001', PNG, PNG, 'image/jpeg'))).status, 200);
+  const got = await b.get(url('/photos/pppppppp-s002'));
+  assert.equal(got.r.headers.get('content-type'), 'image/png');
+  assert.equal(got.r.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(got.r.headers.get('content-security-policy'), /sandbox/);
+  assert.equal(got.r.headers.get('content-disposition'), null);
+  // Stored before sniffing with a type that isn't an image: a download, never a page.
+  const k = `s/${space}/pppppppp-s002.jpg`;
+  env.PHOTOS.m.get(k).httpMetadata = { contentType: 'text/html' };
+  const old = await b.get(url('/photos/pppppppp-s002'));
+  assert.equal(old.r.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(old.r.headers.get('content-disposition'), 'attachment');
+  // JSON answers carry nosniff too.
+  assert.equal((await a.get('/api/me')).r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await a.get('/api/nope')).r.headers.get('x-content-type-options'), 'nosniff');
 });

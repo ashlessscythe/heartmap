@@ -893,7 +893,7 @@ function viewUs() {
     ${bioName() || bioOn() ? `<div class="card"><h3>${bioName() || 'Face ID'} lock</h3>
       <label class="switch"><span>Lock Heartmap with ${bioName() || 'Face ID'}<small class="d" style="display:block;font-weight:600">Asks when you open the app and after a minute away. If it doesn't recognise you, ${lockOn() ? 'your Heartmap passcode' : 'your iPhone passcode'} works.</small></span><input type="checkbox" data-act="lock-bio" ${bioOn() ? 'checked' : ''}></label></div>` : ''}
     <div class="card"><h3>App lock</h3>
-      <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. ${lockOn() ? 'It is on.' : ''}</p>
+      <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. It keeps out someone who picks up your phone; it doesn't encrypt your data. ${lockOn() ? 'It is on.' : ''}</p>
       <div id="lock-form"></div>
       <div class="chips">${lockOn() ? '<button class="btn ghost" data-act="lock-change">Change passcode</button><button class="btn ghost" data-act="lock-off">Turn off</button>'
         : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
@@ -1011,6 +1011,7 @@ function importResultHtml(r) {
     r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
     r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
     r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
+    r.links && !r.batch ? `${plural(r.links, 'photo')} ${r.links === 1 ? 'is a link' : 'are links'} to another website. ${r.links === 1 ? 'It loads' : 'They load'} from there, so that site sees your device's internet address when ${r.links === 1 ? 'it shows' : 'they show'}.` : '',
     r.files?.length && !r.batch ? `${plural(r.files.length - (r.missing?.length || 0), 'photo')} to add from your files.${r.missing?.length ? ` Not found among what you picked: ${r.missing.slice(0, 5).map(esc).join(', ')}${r.missing.length > 5 ? ` and ${r.missing.length - 5} more` : ''}.` : ''}` : '',
     r.errorCount ? `${plural(r.errorCount, 'row')} with errors left out:` : '',
   ].filter(Boolean).map((l) => `<p class="small">${l}</p>`).join('');

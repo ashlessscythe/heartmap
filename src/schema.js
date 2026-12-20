@@ -48,6 +48,11 @@ CREATE INDEX IF NOT EXISTS notices_account ON notices(account_id, seen);
 -- Wrong codes, by network, to slow down guessing. Rows older than a day are cleared on the next miss.
 CREATE TABLE IF NOT EXISTS code_misses (ip TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS code_misses_ip ON code_misses(ip, at);
+-- Rate limits: one row per counted action, by bucket ('acct:<hashed network>', 'photo:<account>', 'geo:<account>').
+-- Only the last day is kept, and a network is stored only as a hash.
+CREATE TABLE IF NOT EXISTS hits (bucket TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS hits_bucket ON hits(bucket, at);
+CREATE INDEX IF NOT EXISTS hits_at ON hits(at);
 -- Votes to remove someone who joined a circle. A vote counts for 7 days.
 CREATE TABLE IF NOT EXISTS removal_votes (space_id TEXT NOT NULL, target TEXT NOT NULL, voter TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (space_id, target, voter));
@@ -121,4 +126,6 @@ export const MIGRATIONS = [
   'ALTER TABLE join_requests ADD COLUMN wrapped TEXT',
   // Photo order within a moment, set when someone drags them around; NULL keeps the order they were added in.
   'ALTER TABLE photos ADD COLUMN pos INTEGER',
+  // Stored size of a photo (full + thumbnail, bytes), for the per-space storage cap. NULL for photos stored before.
+  'ALTER TABLE photos ADD COLUMN bytes INTEGER',
 ];

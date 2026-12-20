@@ -19,8 +19,17 @@ solo profiles can switch on later without a migration.
 - **Profiles on one phone**: "Just me" at setup (a journal; shape `solo`), with optional profiles that live on the
   phone (`people.local`): headmates, companions, parts of you. Nobody is invited; the name at the top of Home switches
   who's writing, and writes carry `X-Heartmap-As` so moments, comments, photos and history show that profile.
-- **App lock**: a passcode per device (salted PBKDF2 in localStorage), asked on open and after a minute away. It keeps
+- **App lock**: a passcode per device (salted PBKDF2 in localStorage, 600k rounds for new ones), asked on open and after a minute away. It keeps
   someone holding the phone out; it doesn't encrypt. "Forgot it?" signs the device out.
+- **Letting a device in (trust model)**: invites and sign-in links only create a `join_requests` row; any device already in
+  the space can approve it through the API. The 4-digit check number is compared by people, not by the server, so
+  approval is only as strong as a member actually checking that both screens show the same number.
+- **Limits** (`QUOTA` in `src/worker.js`): 20 new accounts per network per hour (network stored as a hash, rows kept an
+  hour), 10 spaces per account, 20,000 moments and 5,000 photos / 2 GB per space, 1,000 new photos and 500 uncached
+  place searches per account per hour. Imports past the moment cap are refused whole (the preview says so).
+- **Photos are sniffed**: the bytes must be JPEG, PNG or WebP and are stored and served as what they are, with
+  `nosniff` and a sandbox CSP; private-space photos are ciphertext, stored and served as `application/octet-stream`.
+  Photos given as links in an import load from their own site (the preview and privacy page say so).
 - **Setup and pairing**: "Who's in your story?" (just us two, just me, or a circle), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.

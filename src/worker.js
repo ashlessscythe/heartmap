@@ -56,7 +56,7 @@ export class HttpError extends Error {
 }
 const fail = (status, msg) => { throw new HttpError(status, msg); };
 const json = (data, status = 200, headers = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers } });
 
 const te = new TextEncoder();
 const b64u = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -97,7 +97,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '14';
+const SCHEMA_VERSION = '15';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -207,6 +207,40 @@ async function takeCode(env, kind, raw, { consume = true, ip = null } = {}) {
   return c;
 }
 
+// ---------- abuse limits ----------
+
+// Generous for real people, finite for scripts: creating accounts and uploading photos cost storage, and place search
+// leans on a free service. The app shows these messages as they are. Exported so tests can lower them.
+export const QUOTA = {
+  accountsPerHour: 20,     // new accounts from one network (hashed, kept an hour)
+  spacesPerAccount: 10,    // spaces one account is in
+  momentsPerSpace: 20000,
+  photosPerSpace: 5000,
+  bytesPerSpace: 2e9,      // full + thumbnail, as uploaded
+  photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
+  geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
+};
+const HOUR = 3600e3;
+/** Counts one action in `bucket`, or refuses with 429 once `max` happened in the last hour. Older rows go. */
+async function rateLimit(env, bucket, max, msg) {
+  const now = Date.now();
+  const r = await first(env, 'SELECT COUNT(*) AS n FROM hits WHERE bucket = ? AND at > ?', bucket, now - HOUR);
+  if (r.n >= max) fail(429, msg);
+  await env.DB.batch([q(env, 'INSERT INTO hits (bucket, at) VALUES (?, ?)', bucket, now), q(env, 'DELETE FROM hits WHERE bucket = ? AND at <= ?', bucket, now - HOUR)]);
+}
+/** A network, as stored for rate limits: never the address itself. */
+const netKey = async (request) => (await sha256('heartmap-net:' + clientIp(request))).slice(0, 32);
+const n0 = (n) => n.toLocaleString('en-US');
+
+/** The first bytes of a photo say what it really is: JPEG, PNG or WebP, else null. */
+export function sniffImage(u8) {
+  if (u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return 'image/jpeg';
+  if (u8.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((b, i) => u8[i] === b)) return 'image/png';
+  const ascii = (a, b) => String.fromCharCode(...u8.subarray(a, b));
+  if (u8.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
 // ---------- live sync and push ----------
 
 function poke(env, ctx, spaceId, msg) {
@@ -250,6 +284,12 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
     await pushes;
     return sent;
   } catch { return 0; }
+}
+
+/** Refuses (403) a new space or join once an account is in QUOTA.spacesPerAccount spaces. */
+async function spaceRoom(env, accountId) {
+  const n = (await first(env, 'SELECT COUNT(*) AS n FROM people WHERE account_id = ? AND deleted = 0 AND gone = 0', accountId)).n;
+  if (n >= QUOTA.spacesPerAccount) fail(403, `You're in ${QUOTA.spacesPerAccount} spaces, the most one account can have. Leave one to start or join another.`);
 }
 
 const otherAccounts = async (env, spaceId, exceptAccount) =>
@@ -498,6 +538,7 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false) {
   const reseal = !!b.reseal && existing && !existing.deleted && !!existing.e2e !== e2e;
   const changes = existing && !existing.deleted ? diffMoment(existing, m) : null;
   if (changes && !Object.keys(changes).length) return existing.rev; // nothing changed: no rev, no log line
+  if (!existing || existing.deleted) await momentRoom(env, space, 1);
   const rev = await bump(env, space);
   const now = Date.now();
   const t = await seal(env, 'moments', m);
@@ -520,6 +561,15 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false) {
   return rev;
 }
 
+/** Refuses (413) when `adding` more moments would take the space past its cap. */
+async function momentRoom(env, space, adding) {
+  const n = (await first(env, 'SELECT COUNT(*) AS n FROM moments WHERE space_id = ? AND deleted = 0', space)).n;
+  if (n + adding > QUOTA.momentsPerSpace) {
+    fail(413, adding === 1 ? `This space holds up to ${n0(QUOTA.momentsPerSpace)} moments. Delete some to add more.`
+      : `This import would take the space past ${n0(QUOTA.momentsPerSpace)} moments (it has ${n0(n)}). Nothing was imported; import fewer at a time.`);
+  }
+}
+
 async function deleteMoment(env, space, me, mid) {
   const m = await visibleMoment(env, space, me.id, mid);
   if (!m) return null;
@@ -537,6 +587,8 @@ async function deleteMoment(env, space, me, mid) {
 
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
 async function savePhoto(env, space, me, request, actor = me, e2e = false) {
+  // Photos are sniffed, never trusted by their label: what is stored (and served back) is the type the bytes are.
+  // Private spaces send ciphertext, which is stored and served as application/octet-stream.
   if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
   const form = await request.formData();
   const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || '');
@@ -550,17 +602,28 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   const existing = await first(env, 'SELECT space_id, e2e, deleted FROM photos WHERE id = ?', id);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
   if (form.get('reseal') && existing && !existing.deleted && !!existing.e2e === e2e) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
+  const fullBuf = await full.arrayBuffer(), thumbBuf = await thumb.arrayBuffer();
+  const types = e2e ? ['application/octet-stream', 'application/octet-stream'] : [sniffImage(new Uint8Array(fullBuf)), sniffImage(new Uint8Array(thumbBuf))];
+  if (!types[0] || !types[1]) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
+  const bytes = full.size + thumb.size;
+  // A new photo (not one changing over for a private space) counts against the hourly limit and the space's storage.
+  if (!existing || existing.deleted) {
+    const used = await first(env, 'SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM photos WHERE space_id = ? AND deleted = 0 AND r2_key IS NOT NULL', space);
+    if (used.n >= QUOTA.photosPerSpace) fail(403, `This space holds up to ${n0(QUOTA.photosPerSpace)} photos. Delete some to add more.`);
+    if (used.b + bytes > QUOTA.bytesPerSpace) fail(413, `This space is out of photo storage (${Math.round(QUOTA.bytesPerSpace / 1e9)} GB). Delete some photos to add more.`);
+    await rateLimit(env, `photo:${me.account_id}`, QUOTA.photosPerHour, 'That\u2019s a lot of photos at once. The rest will upload in a while.');
+  }
   const key = `s/${space}/${id}.jpg`;
-  const f = await sealBytes(env, await full.arrayBuffer()), t = await sealBytes(env, await thumb.arrayBuffer());
-  await env.PHOTOS.put(key, f.data, { httpMetadata: { contentType: full.type }, customMetadata: f.meta });
-  await env.PHOTOS.put(key.replace(/\.jpg$/, '-t.jpg'), t.data, { httpMetadata: { contentType: thumb.type }, customMetadata: t.meta });
+  const f = await sealBytes(env, fullBuf), t = await sealBytes(env, thumbBuf);
+  await env.PHOTOS.put(key, f.data, { httpMetadata: { contentType: types[0] }, customMetadata: f.meta });
+  await env.PHOTOS.put(key.replace(/\.jpg$/, '-t.jpg'), t.data, { httpMetadata: { contentType: types[1] }, customMetadata: t.meta });
   const int = (k) => Math.max(0, Math.min(20000, parseInt(form.get(k), 10) || 0)) || null;
   const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, sealed, e2e, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, sealed = excluded.sealed, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    id, space, moment, key, int('width'), int('height'), taken, f.meta ? 1 : 0, e2e ? 1 : 0, rev, Date.now()),
+    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, sealed, e2e, bytes, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    id, space, moment, key, int('width'), int('height'), taken, f.meta ? 1 : 0, e2e ? 1 : 0, bytes, rev, Date.now()),
     ...(existing ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
   ]);
   return rev;
@@ -645,9 +708,13 @@ async function importFile(env, space, me, accountId, data, dry) {
     errors: checked.errors.slice(0, 50), errorCount: checked.errors.length, warnings: checked.warnings.slice(0, 20),
     sample: plan.add.slice(0, 5).map((m) => ({ date: m.date, kind: m.kind, title: m.title, place: m.place })),
     files: [...new Set(plan.add.flatMap((m) => m.files))],
+    // Photos given as links stay on the site they came from: the app says so before importing.
+    links: plan.add.reduce((n, m) => n + m.photos.length, 0),
     things: plan.addNotes.filter((n) => n.kind === 'thing').length, gifts: plan.addNotes.filter((n) => n.kind === 'gift').length,
     noteDuplicates: plan.noteDuplicates,
   };
+  // Past the space's moment cap the whole import is refused (preview and commit alike), never cut short silently.
+  if (plan.add.length) await momentRoom(env, space, plan.add.length);
   if (dry || !(plan.add.length + plan.addNotes.length)) return { ...summary, batch: null };
   const batch = uid();
   const rev = await bump(env, space);
@@ -693,7 +760,7 @@ async function undoImport(env, space, batch) {
 
 // ---------- places ----------
 
-async function geo(url, env) {
+async function geo(url, env, accountId) {
   const qs = url.searchParams.get('q');
   const lat = Number(url.searchParams.get('lat')), lng = Number(url.searchParams.get('lng'));
   let target;
@@ -708,6 +775,7 @@ async function geo(url, env) {
   const key = new Request(target);
   let res = cache && await cache.match(key);
   if (!res) {
+    await rateLimit(env, `geo:${accountId}`, QUOTA.geoPerHour, 'Place search needs a breather. Try again in a little while.');
     const r = await fetch(target, { headers: { 'User-Agent': `Heartmap/1.0 (+${env.PUBLIC_ORIGIN || 'https://heartmap.tonysapps.info'})`, 'Accept-Language': 'en' } });
     if (!r.ok) fail(502, 'Place search is busy, try again in a moment.');
     res = new Response(await r.text(), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=604800' } });
@@ -858,6 +926,7 @@ async function api(request, env, ctx, url) {
 
   if (path === '/api/account' && method === 'POST') {
     const b = await body(request);
+    await rateLimit(env, `acct:${await netKey(request)}`, QUOTA.accountsPerHour, 'Too many new accounts from this network. Try again in an hour.');
     const id = uid();
     await run(env, 'INSERT INTO accounts (id, created_at) VALUES (?, ?)', id, Date.now());
     return json({ account: id, token: await newDevice(env, id, b.label) }, 201);
@@ -944,7 +1013,7 @@ async function api(request, env, ctx, url) {
     await run(env, 'DELETE FROM notices WHERE account_id = ? AND created_at < ?', me.accountId, Date.now() - 30 * 86400e3);
     return json(list);
   }
-  if (path === '/api/geo' && method === 'GET') return json(await geo(url, env), 200, { 'cache-control': 'private, max-age=3600' });
+  if (path === '/api/geo' && method === 'GET') return json(await geo(url, env, me.accountId), 200, { 'cache-control': 'private, max-age=3600' });
 
   if (path === '/api/invites/' + seg[1] + '/accept' && seg[0] === 'invites' && method === 'POST') {
     const b = await body(request);
@@ -952,6 +1021,7 @@ async function api(request, env, ctx, url) {
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0', c.person_id);
     if (!p || p.account_id || p.gone) fail(404, 'That invite has already been used.');
     if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
+    await spaceRoom(env, me.accountId);
     await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
     if (validTimezone(b.timezone)) await run(env, 'UPDATE people SET timezone = ? WHERE id = ?', b.timezone, p.id);
     const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
@@ -960,6 +1030,7 @@ async function api(request, env, ctx, url) {
 
   if (path === '/api/spaces' && method === 'POST') {
     const b = await body(request);
+    await spaceRoom(env, me.accountId);
     const name = cleanText(b.me?.name, LIMITS.name) || fail(400, 'Tell us your name.');
     // Two people (partner) or a circle (others, up to MAX_PEOPLE in all).
     const others = (Array.isArray(b.others) ? b.others : b.partner ? [b.partner] : [])
@@ -1256,7 +1327,15 @@ async function api(request, env, ctx, url) {
     const key = url.searchParams.get('size') === 't' ? p.r2_key.replace(/\.jpg$/, '-t.jpg') : p.r2_key;
     const obj = await env.PHOTOS.get(key);
     if (!obj) fail(404, 'No such photo.');
-    return new Response(await openBytes(env, obj), { headers: { 'content-type': obj.httpMetadata?.contentType || 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' } });
+    // Served only as one of the image types it was sniffed as; anything else (encrypted photos, or a photo stored
+    // before sniffing with an odd label) as a download. Never rendered as a page, never sniffed by the browser.
+    const stored = obj.httpMetadata?.contentType;
+    const image = PHOTO_TYPES.includes(stored);
+    return new Response(await openBytes(env, obj), { headers: {
+      'content-type': image ? stored : 'application/octet-stream', 'cache-control': 'private, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
+      ...(!image && { 'content-disposition': 'attachment' }),
+    } });
   }
   if (rest[0] === 'photos' && rest[1] && method === 'DELETE') {
     const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
@@ -1377,6 +1456,7 @@ export default {
   },
   async scheduled(event, env, ctx) {
     ctx.waitUntil(sendReminders(env, event.scheduledTime || Date.now()));
+    ctx.waitUntil(env.DB.prepare('DELETE FROM hits WHERE at < ?').bind(Date.now() - HOUR).run().catch(() => {}));
     ctx.waitUntil(sealOldData(env));
   },
 };
