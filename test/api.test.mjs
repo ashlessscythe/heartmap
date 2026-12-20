@@ -851,16 +851,16 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
   await a.put(url('/notes/tttttttt-0101'), { kind: 'thing', about: riley, label: 'Coffee', body: 'oat flat white' });
   assert.equal((await a.req('POST', url('/photos'), photo('pppppppp-0102', 'mmmmmmmm-0102'))).status, 200);
   const m = raw("SELECT title, place_name, note, lat, lng FROM moments WHERE id = 'mmmmmmmm-0102'");
-  assert.match(m.title, /^hm1:/);
+  assert.match(m.title, /^hm2:/);
   assert.equal(m.place_name, null); assert.equal(m.note, null); assert.equal(m.lat, null);
   assert.doesNotMatch(JSON.stringify([env.DB.raw.prepare('SELECT * FROM moments').all(), env.DB.raw.prepare('SELECT * FROM comments').all()]), /Lisbon|Best trip/);
-  assert.match(raw("SELECT body FROM comments WHERE id = 'cccccccc-0101'").body, /^hm1:/);
-  assert.match(raw("SELECT body FROM notes WHERE id = 'gggggggg-0101'").body, /^hm1:/);
+  assert.match(raw("SELECT body FROM comments WHERE id = 'cccccccc-0101'").body, /^hm2:/);
+  assert.match(raw("SELECT body FROM notes WHERE id = 'gggggggg-0101'").body, /^hm2:/);
   assert.equal(raw("SELECT label FROM notes WHERE id = 'tttttttt-0101'").label, null);
   assert.doesNotMatch(JSON.stringify(env.DB.raw.prepare('SELECT changes FROM moment_edits').all()), /Lisbon/);
   assert.doesNotMatch(JSON.stringify(env.DB.raw.prepare('SELECT title, body FROM notices').all()), /Best trip|Lisbon/);
   const stored = env.PHOTOS.m.get(`s/${space}/pppppppp-0102.jpg`);
-  assert.equal(stored.customMetadata.sealed, '1');
+  assert.equal(stored.customMetadata.sealed, '2');
   assert.equal(stored.bytes.byteLength, 3000 + 28, 'iv and tag around the sealed bytes');
   assert.ok(new Uint8Array(stored.bytes).filter((x) => x === 9).length < 100, 'the stored bytes are scrambled');
 
@@ -884,8 +884,8 @@ test('encryption at rest: text and photos are stored sealed, read back plain; ol
 
   // The cron seals what was written before the key.
   assert.ok(await sealOldData(env) > 0);
-  assert.match(raw("SELECT title FROM moments WHERE id = 'mmmmmmmm-0101'").title, /^hm1:/);
-  assert.equal(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).customMetadata.sealed, '1');
+  assert.match(raw("SELECT title FROM moments WHERE id = 'mmmmmmmm-0101'").title, /^hm2:/);
+  assert.equal(env.PHOTOS.m.get(`s/${space}/pppppppp-0101.jpg`).customMetadata.sealed, '2');
   assert.equal(await sealOldData(env), 0, 'nothing left to seal');
   const old = (await a.get(url('/sync?since=0'))).body.moments.find((x) => x.id === 'mmmmmmmm-0101');
   assert.deepEqual([old.title, old.place_name, old.note, old.lat], ['Old picnic', 'Liberty Park', 'Ants everywhere', 40.74]);
@@ -1189,7 +1189,7 @@ test('VAPID key pair: sealed at rest with the data key; a plain one from before 
   env.DB.raw.prepare("INSERT OR REPLACE INTO config (k, v) VALUES ('vapid', ?)").run(JSON.stringify(legacy));
   assert.equal((await a.get('/api/push/key')).body.key, legacy.pub, 'the same public key: existing subscriptions keep working');
   const row = () => env.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v;
-  assert.match(row(), /^hm1:/, 'rewritten sealed');
+  assert.match(row(), /^hm2:/, 'rewritten sealed');
   assert.doesNotMatch(row(), /"d"/, 'no private key in the clear');
   assert.equal(await notify(env, [acct], { kind: 'tap', title: 'hi' }, fakeFetch), 1);
   assert.match(pushes[0], new RegExp(`k=${legacy.pub}$`), 'pushes are still signed with the same pair');
@@ -1198,11 +1198,69 @@ test('VAPID key pair: sealed at rest with the data key; a plain one from before 
   const env2 = fresh();
   const c = client(env2); await c.signUp();
   const k2 = (await c.get('/api/push/key')).body.key;
-  assert.match(env2.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v, /^hm1:/);
+  assert.match(env2.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v, /^hm2:/);
   assert.equal((await c.get('/api/push/key')).body.key, k2);
   // Without a data key nothing changes: plain, as before.
   const env3 = fresh(); delete env3.HEARTMAP_DATA_KEY;
   const d = client(env3); await d.signUp();
   await d.get('/api/push/key');
   assert.ok(JSON.parse(env3.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v).priv);
+});
+
+test('encryption at rest is bound to each row: a sealed value copied to another row, space or account does not open; legacy rows still open and get re-sealed', async () => {
+  if (process.env.HEARTMAP_TEST_PLAIN) return;
+  const { env, a, b, space } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`;
+  const raw = env.DB.raw;
+  await a.put(url('/moments/mmmmmmmm-b001'), { kind: 'date', title: 'Secret picnic', starts_at: '2026-03-01', note: 'shh' });
+  await a.put(url('/moments/mmmmmmmm-b002'), { kind: 'date', title: 'Bowling', starts_at: '2026-03-02' });
+  await a.req('POST', url('/photos'), photoForm('pppppppp-b001', 'mmmmmmmm-b001', jpg(500, 5)));
+  await a.req('POST', url('/photos'), photoForm('pppppppp-b002', 'mmmmmmmm-b002', jpg(500, 6)));
+  const title = (id) => raw.prepare('SELECT title FROM moments WHERE id = ?').get(id).title;
+  assert.match(title('mmmmmmmm-b001'), /^hm2:/);
+  assert.equal(env.PHOTOS.m.get(`s/${space}/pppppppp-b001.jpg`).customMetadata.sealed, '2');
+  assert.equal(raw.prepare("SELECT sealed FROM photos WHERE id = 'pppppppp-b001'").get().sealed, 2);
+
+  // Someone with write access to the database copies one moment's sealed text onto another: it won't open there.
+  raw.prepare('UPDATE moments SET title = ? WHERE id = ?').run(title('mmmmmmmm-b001'), 'mmmmmmmm-b002');
+  assert.equal((await b.get(url('/sync?since=0'))).status, 500);
+  raw.prepare('UPDATE moments SET title = ? WHERE id = ?').run('Bowling', 'mmmmmmmm-b002');
+  assert.equal((await b.get(url('/sync?since=0'))).status, 200);
+  // Same for photos: one photo's sealed bytes under another photo's id don't open.
+  const p1 = env.PHOTOS.m.get(`s/${space}/pppppppp-b001.jpg`);
+  env.PHOTOS.m.set(`s/${space}/pppppppp-b002.jpg`, { ...p1 });
+  assert.equal((await b.get(url('/photos/pppppppp-b002'))).status, 500);
+  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-b001'))).body)[3], 5, 'the original still opens');
+  // Notices are bound to their account.
+  const [n1] = raw.prepare("SELECT id, account_id, title FROM notices WHERE title LIKE 'hm2:%' LIMIT 1").all();
+  assert.ok(n1, 'notices are sealed');
+
+  // Legacy (hm1, AAD = table only, and photos sealed '1') rows still open, and the cron re-seals them bound.
+  const key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', false, ['encrypt']);
+  const legacy = async (bytes, aad) => {
+    const iv = new Uint8Array(12).fill(1);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(aad) }, key, bytes));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return out;
+  };
+  const b64 = (u) => btoa(String.fromCharCode(...u));
+  const packed = new TextEncoder().encode(JSON.stringify(['Old picnic', 'Liberty Park', 'Ants', 40.7, -111.8]));
+  await a.put(url('/moments/mmmmmmmm-b003'), { kind: 'date', title: 'placeholder', starts_at: '2024-06-01' });
+  raw.prepare('UPDATE moments SET title = ?, place_name = NULL, note = NULL, lat = NULL, lng = NULL WHERE id = ?').run('hm1:' + b64(await legacy(packed, 'moments')), 'mmmmmmmm-b003');
+  env.PHOTOS.m.set(`s/${space}/pppppppp-b001.jpg`, { bytes: await legacy(jpg(400, 4), 'photo'), httpMetadata: { contentType: 'image/jpeg' }, customMetadata: { sealed: '1' } });
+  raw.prepare("UPDATE photos SET sealed = 1 WHERE id = 'pppppppp-b001'").run();
+  const s1 = await b.get(url('/sync?since=0'));
+  const old = s1.body.moments.find((m) => m.id === 'mmmmmmmm-b003');
+  assert.deepEqual([old.title, old.place_name, old.note, old.lat], ['Old picnic', 'Liberty Park', 'Ants', 40.7], 'legacy rows open');
+  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-b001'))).body)[3], 4, 'legacy photos open');
+  assert.match(title('mmmmmmmm-b003'), /^hm1:/, 'reading never rewrites');
+  // An edit seals it afresh, bound; the cron re-seals the rest.
+  env.PHOTOS.m.delete(`s/${space}/pppppppp-b002.jpg`); raw.prepare("UPDATE photos SET deleted = 1 WHERE id = 'pppppppp-b002'").run();
+  assert.ok(await sealOldData(env) > 0);
+  assert.match(title('mmmmmmmm-b003'), /^hm2:/);
+  assert.equal(env.PHOTOS.m.get(`s/${space}/pppppppp-b001.jpg`).customMetadata.sealed, '2');
+  assert.equal(raw.prepare("SELECT sealed FROM photos WHERE id = 'pppppppp-b001'").get().sealed, 2);
+  assert.equal(await sealOldData(env), 0, 'nothing legacy left');
+  assert.equal((await b.get(url('/sync?since=0'))).body.moments.find((m) => m.id === 'mmmmmmmm-b003').title, 'Old picnic');
+  assert.equal(new Uint8Array((await b.get(url('/photos/pppppppp-b001'))).body)[3], 4);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM moments WHERE title LIKE 'hm1:%'").get().n, 0);
 });
