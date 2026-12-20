@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage } from '../src/worker.js';
+import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath } from '../src/worker.js';
+import { generateVapid } from '../src/push.js';
 
 function fakeD1() {
   const db = new DatabaseSync(':memory:');
@@ -71,9 +72,11 @@ function client(env) {
 async function join(cl, code, approver, space, data = {}) {
   const r = await cl.post(`/api/invites/${code}/accept`, data);
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.equal((await cl.get(`/api/requests/${r.body.request}?s=${r.body.secret}`)).body.status, 'pending');
+  // The app sends the secret in a header (apps up to 1.16 used ?s=, still accepted; see the test below).
+  const poll = () => cl.req('GET', `/api/requests/${r.body.request}`, undefined, { 'x-heartmap-secret': r.body.secret });
+  assert.equal((await poll()).body.status, 'pending');
   assert.equal((await approver.post(`/api/spaces/${space}/requests/${r.body.request}`, { approve: true })).status, 200);
-  const done = await cl.get(`/api/requests/${r.body.request}?s=${r.body.secret}`);
+  const done = await poll();
   assert.equal(done.body.status, 'approved');
   return { status: 200, body: done.body };
 }
@@ -1141,4 +1144,65 @@ test('photo types: bytes are sniffed, stored and served as what they are, never 
   // JSON answers carry nosniff too.
   assert.equal((await a.get('/api/me')).r.headers.get('x-content-type-options'), 'nosniff');
   assert.equal((await a.get('/api/nope')).r.headers.get('x-content-type-options'), 'nosniff');
+});
+
+test('join requests: the waiting device polls with its secret in a header, or in ?s= from older apps; a wrong one is 404', async () => {
+  const env = fresh();
+  const a = client(env), b = client(env);
+  await a.signUp(); await b.signUp();
+  const s = await a.post('/api/spaces', { me: { name: 'Yael' }, partner: { name: 'Riley' } });
+  const r = await b.post(`/api/invites/${s.body.invite}/accept`, {});
+  const id = r.body.request;
+  assert.equal((await b.req('GET', `/api/requests/${id}`, undefined, { 'x-heartmap-secret': r.body.secret })).body.status, 'pending');
+  assert.equal((await b.get(`/api/requests/${id}?s=${r.body.secret}`)).body.status, 'pending', 'older apps still work');
+  assert.equal((await b.req('GET', `/api/requests/${id}`, undefined, { 'x-heartmap-secret': 'wrong' })).status, 404);
+  assert.equal((await b.get(`/api/requests/${id}`)).status, 404);
+  // The iPhone app may send the header cross-origin.
+  const pre = await worker.fetch(new Request('https://heartmap.test/api/requests/x', { method: 'OPTIONS', headers: { origin: 'capacitor://localhost' } }), env, ctx);
+  assert.match(pre.headers.get('access-control-allow-headers'), /x-heartmap-secret/);
+});
+
+test('logs: errors never carry headers, query strings or codes; invocation logs (which record headers) are off', async () => {
+  const src = readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/seal.js', import.meta.url), 'utf8')
+    + readFileSync(new URL('../src/hub.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/push.js', import.meta.url), 'utf8');
+  const calls = src.match(/console\.(log|warn|error|info|debug)\([^\n]*/g) || [];
+  assert.ok(calls.length >= 1);
+  for (const c of calls) assert.doesNotMatch(c, /headers|request\.url|searchParams|url\.search|\burl\b(?!\.pathname)|token|secret|authorization/i, c);
+  assert.equal(logPath('/api/invites/ABCDEFGH2345/accept'), '/api/invites/…/accept');
+  assert.equal(logPath('/api/spaces/x/sync'), '/api/spaces/x/sync');
+  const cfg = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+  assert.equal(cfg.observability.logs.invocation_logs, false);
+  assert.equal(cfg.observability.redact_query_string, true);
+});
+
+test('VAPID key pair: sealed at rest with the data key; a plain one from before is kept (not replaced) and sealed in place', async () => {
+  if (process.env.HEARTMAP_TEST_PLAIN) return;
+  const env = fresh();
+  const pushes = [];
+  const fakeFetch = async (u, init) => { pushes.push(init.headers.Authorization); return new Response(null, { status: 201 }); };
+  const a = client(env);
+  await a.signUp();
+  await a.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  const acct = (await a.get('/api/me')).body.account;
+  // A pair stored plain before the key existed.
+  const legacy = await generateVapid();
+  env.DB.raw.prepare("INSERT OR REPLACE INTO config (k, v) VALUES ('vapid', ?)").run(JSON.stringify(legacy));
+  assert.equal((await a.get('/api/push/key')).body.key, legacy.pub, 'the same public key: existing subscriptions keep working');
+  const row = () => env.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v;
+  assert.match(row(), /^hm1:/, 'rewritten sealed');
+  assert.doesNotMatch(row(), /"d"/, 'no private key in the clear');
+  assert.equal(await notify(env, [acct], { kind: 'tap', title: 'hi' }, fakeFetch), 1);
+  assert.match(pushes[0], new RegExp(`k=${legacy.pub}$`), 'pushes are still signed with the same pair');
+  // Sealed rows round-trip; a fresh database makes the pair sealed from the start.
+  assert.equal((await a.get('/api/push/key')).body.key, legacy.pub);
+  const env2 = fresh();
+  const c = client(env2); await c.signUp();
+  const k2 = (await c.get('/api/push/key')).body.key;
+  assert.match(env2.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v, /^hm1:/);
+  assert.equal((await c.get('/api/push/key')).body.key, k2);
+  // Without a data key nothing changes: plain, as before.
+  const env3 = fresh(); delete env3.HEARTMAP_DATA_KEY;
+  const d = client(env3); await d.signUp();
+  await d.get('/api/push/key');
+  assert.ok(JSON.parse(env3.DB.raw.prepare("SELECT v FROM config WHERE k = 'vapid'").get().v).priv);
 });

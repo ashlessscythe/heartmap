@@ -97,9 +97,9 @@ const API = globalThis.HeartmapNative?.api || '';
 const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`);
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-export async function api(method, path, body, { raw = false, as = null } = {}) {
+export async function api(method, path, body, { raw = false, as = null, headers: extra = {} } = {}) {
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
-  const headers = { 'x-heartmap-e2e': '1' };
+  const headers = { 'x-heartmap-e2e': '1', ...extra };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
   if (as && as !== state.meId) headers['x-heartmap-as'] = as;
   let payload = body;
@@ -179,7 +179,7 @@ export const dropPending = () => localStorage.removeItem(PENDING);
 export async function checkPending() {
   const p = pending();
   if (!p) return 'expired';
-  const r = await api('GET', `/api/requests/${p.request}?s=${encodeURIComponent(p.secret)}`);
+  const r = await api('GET', `/api/requests/${p.request}`, undefined, { headers: { 'x-heartmap-secret': p.secret } });
   if (r.status === 'pending') return 'pending';
   dropPending();
   if (r.status !== 'approved') return r.status === 'done' ? 'expired' : r.status;

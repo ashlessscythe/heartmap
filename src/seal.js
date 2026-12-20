@@ -74,6 +74,19 @@ export async function open(env, table, row) {
 }
 export const openAll = (env, table, rows) => Promise.all(rows.map((r) => open(env, table, r)));
 
+/** A stored setting (the VAPID key pair), sealed with its own AAD (`aad`). Unchanged without a key. */
+export async function sealText(env, aad, text) {
+  const key = await dataKey(env);
+  return key ? PREFIX + b64(await encrypt(key, te.encode(text), aad)) : text;
+}
+/** A setting read back: unsealed if it was sealed, as it is if it was written before the key. */
+export async function openText(env, aad, v) {
+  if (!isSealed(v)) return v;
+  const key = await dataKey(env);
+  if (!key) throw new Error(`The ${aad} setting is sealed but HEARTMAP_DATA_KEY is not set.`);
+  return td.decode(await decrypt(key, unb64(v.slice(PREFIX.length)), aad));
+}
+
 /** Photo bytes to store, and the R2 custom metadata that marks them sealed. */
 export async function sealBytes(env, buf) {
   const key = await dataKey(env);

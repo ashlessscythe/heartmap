@@ -5,7 +5,7 @@
 import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
-import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey } from './seal.js';
+import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey, sealText, openText, isSealed } from './seal.js';
 import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
 
 export { SpaceHub };
@@ -250,11 +250,19 @@ function poke(env, ctx, spaceId, msg) {
   ctx?.waitUntil ? ctx.waitUntil(p) : p;
 }
 
+/** The VAPID key pair, made on first use. With HEARTMAP_DATA_KEY it's stored sealed (AAD 'vapid'); a pair stored plain
+ *  before the key existed is read as it is and sealed in place, never replaced, so existing push subscriptions keep working. */
 async function vapidKeys(env) {
-  const row = await first(env, "SELECT v FROM config WHERE k = 'vapid'");
-  if (row) return JSON.parse(row.v);
-  await run(env, "INSERT OR IGNORE INTO config (k, v) VALUES ('vapid', ?)", JSON.stringify(await generateVapid()));
-  return JSON.parse((await first(env, "SELECT v FROM config WHERE k = 'vapid'")).v);
+  let row = await first(env, "SELECT v FROM config WHERE k = 'vapid'");
+  if (!row) {
+    await run(env, "INSERT OR IGNORE INTO config (k, v) VALUES ('vapid', ?)", await sealText(env, 'vapid', JSON.stringify(await generateVapid())));
+    row = await first(env, "SELECT v FROM config WHERE k = 'vapid'");
+  }
+  const text = await openText(env, 'vapid', row.v);
+  if (!isSealed(row.v) && await dataKey(env)) {
+    await run(env, "UPDATE config SET v = ? WHERE k = 'vapid' AND v = ?", await sealText(env, 'vapid', text), row.v);
+  }
+  return JSON.parse(text);
 }
 
 /** Stores a notice for each account and sends each of their devices an empty push. Never throws. */
@@ -947,8 +955,11 @@ async function api(request, env, ctx, url) {
     return json(await askToJoin(env, ctx, c.space_id, p, 'rejoin', p.account_id, b.label, b.pub), 202);
   }
   if (seg[0] === 'requests' && seg[1] && seg.length === 2 && method === 'GET') {
+    // The waiting device's secret comes in a header, kept out of URLs (and so out of request logs). Apps up to 1.16
+    // send it as ?s=; drop that once those versions are gone (TODO: when the minimum app version is 1.17).
+    const secret = request.headers.get('x-heartmap-secret') || url.searchParams.get('s') || '';
     const r = await first(env, 'SELECT * FROM join_requests WHERE id = ?', seg[1]);
-    if (!r || r.secret_hash !== await sha256(url.searchParams.get('s') || '')) fail(404, 'No such request.');
+    if (!r || r.secret_hash !== await sha256(secret)) fail(404, 'No such request.');
     if (r.status === 'pending' && r.expires_at < Date.now()) return json({ status: 'expired' });
     if (r.status !== 'approved') return json({ status: r.status });
     await run(env, "UPDATE join_requests SET status = 'done' WHERE id = ?", r.id);
@@ -1421,13 +1432,16 @@ async function keyMatches(env) {
   return ok;
 }
 
+/** A path safe to log: invite and sign-in codes in it are blanked. */
+export const logPath = (p) => p.replace(/^(\/api\/invites\/)[^/]+/, '$1…');
+
 // The iPhone app (capacitor://localhost) and, later, the Android app (https://localhost) load their pages from inside
 // the app and call this worker from there. Sign-in is a bearer token, never a cookie, so allowing them is safe.
 const APP_ORIGINS = ['capacitor://localhost', 'https://localhost'];
 const corsHeaders = (origin) => ({
   'access-control-allow-origin': origin, vary: 'origin',
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type, x-heartmap-as, x-heartmap-e2e',
+  'access-control-allow-headers': 'authorization, content-type, x-heartmap-as, x-heartmap-e2e, x-heartmap-secret',
   'access-control-expose-headers': 'content-disposition',
   'access-control-max-age': '86400',
 });
@@ -1445,7 +1459,8 @@ export default {
     } catch (e) {
       if (e instanceof HttpError) res = json({ error: e.message }, e.status);
       else {
-        console.error(request.method, url.pathname, e?.stack || e, e?.cause || '');
+        // Never log headers (tokens), query strings (secrets from older apps) or codes in the path.
+        console.error(request.method, logPath(url.pathname), e?.stack || e, e?.cause || '');
         res = json({ error: 'Something went wrong on our side.' }, 500);
       }
     }

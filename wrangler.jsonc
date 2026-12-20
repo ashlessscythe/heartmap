@@ -23,5 +23,8 @@
   "triggers": { "crons": ["0 * * * *"] },
   "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info" },
   "preview_urls": false,
-  "observability": { "enabled": true, "head_sampling_rate": 1 }
+  // Errors (console.error) are all kept. Per-request invocation logs are off: they record request headers and URLs,
+  // and the live-sync WebSocket has to carry the device token in Sec-WebSocket-Protocol (browsers can't set other
+  // WebSocket headers), which Cloudflare's redaction doesn't catch; invite codes are in some paths too.
+  "observability": { "enabled": true, "redact_query_string": true, "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false } }
 }
