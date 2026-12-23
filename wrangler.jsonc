@@ -24,8 +24,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpaceHub"] }],
   // Morning-of reminders: every hour, for whoever it is 8 am for.
   "triggers": { "crons": ["0 * * * *"] },
-  // APPLE_SIGNIN: where Sign in with Apple is offered: "app", "web" or "app web". Empty until its Apple setup is done.
-  "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info", "APPLE_SIGNIN": "" },
+  // APPLE_SIGNIN: where Sign in with Apple is offered: "app", "web" or "app web". Empty hides it.
+  "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info", "APPLE_SIGNIN": "app web" },
   "preview_urls": false,
   // Errors (console.error) are all kept. Per-request invocation logs are off: they record request headers and URLs,
   // and the live-sync WebSocket has to carry the device token in Sec-WebSocket-Protocol (browsers can't set other
