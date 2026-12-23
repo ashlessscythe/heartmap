@@ -8,7 +8,7 @@ import { generateVapid, sendPush, validEndpoint } from './push.js';
 import { apnsReady, apnsJwt, sendApns, validApns, validPushKey, APNS_PREFIX, JWT_FRESH } from './apns.js';
 import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey, sealText, openText, isSealed } from './seal.js';
 import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
-import { KID_START, KID_AGE, OFF, canList, may, switched, kidMay, ageOf, placeless, KID_CAN } from './kids.js';
+import { MIN_AGE, NOT_FOR_KIDS, ageOf } from './kids.js';
 
 export { SpaceHub };
 
@@ -100,7 +100,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '20';
+const SCHEMA_VERSION = '21';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -408,8 +408,6 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
       for (const r of await all(env, 'SELECT account_id FROM people WHERE space_id = ? AND quiet = 1 AND deleted = 0', notice.space_id)) quiet.add(r.account_id);
       if (notice.from) for (const r of await all(env, "SELECT p.account_id FROM hides h JOIN people p ON p.id = h.person_id WHERE h.kind = 'person' AND h.target = ? AND h.space_id = ?", notice.from, notice.space_id)) hid.add(r.account_id);
     }
-    // A kid who can't see the wall isn't told what's on it.
-    if (notice.kind === 'wall' && notice.space_id) for (const r of await all(env, 'SELECT account_id, kid, can FROM people WHERE space_id = ? AND kid = 1 AND account_id IS NOT NULL', notice.space_id)) if (!may(r, 'wall')) hid.add(r.account_id);
     accountIds = accountIds.filter((a) => !hid.has(a));
     for (const a of accountIds) {
       const id = notice.id ? `${notice.id}:${a}` : uid();
@@ -419,7 +417,7 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
       if (r.meta.changes && !quiet.has(a)) fresh.push(a);
     }
     if (!fresh.length) return 0;
-    const devices = (await all(env, `SELECT id, account_id, push_endpoint, push_key, scope FROM devices WHERE push_endpoint IS NOT NULL AND handed = 0 AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
+    const devices = (await all(env, `SELECT id, account_id, push_endpoint, push_key, scope FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
       .filter((d) => (!d.push_endpoint.startsWith(APNS_PREFIX) || (apnsReady(env) && d.push_key)) && inScope(readScope(d.scope), notice.space_id));
     if (!devices.length) return 0;
     const native = (d) => d.push_endpoint.startsWith(APNS_PREFIX);
@@ -450,18 +448,17 @@ const otherAccounts = async (env, spaceId, exceptAccount) =>
 
 /** When something last happened in a space that this person can see and didn't do: the app marks spaces with news. */
 async function newsAt(env, { id, me }, accountId) {
-  const kid = await first(env, 'SELECT kid, can FROM people WHERE id = ?', me);
   const [edit, note, post] = await Promise.all([
     first(env, `SELECT e.at FROM moment_edits e JOIN moments m ON m.id = e.moment_id WHERE e.space_id = ? AND e.person_id != ? AND m.deleted = 0 AND ${VISIBLE}
       ORDER BY e.rev DESC LIMIT 1`, id, me, me, me),
     first(env, 'SELECT MAX(created_at) AS at FROM notices WHERE account_id = ? AND space_id = ?', accountId, id),
-    !may(kid, 'wall') ? null : first(env, "SELECT MAX(created_at) AS at FROM posts WHERE space_id = ? AND person_id != ? AND deleted = 0 AND person_id NOT IN (SELECT target FROM hides WHERE person_id = ? AND kind = 'person')", id, me, me),
+    first(env, "SELECT MAX(created_at) AS at FROM posts WHERE space_id = ? AND person_id != ? AND deleted = 0 AND person_id NOT IN (SELECT target FROM hides WHERE person_id = ? AND kind = 'person')", id, me, me),
   ]);
   return Math.max(edit?.at || 0, note?.at || 0, post?.at || 0);
 }
 
 /** Joined people (account and time zone) who can see a moment. */
-const peopleSeeing = (env, m) => all(env, `SELECT p.account_id, p.timezone, p.kid, p.can FROM people p, moments m WHERE p.space_id = ? AND p.deleted = 0
+const peopleSeeing = (env, m) => all(env, `SELECT p.account_id, p.timezone FROM people p, moments m WHERE p.space_id = ? AND p.deleted = 0
   AND p.account_id IS NOT NULL AND m.id = ? AND ${visibleTo('p.id')}`,
 m.space_id, m.id);
 
@@ -480,7 +477,7 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
       const time = m.starts_at.slice(11, 16);
       sent += await notify(env, [p.account_id], {
         id: `remind:${m.id}`, space_id: m.space_id, kind: 'reminder', title: isE2E(m.title) ? 'Something planned for today ♥' : `Today: ${m.title}`,
-        body: [time && `at ${time}`, may(p, 'map') && m.place_name].filter(Boolean).join(' · ') || 'Have a lovely time.',
+        body: [time && `at ${time}`, m.place_name].filter(Boolean).join(' · ') || 'Have a lovely time.',
       }, fetchImpl);
     }
   }
@@ -550,7 +547,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'posts', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'kid_asks', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'posts', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -604,9 +601,9 @@ async function adminsOf(env, space) {
 /** Everyone else who has joined. */
 const joinedBut = (env, space, target) => all(env, `SELECT id, account_id, display_name FROM people WHERE space_id = ? AND id != ?
   AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL`, space, target);
-/** The people who vote on removing `target`: everyone else who has joined, but not kids or someone they share a kid with. */
+/** The people who vote on removing `target`: everyone else who has joined, but not someone they share a kid with. */
 const votersOn = (env, space, target) => all(env, `SELECT id, account_id, display_name FROM people WHERE space_id = ? AND id != ?
-  AND deleted = 0 AND gone = 0 AND local = 0 AND kid = 0 AND account_id IS NOT NULL AND id NOT IN (${SHARE_A_KID})`, space, target, target);
+  AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL AND id NOT IN (${SHARE_A_KID})`, space, target, target);
 const votesNeeded = (rule, n) => (rule === 'all' ? n : Math.floor(n / 2) + 1);
 
 /** Takes someone out of a space. They keep nothing: no account on the person, no codes, no votes. Their words stay. */
@@ -621,7 +618,6 @@ async function removePerson(env, ctx, space, p, how, by) {
     q(env, 'DELETE FROM key_requests WHERE space_id = ? AND person_id = ?', space, p.id),
     q(env, 'DELETE FROM hides WHERE space_id = ? AND (person_id = ? OR target = ?)', space, p.id, p.id),
     q(env, 'DELETE FROM reports WHERE space_id = ? AND person_id = ?', space, p.id),
-    q(env, 'DELETE FROM kid_asks WHERE kid_id = ?', p.id),
     // Gift ideas were only ever theirs to see: nobody can read them now, so they go.
     q(env, "DELETE FROM notes WHERE space_id = ? AND author = ? AND kind = 'gift'", space, p.id),
     reshape(env, space),
@@ -689,38 +685,40 @@ space, except || '', mid)).map((r) => r.account_id);
 
 // ---------- kids and their parents ----------
 
-/** Everyone who shares a kid (one still here) with person `?`. */
+/** Everyone who shares a kid (one still here, or one who has since joined) with person `?`. */
 const SHARE_A_KID = `SELECT gb.person_id FROM guardians ga JOIN guardians gb ON gb.kid_id = ga.kid_id JOIN people k ON k.id = ga.kid_id
-  WHERE ga.person_id = ? AND k.kid = 1 AND k.deleted = 0 AND k.gone = 0`;
-/** Who decides for a kid: their parents who have joined; if none has, whoever runs the space; if nobody does, any grown-up. */
+  WHERE ga.person_id = ? AND k.deleted = 0 AND k.gone = 0`;
+/** Who keeps a kid's page: their parents who have joined; if none has, whoever runs the space; if nobody does, anyone who joined. */
 async function inCharge(env, space, kidId) {
   const parents = await all(env, `SELECT p.* FROM guardians g JOIN people p ON p.id = g.person_id WHERE g.kid_id = ? AND p.space_id = ?
-    AND p.deleted = 0 AND p.gone = 0 AND p.kid = 0 AND p.account_id IS NOT NULL ORDER BY g.at`, kidId, space);
+    AND p.deleted = 0 AND p.gone = 0 AND p.account_id IS NOT NULL ORDER BY g.at`, kidId, space);
   if (parents.length) return parents;
   const admins = await adminsOf(env, space);
-  return admins.length ? admins : all(env, 'SELECT * FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND kid = 0 AND local = 0 AND account_id IS NOT NULL', space);
+  return admins.length ? admins : all(env, 'SELECT * FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL', space);
 }
-const looksAfter = async (env, space, person, kidId) => !person.kid && (await inCharge(env, space, kidId)).some((p) => p.id === person.id);
+const looksAfter = async (env, space, person, kidId) => (await inCharge(env, space, kidId)).some((p) => p.id === person.id);
 /** Named as this kid's parent (unlike looksAfter, not someone standing in). */
 const isParentOf = async (env, person, kidId) => !!(await first(env, 'SELECT 1 FROM guardians WHERE kid_id = ? AND person_id = ?', kidId, person.id));
 async function mustLookAfter(env, space, person, p) {
   if (!(await looksAfter(env, space, person, p.id))) fail(403, `Only ${p.display_name}'s parents can do that.`);
 }
-/** The kids this person decides for. */
+/** The kids whose page this person keeps. */
 async function kidsOf(env, space, person) {
-  if (person.kid) return [];
   const out = [];
   for (const k of await all(env, 'SELECT id FROM people WHERE space_id = ? AND kid = 1 AND deleted = 0 AND gone = 0 ORDER BY rowid', space)) if (await looksAfter(env, space, person, k.id)) out.push(k.id);
   return out;
 }
-/** Kids get their own sign-in from KID_AGE, and only once their birthday says so. */
+/**
+ * Nobody under MIN_AGE gets a sign-in. A kid's birthday, with the year, has to say they're old enough before their
+ * parents can invite them; for anyone else only a birthday that says they aren't stands in the way.
+ */
 async function oldEnough(env, p) {
   await open(env, 'people', p);
   const age = ageOf(p.birthday, p.birth_year);
-  if (age == null) fail(400, `Add ${p.display_name}'s birthday, with the year, first. Kids can join on their own phone from ${KID_AGE}.`);
-  if (age < KID_AGE) fail(400, `${p.display_name} can join on their own phone from age ${KID_AGE}. Until then, hand them yours.`);
+  if (age == null && p.kid) fail(400, `Heartmap is for ages ${MIN_AGE} and up. Add ${p.display_name}'s birthday, with the year, first.`);
+  if (age != null && age < MIN_AGE) fail(400, `Heartmap is for ages ${MIN_AGE} and up. ${p.display_name} can join from their birthday that year.`);
 }
-/** The people a new kid's parents can be: grown-ups in the space with (or invited to) a phone of their own. */
+/** The people a new kid's parents can be: anyone in the space with (or invited to) a phone of their own. */
 async function parentsFrom(env, space, ids, adder) {
   const want = Array.isArray(ids) ? ids : [];
   const ok = (await all(env, 'SELECT id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND kid = 0 AND local = 0', space)).map((p) => p.id).filter((id) => want.includes(id));
@@ -731,9 +729,9 @@ const addGuardian = (env, space, kid, id) => q(env, 'INSERT OR IGNORE INTO guard
 const GIFT = "(author = ? OR (shared = 1 AND about IN (SELECT kid_id FROM guardians WHERE person_id = ?)))";
 
 /**
- * /people/<id>/kid      POST {kid: true, parents?} puts parents in charge of someone; {kid: false} ends that.
+ * A kid's page: someone their parents write about, who doesn't use Heartmap.
+ * /people/<id>/kid      POST {kid: true, parents?} makes someone who hasn't joined a kid; {kid: false} ends that.
  * /people/<id>/parents  POST {person, on}: a parent adds another; stepping down is only for yourself.
- * /people/<id>/can      POST {can: {log: false, ...}}.
  */
 async function kidRoute(env, ctx, { request, space, person, actor, p, what, changed }) {
   if (actor !== person) fail(400, 'Switch back to yourself first.');
@@ -742,40 +740,34 @@ async function kidRoute(env, ctx, { request, space, person, actor, p, what, chan
   if (what === 'kid' && b.kid) {
     if (p.kid) return changed((await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev);
     if (p.id === person.id) fail(400, 'Someone else has to do that for you.');
-    if (p.account_id) {
-      // Someone with their own phone would lose things they can do now: only whoever runs the space decides that.
-      const run_ = await adminsOf(env, space);
-      if (!run_.some((a) => a.id === person.id)) fail(403, `${p.display_name} has joined already, so only whoever runs this space can turn on parent controls.`);
-      if (run_.some((a) => a.id === p.id)) fail(400, `${p.display_name} helps run this space.`);
-    }
-    if (await first(env, `SELECT 1 FROM guardians g JOIN people k ON k.id = g.kid_id WHERE g.person_id = ? AND k.kid = 1 AND k.deleted = 0 AND k.gone = 0`, p.id)) fail(400, `${p.display_name} is a parent here.`);
+    if (p.account_id) fail(400, `${p.display_name} has joined, so they keep their own page.`);
+    // Someone who was a kid before: their parents still share what's "Parents only", so only they can bring it back.
+    const had = await all(env, 'SELECT person_id FROM guardians WHERE kid_id = ?', p.id);
+    if (had.length && !had.some((g) => g.person_id === person.id)) fail(403, `Only ${p.display_name}'s parents can do that.`);
+    if (await first(env, `SELECT 1 FROM guardians g JOIN people k ON k.id = g.kid_id WHERE g.person_id = ? AND k.deleted = 0 AND k.gone = 0`, p.id)) fail(400, `${p.display_name} is a parent here.`);
     const parents = (await parentsFrom(env, space, b.parents, person.id)).filter((id) => id !== p.id);
     const rev = await bump(env, space);
     await env.DB.batch([
-      touch(rev, 'kid = 1, can = ?, admin = 0, local = ?, ', KID_START, p.account_id ? 0 : 1),
+      touch(rev, 'kid = 1, local = 1, '),
       ...(parents.length ? parents : [person.id]).map((id) => addGuardian(env, space, p.id, id)),
-      // A kid without a phone has no invite waiting (one they were sent before stops working).
+      // A kid has no invite waiting (one they were sent before stops working).
       q(env, "DELETE FROM codes WHERE person_id = ? AND kind = 'invite'", p.id),
       q(env, "UPDATE join_requests SET status = 'denied' WHERE person_id = ? AND kind = 'invite' AND status = 'pending'", p.id),
-      q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND voter = ?', space, p.id),
-      q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
       reshape(env, space),
     ]);
-    if (p.account_id) await notify(env, [p.account_id], { space_id: space, kind: 'kid', title: `${person.display_name} turned on parent controls for you`, body: 'Open Us to see what you can do here.' }, fetch, ctx);
     return changed(rev);
   }
-  if (!p.kid) fail(400, `${p.display_name} has no parent controls.`);
-  await mustLookAfter(env, space, person, p);
+  // The kid of a parent who steps down may have joined since: they're nobody's to look after, but the tie is still there.
+  const stepsDown = what === 'parents' && !b.on && b.person === person.id && await isParentOf(env, person, p.id);
+  if (!p.kid && !stepsDown) fail(400, `${p.display_name}'s page isn't kept by parents.`);
+  if (p.kid) await mustLookAfter(env, space, person, p);
   if (what === 'kid') {
+    // Off, they'd be someone who can write on this phone, or be invited.
+    await open(env, 'people', p);
+    const age = ageOf(p.birthday, p.birth_year);
+    if (age != null && age < MIN_AGE) fail(400, `Heartmap is for ages ${MIN_AGE} and up, so ${p.display_name}'s page stays with their parents.`);
     const rev = await bump(env, space);
-    await env.DB.batch([touch(rev, 'kid = 0, can = NULL, '), q(env, 'DELETE FROM kid_asks WHERE kid_id = ?', p.id)]);
-    if (p.account_id) await notify(env, [p.account_id], { space_id: space, kind: 'kid', title: `${person.display_name} turned off parent controls for you` }, fetch, ctx);
-    return changed(rev);
-  }
-  if (what === 'can') {
-    const can = switched(p.can, b.can), on = canList(can);
-    const rev = await bump(env, space);
-    await env.DB.batch([touch(rev, 'can = ?, ', can), ...on.map((k) => q(env, "DELETE FROM kid_asks WHERE kid_id = ? AND what = 'can' AND target = ?", p.id, k))]);
+    await touch(rev, 'kid = 0, ').run();
     return changed(rev);
   }
   // parents
@@ -785,48 +777,17 @@ async function kidRoute(env, ctx, { request, space, person, actor, p, what, chan
     if (other.kid || other.local) fail(400, `${other.display_name} needs a phone of their own to be ${p.display_name}'s parent here.`);
     const rev = await bump(env, space);
     await env.DB.batch([addGuardian(env, space, p.id, other.id), touch(rev)]);
-    if (other.account_id && other.id !== person.id) await notify(env, [other.account_id], { space_id: space, kind: 'kid', title: `${person.display_name} added you as ${p.display_name}'s parent`, body: `You can choose what ${p.display_name} can do.` }, fetch, ctx);
+    if (other.account_id && other.id !== person.id) await notify(env, [other.account_id], { space_id: space, kind: 'kid', title: `${person.display_name} added you as ${p.display_name}'s parent`, body: `You both keep ${p.display_name}'s page, and see what's marked “Parents only”.` }, fetch, ctx);
     return changed(rev);
   }
   if (other.id !== person.id) fail(403, 'Neither parent can remove the other. They can step down themselves.');
-  if (!(await inCharge(env, space, p.id)).some((x) => x.id !== person.id)) fail(400, `You're the only parent ${p.display_name} has here. Add another first.`);
+  if (p.kid && !(await inCharge(env, space, p.id)).some((x) => x.id !== person.id)) fail(400, `You're the only parent ${p.display_name} has here. Add another first.`);
   const rev = await bump(env, space);
   await env.DB.batch([q(env, 'DELETE FROM guardians WHERE kid_id = ? AND person_id = ?', p.id, person.id), touch(rev)]);
   return changed(rev);
 }
 
-/** POST /asks {what, target}: a kid asks. POST /asks/<id> {yes}: a parent answers. */
-async function askRoute(env, ctx, { request, space, person, id, changed }) {
-  const b = await body(request);
-  if (person.kid) {
-    let title;
-    if (b.what === 'delete') {
-      if (!(await visibleMoment(env, space, person.id, b.target))) fail(404, 'That moment is gone.');
-      title = `${person.display_name} asks to delete a moment`;
-    } else if (b.what === 'can' && KID_CAN.includes(b.target)) {
-      if (may(person, b.target)) fail(400, 'You can do that already.');
-      title = `${person.display_name} asks to be allowed something`;
-    } else fail(400, 'Pick something to ask for.');
-    const r = await run(env, 'INSERT OR IGNORE INTO kid_asks (id, space_id, kid_id, what, target, at) VALUES (?, ?, ?, ?, ?, ?)', uid(), space, person.id, b.what, b.target, Date.now());
-    if (!r.meta.changes) return json({ rev: null });
-    await notify(env, (await inCharge(env, space, person.id)).map((p) => p.account_id), { space_id: space, kind: 'ask', title, body: 'Open Heartmap to answer.' }, fetch, ctx);
-    return changed(await bump(env, space));
-  }
-  const ask = await first(env, 'SELECT * FROM kid_asks WHERE id = ? AND space_id = ?', id || '', space);
-  if (!ask) fail(404, 'That was answered already.');
-  const kid = await first(env, 'SELECT * FROM people WHERE id = ?', ask.kid_id);
-  await mustLookAfter(env, space, person, kid);
-  if (b.yes && ask.what === 'delete' && !(await deleteMoment(env, space, person, ask.target))) fail(404, 'Only someone who can see that moment can delete it.');
-  const rev = await bump(env, space);
-  await env.DB.batch([
-    ...(b.yes && ask.what === 'can' ? [q(env, 'UPDATE people SET can = ?, rev = ?, updated_at = ? WHERE id = ?', switched(kid.can, { [ask.target]: true }), rev, Date.now(), kid.id)] : []),
-    q(env, 'DELETE FROM kid_asks WHERE id = ?', ask.id),
-  ]);
-  if (kid.account_id) await notify(env, [kid.account_id], { space_id: space, kind: 'ask', title: `${person.display_name} said ${b.yes ? 'yes' : 'not now'}`, body: ask.what === 'delete' ? 'About deleting a moment.' : 'About what you can do here.' }, fetch, ctx);
-  return changed(rev);
-}
-
-/** Everything a kid wrote, for a parent who removes them with their data. */
+/** Everything written as a kid (apps up to 1.23 let them), for a parent who removes them with their data. */
 async function eraseKid(env, space, person, kid) {
   for (const m of await all(env, 'SELECT id FROM moments WHERE space_id = ? AND written_by = ? AND deleted = 0', space, kid.id)) await deleteMoment(env, space, person, m.id);
   const rev = await bump(env, space), now = Date.now();
@@ -903,15 +864,6 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false) {
     const share = [me.id, ...(await all(env, SHARE_A_KID, me.id)).map((r) => r.person_id)];
     if (!share.includes(by) || !(await first(env, 'SELECT 1 FROM guardians WHERE person_id = ?', me.id))) fail(403, 'Only parents can mark a moment “Parents only”, and only one a parent logged.');
   }
-  if (me.kid) {
-    const own = existing?.written_by === me.id;
-    if (existing?.deleted && !own) fail(404, 'No such moment.');
-    if (!(b.reseal && own) && !may(me, existing && !own ? 'edit' : 'log')) fail(403, OFF);
-    // A kid's moments are for the whole family, and who sees someone else's isn't theirs to change.
-    m.private = live?.private || 0; m.parents = 0; m.discreet = live?.discreet || 0;
-    // Places a kid isn't shown aren't lost when they save.
-    if (!e2e && !may(me, 'map')) for (const k of ['place_name', 'lat', 'lng']) m[k] = live?.[k] ?? null;
-  }
   // You can't hide a moment from yourself: whoever makes it private stays on it.
   if (m.private && !m.with.includes(me.id) && (existing?.written_by || me.id) !== me.id) m.with.push(me.id);
   // Re-saving a moment locked (or unlocked) for a private space changing over isn't an edit: no history line.
@@ -962,7 +914,6 @@ async function deleteMoment(env, space, me, mid) {
     q(env, 'UPDATE posts SET moment_id = NULL, rev = ?, updated_at = ? WHERE space_id = ? AND moment_id = ?', rev, Date.now(), space, mid),
     q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE target = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), mid),
-    q(env, "DELETE FROM kid_asks WHERE space_id = ? AND what = 'delete' AND target = ?", space, mid),
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
   ]);
@@ -988,11 +939,6 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   if (moment && !(await visibleMoment(env, space, me.id, moment))) fail(404, 'That moment is gone.');
   const existing = await first(env, 'SELECT space_id, e2e, deleted, moment_id, post_id FROM photos WHERE id = ?', id);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
-  if (me.kid) {
-    if (!may(me, moment ? 'log' : 'post')) fail(403, OFF);
-    // Sent twice is fine; putting another picture in place of one that's there isn't.
-    if (existing && !existing.deleted) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
-  }
   if (!moment) {
     const on = await first(env, "SELECT person_id FROM posts WHERE id = ? AND space_id = ? AND kind = 'post' AND deleted = 0", post, space);
     if (!on) fail(404, 'That post is gone.');
@@ -1049,14 +995,12 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", pub, created_at, expires_at FROM join_requests
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
   const runs = admins.some((a) => a.id === pid);
-  const sees = (what) => may(me, what);
   const [kids, parents, share] = await Promise.all([kidsOf(env, space, me),
     all(env, 'SELECT g.kid_id, g.person_id FROM guardians g JOIN people p ON p.id = g.person_id WHERE g.space_id = ? AND p.deleted = 0 AND p.gone = 0 ORDER BY g.at', space),
     all(env, 'SELECT DISTINCT gb.person_id FROM guardians ga JOIN guardians gb ON gb.kid_id = ga.kid_id WHERE ga.person_id = ? ORDER BY gb.person_id', pid)]);
   const kidIds = new Set((await all(env, 'SELECT id FROM people WHERE space_id = ? AND kid = 1 AND deleted = 0', space)).map((k) => k.id));
-  const asks = await all(env, `SELECT id, kid_id AS kid, what, target, at FROM kid_asks WHERE space_id = ? ORDER BY at`, space);
   const [people, moments, photos, edits, comments, notes, posts, postPhotos, postComments, reactions, hides, reports] = await Promise.all([
-    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, kid, can, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, kid, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.rev, p.deleted, ${VISIBLE} AS vis
@@ -1068,12 +1012,12 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     // Gift ideas go only to whoever wrote them, and for a kid to their parents (not even as deletions to anyone else).
     all(env, `SELECT id, about, author, kind, label, body, done, shared, created_at, rev, updated_at, deleted FROM notes
       WHERE space_id = ? AND rev > ? AND (kind = 'thing' OR ${GIFT})${live}`, space, since, pid, pid),
-    !sees('wall') ? [] : all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
     // The wall's own photos and comments, apart from the moments' ones: older apps don't know them.
-    !sees('wall') ? [] : all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
-    !sees('wall') ? [] : all(env, `SELECT id, post_id, person_id, body, created_at, edited, rev, deleted FROM comments WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
+    all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
+    all(env, `SELECT id, post_id, person_id, body, created_at, edited, rev, deleted FROM comments WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
     all(env, `SELECT r.target, r.kind, r.person_id AS person, r.emoji, r.deleted FROM reactions r LEFT JOIN moments m ON r.kind = 'moment' AND m.id = r.target
-      WHERE r.space_id = ? AND r.rev > ? AND (r.kind = 'post' AND ${sees('wall') ? 1 : 0} OR r.kind = 'moment' AND ${VISIBLE})${live.replace('deleted', 'r.deleted')}`, space, since, pid, pid),
+      WHERE r.space_id = ? AND r.rev > ? AND (r.kind = 'post' OR r.kind = 'moment' AND ${VISIBLE})${live.replace('deleted', 'r.deleted')}`, space, since, pid, pid),
     all(env, 'SELECT kind, target FROM hides WHERE space_id = ? AND person_id = ?', space, pid),
     // Who reported something isn't said, not even to whoever runs the space.
     runs ? all(env, `SELECT r.kind, r.target, COUNT(*) AS n FROM reports r LEFT JOIN posts p ON p.id = r.target LEFT JOIN comments c ON c.id = r.target
@@ -1087,32 +1031,29 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     for (const n of notes) if (isE2E(n.body)) n.body = LOCKED;
     for (const e of edits) if (e.changes?.includes('e2e1:')) e.changes = '{}';
   }
-  if (!sees('map')) {
-    for (const p of people) if (p.id !== pid) p.home_name = p.home_lat = p.home_lng = null;
-    for (const e of edits) { const { place_name, pin, ...rest } = JSON.parse(e.changes || '{}'); e.changes = JSON.stringify(rest); }
-    for (const [i, m] of moments.entries()) moments[i] = placeless(m);
-  }
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
   return {
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, admins: admins.map((p) => p.id), created_at: s.created_at,
-      e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: me.kid ? null : s.e2e_ready || null, votes: me.kid ? [] : votes, unconverted: left.n },
-    key_requests: me.kid ? [] : keyRequests, my_key: myKey || null,
+      e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
+    key_requests: keyRequests, my_key: myKey || null,
     // `view` changes when what this person can see does: the app then fetches everything again, so what they can no
     // longer see leaves their device too.
-    view: me.kid || kids.length || share.length ? JSON.stringify([me.kid ? canList(me.can) : 0, kids, share.map((r) => r.person_id)]) : '',
-    kids, asks: asks.filter((x) => x.kid === pid || kids.includes(x.kid)),
-    removals: me.kid ? [] : removals, hides, reports, quiet: !!me.quiet,
+    view: kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : '',
+    kids, removals, hides, reports, quiet: !!me.quiet,
     posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     post_comments: postComments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
     reactions: reactions.map((r) => ({ ...r, deleted: !!r.deleted })),
-    people: people.map(({ kid, can, ...p }) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted,
-      ...(kid && { kid: true, parents: parents.filter((g) => g.kid_id === p.id).map((g) => g.person_id), ...((p.id === pid || kids.includes(p.id)) && { can: canList(can) }) }) })),
+    // `parents` stays on someone who has joined since: their gift ideas, and "Parents only", still go by it.
+    people: people.map(({ kid, ...p }) => {
+      const theirs = parents.filter((g) => g.kid_id === p.id).map((g) => g.person_id);
+      return { ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted, ...(kid && { kid: true }), ...((kid || theirs.length) && { parents: theirs }) };
+    }),
     moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, parents: !!m.parents, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
-    requests: me.kid ? [] : requests.filter((r) => !kidIds.has(r.person) || kids.includes(r.person)),
+    requests: requests.filter((r) => !kidIds.has(r.person) || kids.includes(r.person)),
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
     comments: hidden(comments).map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
     notes: notes.map((n) => ({ ...n, done: !!n.done, shared: !!n.shared, deleted: !!n.deleted })),
@@ -1236,8 +1177,8 @@ async function askToJoin(env, ctx, space, p, kind, accountId, label, pub) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, key, now, now + REQUEST_TTL);
   const rev = await bump(env, space);
   poke(env, ctx, space, { type: 'changed', rev });
-  // A kid is let in by their parents; anyone else by any grown-up in the space.
-  const to = (p.kid ? await inCharge(env, space, p.id) : await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND kid = 0 AND account_id IS NOT NULL', space)).map((r) => r.account_id);
+  // A kid is let in by their parents; anyone else by anyone in the space.
+  const to = (p.kid ? await inCharge(env, space, p.id) : await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', space)).map((r) => r.account_id);
   await notify(env, to, {
     space_id: space, kind: 'request',
     title: kind === 'invite' ? `${p.display_name} wants to join` : `A new device wants to sign in as ${p.display_name}`,
@@ -1252,7 +1193,7 @@ async function askToJoin(env, ctx, space, p, kind, accountId, label, pub) {
 async function settlePrivacy(env, space) {
   const s = await first(env, 'SELECT e2e, e2e_ready FROM spaces WHERE id = ?', space);
   if (!s) return null;
-  const voters = (await all(env, `SELECT id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND local = 0 AND kid = 0 AND account_id IS NOT NULL`, space)).map((p) => p.id);
+  const voters = (await all(env, `SELECT id FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL`, space)).map((p) => p.id);
   const votes = await all(env, 'SELECT voter, want FROM privacy_votes WHERE space_id = ? AND at > ?', space, Date.now() - VOTE_TTL_PRIVACY);
   const want = s.e2e ? 'off' : 'on';
   const ready = voters.length > 0 && voters.every((v) => votes.some((x) => x.voter === v && x.want === want));
@@ -1351,9 +1292,8 @@ async function privacyRoute(env, ctx, request, space, person, me, actor, rest, c
 // ---------- the wall ----------
 
 const runsIt = async (env, space, person) => (await adminsOf(env, space)).some((a) => a.id === person.id);
-/** Takes down someone else's post or comment: whoever runs the space, or a parent when a kid wrote it. */
+/** Takes down someone else's post or comment: whoever runs the space, or a parent when it was written as their kid. */
 async function mayTakeDown(env, space, person, author) {
-  if (person.kid) return false;
   if (await runsIt(env, space, person)) return true;
   const p = await first(env, 'SELECT kid FROM people WHERE id = ?', author);
   return !!p?.kid && looksAfter(env, space, person, author);
@@ -1389,8 +1329,7 @@ async function savePostComment(env, ctx, { space, me, actor, e2e, id, b, changed
   const old = await open(env, 'comments', await first(env, 'SELECT * FROM comments WHERE id = ?', id));
   const reseal = !!b.reseal && old && !old.deleted && !!old.e2e !== e2e;
   if (b.reseal && old && !old.deleted && !reseal && old.space_id === space) return json({ rev: old.rev });
-  if (actor.kid && !(may(actor, 'wall') && (may(actor, 'comment') || (reseal && old.person_id === actor.id)))) fail(403, OFF);
-  if (old && (old.space_id !== space || old.post_id !== post.id || (old.person_id !== actor.id && (!reseal || actor.kid)))) fail(403, 'Only the person who wrote a comment can change it.');
+  if (old && (old.space_id !== space || old.post_id !== post.id || (old.person_id !== actor.id && !reseal))) fail(403, 'Only the person who wrote a comment can change it.');
   if (old?.deleted) fail(404, 'That comment was deleted.');
   if (old && old.body === text) return json({ rev: old.rev });
   if (!old) await postLimit(env, me);
@@ -1421,8 +1360,7 @@ async function wallRoute(env, ctx, { request, method, rest, space, me, person, a
     if (old?.deleted) fail(404, 'That post was deleted.');
     const reseal = !!b.reseal && old && !!old.e2e !== e2e;
     if (b.reseal && old && !reseal) return json({ rev: old.rev });
-    if (old && old.person_id !== actor.id && (!reseal || actor.kid)) fail(403, 'Only the person who wrote a post can change it.');
-    if (!reseal && !may(actor, 'post')) fail(403, OFF);
+    if (old && old.person_id !== actor.id && !reseal) fail(403, 'Only the person who wrote a post can change it.');
     const kind = old ? old.kind : b.kind === 'answer' ? 'answer' : 'post';
     // A post can be photos alone (they follow it). An encrypted body is there even when it's empty inside.
     const hasPhotos = old ? !!(await first(env, 'SELECT 1 FROM photos WHERE post_id = ? AND deleted = 0 LIMIT 1', id)) : b.photos > 0;
@@ -1547,6 +1485,8 @@ async function api(request, env, ctx, url) {
 
   if (path === '/api/account' && method === 'POST') {
     const b = await body(request);
+    // Asked on the screen that starts a space or joins one. Apps before 1.24 don't ask, so they can't sign anyone new up.
+    if (b.of_age !== true) fail(400, `Heartmap is for ages ${MIN_AGE} and up. Update the app, then confirm your age to start.`);
     await rateLimit(env, `acct:${await netKey(request)}`, QUOTA.accountsPerHour, 'Too many new accounts from this network. Try again in an hour.');
     const id = uid();
     await run(env, 'INSERT INTO accounts (id, created_at) VALUES (?, ?)', id, Date.now());
@@ -1655,12 +1595,8 @@ async function api(request, env, ctx, url) {
     await run(env, 'UPDATE devices SET push_endpoint = ?, push_key = ? WHERE id = ?', b.endpoint ?? null, key, me.deviceId);
     return json({ ok: true });
   }
-  // The device is with a kid (or back): no notifications on it meanwhile. They still wait in the app.
-  if (path === '/api/handed' && method === 'POST') {
-    const b = await body(request);
-    await run(env, 'UPDATE devices SET handed = ? WHERE id = ?', b.on ? 1 : 0, me.deviceId);
-    return json({ ok: true });
-  }
+  // Apps up to 1.23 could hand the phone to a kid, and pause its notifications meanwhile. Nothing is paused any more.
+  if (path === '/api/handed' && method === 'POST') return json({ ok: true });
   if (path === '/api/notices' && method === 'GET') {
     const only = me.scope ? ` AND space_id IN (${me.scope.map(() => '?').join(',')})` : '', ids = me.scope || [];
     const list = await openAll(env, 'notices', await all(env, `SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND seen = 0${only} ORDER BY created_at DESC LIMIT 10`, me.accountId, ...ids), me.accountId);
@@ -1703,7 +1639,7 @@ async function api(request, env, ctx, url) {
     await env.DB.batch([
       q(env, 'INSERT INTO spaces (id, name, shape, family, remove_rule, rev, created_at, created_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?)', space, title, shape, family, family ? 'creator' : 'majority', now, meId),
       q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', meId, space, name, cleanColor(b.me?.color, COLORS[0]), me.accountId, tz, now),
-      ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, kid, can, home_name, relation, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, o.kid, o.kid ? KID_START : null, labels[i].home_name ?? null, labels[i].relation ?? null, now)),
+      ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, kid, home_name, relation, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, o.kid, labels[i].home_name ?? null, labels[i].relation ?? null, now)),
       ...others.flatMap((o, i) => (o.kid ? [addGuardian(env, space, ids[i], meId)] : [])),
     ]);
     await widen(env, me, [space]);
@@ -1721,14 +1657,8 @@ async function api(request, env, ctx, url) {
     ? (await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND local = 1 AND deleted = 0', asId, space)) || fail(403, 'That profile is not in this space.')
     : person;
   const rest = seg.slice(2);
-  // On a parent's phone, handed over: everything from here on is asked, answered and refused as the kid.
-  const onParentsPhone = !!actor.kid && actor !== person;
-  if (onParentsPhone) {
-    if (actor.account_id) fail(403, `${actor.display_name} uses Heartmap on their own phone now.`);
-    if (!(await looksAfter(env, space, person, actor.id))) fail(403, `Only ${actor.display_name}'s parents can open Heartmap as them.`);
-    person = actor;
-  }
-  if (person.kid && !kidMay(person, onParentsPhone, method, rest)) fail(403, OFF);
+  // Apps up to 1.23 could hand the phone to a kid. Nothing is answered as one now: that phone asks for a parent.
+  if (actor.kid) fail(403, NOT_FOR_KIDS);
   const changed = (rev, extra = {}) => { poke(env, ctx, space, { type: 'changed', rev, ...extra }); return json({ rev }); };
   const e2e = !!(await first(env, 'SELECT e2e FROM spaces WHERE id = ?', space))?.e2e;
 
@@ -1765,9 +1695,8 @@ async function api(request, env, ctx, url) {
     const b = await body(request);
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
-    // A kid's page is kept by their parents. On their own phone they change their name, color, city and time zone.
-    if (p.kid && p.id !== person.id) await mustLookAfter(env, space, person, p);
-    if (person.kid) { delete b.birthday; delete b.relation; }
+    // A kid's page is kept by their parents.
+    if (p.kid) await mustLookAfter(env, space, person, p);
     await open(env, 'people', p);
     const relation = 'relation' in b ? cleanText(b.relation, LIMITS.relation) : p.relation;
     const bday = 'birthday' in b ? cleanBirthday(b.birthday) : { md: p.birthday, year: p.birth_year };
@@ -1788,20 +1717,21 @@ async function api(request, env, ctx, url) {
     const t = relation || bday.year ? await seal(env, 'people', { relation, birth_year: bday.year }, space, id) : {};
     const rev = await bump(env, space);
     await env.DB.batch([
-      q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, kid, can, home_name, relation, birth_year, birthday, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, space, name, cleanColor(b.color, COLORS[n.n % COLORS.length]), person.timezone, b.local || b.kid ? 1 : 0, b.kid ? 1 : 0, b.kid ? KID_START : null, t.home_name ?? null, t.relation ?? null, t.birth_year ?? null, bday.md, rev, Date.now()),
+      q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, kid, home_name, relation, birth_year, birthday, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, space, name, cleanColor(b.color, COLORS[n.n % COLORS.length]), person.timezone, b.local || b.kid ? 1 : 0, b.kid ? 1 : 0, t.home_name ?? null, t.relation ?? null, t.birth_year ?? null, bday.md, rev, Date.now()),
       ...(b.kid ? (await parentsFrom(env, space, b.parents, person.id)).map((pid) => addGuardian(env, space, id, pid)) : []),
       reshape(env, space),
     ]);
     poke(env, ctx, space, { type: 'changed', rev });
     return json({ rev, id }, 201);
   }
-  if (rest[0] === 'people' && rest[1] && ['kid', 'parents', 'can'].includes(rest[2]) && method === 'POST') {
+  if (rest[0] === 'people' && rest[1] && ['kid', 'parents'].includes(rest[2]) && method === 'POST') {
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
     return kidRoute(env, ctx, { request, space, person, actor, p, what: rest[2], changed });
   }
-  if (rest[0] === 'asks' && method === 'POST') return askRoute(env, ctx, { request, space, person, id: rest[1], changed });
+  // The switches and questions of apps up to 1.23.
+  if (method === 'POST' && (rest[0] === 'asks' || (rest[0] === 'people' && rest[2] === 'can'))) fail(410, NOT_FOR_KIDS);
   // Admins help whoever started the space run it. Whoever started it picks them; once they've left, the admins do.
   if (rest[0] === 'people' && rest[1] && rest[2] === 'admin' && method === 'POST') {
     const b = await body(request);
@@ -1812,7 +1742,6 @@ async function api(request, env, ctx, url) {
     if (!p) fail(404, 'No such person.');
     if (p.id === creator?.id) fail(400, 'Whoever started the space always runs it.');
     if (!p.account_id || p.local) fail(400, `${p.display_name} has to join first.`);
-    if (p.kid && b.admin) fail(400, `${p.display_name} has parent controls, so they can't run the space.`);
     const rev = await bump(env, space);
     await run(env, 'UPDATE people SET admin = ?, rev = ?, updated_at = ? WHERE id = ?', b.admin ? 1 : 0, rev, Date.now(), p.id);
     if (b.admin && !p.admin) {
@@ -1835,11 +1764,7 @@ async function api(request, env, ctx, url) {
     if (p.id === person.id) fail(400, 'To go, leave the space instead.');
     if (!p.account_id || p.local) fail(400, `${p.display_name} hasn't joined; remove them from their page instead.`);
     const s = await first(env, 'SELECT remove_rule FROM spaces WHERE id = ?', space);
-    // Parents decide about their kid, and never about each other.
-    if (p.kid) {
-      await mustLookAfter(env, space, person, p);
-      return json({ removed: true, rev: await removePerson(env, ctx, space, p, `${person.display_name} removed you.`, me.accountId) });
-    }
+    // Parents never decide about each other.
     if ((await all(env, SHARE_A_KID, person.id)).some((r) => r.person_id === p.id)) fail(403, `You and ${p.display_name} are parents here. Neither can remove the other.`);
     if (method === 'DELETE') {
       await run(env, 'DELETE FROM removal_votes WHERE space_id = ? AND target = ? AND voter = ?', space, p.id, person.id);
@@ -1879,7 +1804,6 @@ async function api(request, env, ctx, url) {
     if (p.kid) {
       await mustLookAfter(env, space, person, p);
       if (url.searchParams.get('all') === '1') await eraseKid(env, space, person, p);
-      await run(env, 'DELETE FROM kid_asks WHERE kid_id = ?', p.id);
     } else if (p.local && await first(env, 'SELECT 1 FROM moments WHERE written_by = ? AND deleted = 0 LIMIT 1', p.id)) fail(409, `${p.display_name} has written moments. Delete or move those first.`);
     const rev = await bump(env, space);
     await env.DB.batch([
@@ -1897,7 +1821,8 @@ async function api(request, env, ctx, url) {
     if (!p) fail(404, 'No such person.');
     if (p.account_id === me.accountId) fail(400, 'To use Heartmap on another device of yours, get a device code.');
     if (p.local && !p.kid) fail(400, `${p.display_name} is a profile on this phone; there is nobody to invite.`);
-    if (p.kid) { await mustLookAfter(env, space, person, p); if (!p.account_id) await oldEnough(env, p); }
+    if (p.kid) await mustLookAfter(env, space, person, p);
+    if (!p.account_id) await oldEnough(env, p);
     const kind = p.account_id ? 'rejoin' : 'invite', ttl = p.account_id ? REJOIN_TTL : INVITE_TTL;
     await run(env, 'DELETE FROM codes WHERE kind = ? AND person_id = ?', kind, p.id);
     const code = await newCode(env, kind, { account_id: me.accountId, space_id: space, person_id: p.id }, ttl);
@@ -1915,7 +1840,7 @@ async function api(request, env, ctx, url) {
     }
     if (r.kind === 'invite') {
       if (p.account_id) fail(409, `${p.display_name} has already joined.`);
-      if (p.kid) await oldEnough(env, p);
+      await oldEnough(env, p);
       if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', space, r.account_id)) fail(409, 'That device is already in this space.');
     } else if (p.account_id !== r.account_id) fail(409, `${p.display_name} isn't in this space any more.`);
     const rev = await bump(env, space);
@@ -1925,7 +1850,7 @@ async function api(request, env, ctx, url) {
       q(env, "UPDATE join_requests SET status = 'approved', decided_by = ?, wrapped = ?, scope = ? WHERE id = ?", person.id,
         r.pub && typeof b.wrapped === 'string' && b.wrapped.length < 2000 ? b.wrapped : null,
         r.account_id === me.accountId ? me.scope && JSON.stringify(me.scope) : JSON.stringify([space]), r.id),
-      ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, local = 0, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id), reshape(env, space)] : []),
+      ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, local = 0, kid = 0, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id), reshape(env, space)] : []),
     ]);
     if (r.kind === 'invite') {
       const others = (await otherAccounts(env, space, r.account_id)).filter((a) => a !== me.accountId);
@@ -1952,7 +1877,6 @@ async function api(request, env, ctx, url) {
     if (!ID.test(b.moment_id || '') || !ids.length) fail(400, 'Pick a moment and its photos.');
     const on = await visibleMoment(env, space, person.id, b.moment_id);
     if (!on) return json({ rev: null });
-    if (!may(person, on.written_by === person.id ? 'log' : 'edit')) fail(403, OFF);
     const rows = await all(env, 'SELECT id FROM photos WHERE space_id = ? AND moment_id = ? AND deleted = 0', space, b.moment_id);
     const have = new Set(rows.map((r) => r.id));
     const order = [...new Set(ids)].filter((id) => have.has(id));
@@ -1984,8 +1908,7 @@ async function api(request, env, ctx, url) {
     const reseal = !!b.reseal && old && !old.deleted && !!old.e2e !== e2e;
     if (b.reseal && old && !old.deleted && !reseal && old.space_id === space) return json({ rev: old.rev });
     if (old?.post_id) fail(400, 'That comment is on the wall.');
-    if (actor.kid && !may(actor, 'comment') && !(reseal && old.person_id === actor.id)) fail(403, OFF);
-    if (old && (old.space_id !== space || (old.person_id !== actor.id && (!reseal || actor.kid)))) fail(403, 'Only the person who wrote a comment can change it.');
+    if (old && (old.space_id !== space || (old.person_id !== actor.id && !reseal))) fail(403, 'Only the person who wrote a comment can change it.');
     if (old && old.body === text && !old.deleted) return json({ rev: old.rev });
     const rev = await bump(env, space);
     const now = Date.now();
@@ -2029,7 +1952,6 @@ async function api(request, env, ctx, url) {
     const old = await first(env, 'SELECT * FROM notes WHERE id = ?', rest[1]);
     // Someone else's gift idea doesn't exist for you.
     if (old && (old.space_id !== space || (old.kind === 'gift' && !(await seesGift(old))))) fail(404, 'No such note.');
-    if (person.kid && kind === 'thing' && !(old && b.reseal && old.author === person.id) && !may(person, old && old.author !== person.id ? 'edit' : 'log')) fail(403, OFF);
     if (old && old.kind !== kind) fail(400, 'A note keeps its kind.');
     if (b.reseal && old && !old.deleted && !!old.e2e === e2e) return json({ rev: old.rev });
     if (kind === 'gift' && about.id === person.id) fail(400, 'Gift ideas are for someone else.');
@@ -2042,7 +1964,7 @@ async function api(request, env, ctx, url) {
     // Gift ideas are written by you, never by a profile on this phone: you're the one who can see them.
     const author = old?.author || (kind === 'gift' ? person.id : actor.id);
     // A parent's idea for their kid is on a list the kid's other parents share.
-    const shared = old ? (about.id === old.about ? old.shared : 0) : kind === 'gift' && about.kid && await isParentOf(env, person, about.id) ? 1 : 0;
+    const shared = old ? (about.id === old.about ? old.shared : 0) : kind === 'gift' && await isParentOf(env, person, about.id) ? 1 : 0;
     const t = await seal(env, 'notes', { body: text, label }, space, rest[1]);
     await run(env, `INSERT INTO notes (id, space_id, about, author, kind, label, body, done, created_at, e2e, shared, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET about = excluded.about, shared = excluded.shared, label = excluded.label, body = excluded.body, done = excluded.done, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
@@ -2053,7 +1975,6 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'notes' && rest[1] && method === 'DELETE') {
     const n = await first(env, 'SELECT kind, author, about, shared FROM notes WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!n || (n.kind === 'gift' && !(await seesGift(n)))) return json({ rev: null });
-    if (n.author !== person.id && !may(person, 'edit')) fail(403, OFF);
     const rev = await bump(env, space);
     await run(env, "UPDATE notes SET deleted = 1, body = '', label = NULL, rev = ?, updated_at = ? WHERE id = ?", rev, Date.now(), rest[1]);
     await pokeNote(rev, n);
@@ -2077,7 +1998,7 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key, moment_id, post_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
-    if (!p?.r2_key || !((p.post_id && may(person, 'wall')) || await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
+    if (!p?.r2_key || !(p.post_id || await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
     const key = url.searchParams.get('size') === 't' ? p.r2_key.replace(/\.jpg$/, '-t.jpg') : p.r2_key;
     const obj = await env.PHOTOS.get(key);
     if (!obj) fail(404, 'No such photo.');
@@ -2112,7 +2033,7 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'tap' && method === 'POST') {
     const recent = await first(env, "SELECT COUNT(*) AS n FROM notices WHERE kind = 'tap' AND space_id = ? AND id LIKE ? AND created_at > ?", space, `tap:${person.id}:%`, Date.now() - 60e3);
     if (recent.n >= 10) fail(429, 'Easy, tiger. Try again in a minute.');
-    let to = await otherAccounts(env, space, onParentsPhone ? '' : me.accountId); // a kid's heart reaches the parent whose phone it is, too
+    let to = await otherAccounts(env, space, me.accountId);
     const b = await body(request, 2e3);
     let only = null;
     if (b.to) {
@@ -2130,7 +2051,6 @@ async function api(request, env, ctx, url) {
   // Taps sent to you after `since` (this server's clock), so a phone that was asleep can show what it missed.
   // Each device keeps its own `since`; the service worker's "seen" marks are left alone.
   if (rest[0] === 'taps' && method === 'GET') {
-    if (onParentsPhone) return json({ now: Date.now(), taps: [] }); // those are the parent's
     const now = Date.now(), since = Number(url.searchParams.get('since')) || now;
     const rows = await all(env, "SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND space_id = ? AND kind = 'tap' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
       me.accountId, space, Math.max(since, now - 3 * 86400e3));

@@ -28,6 +28,7 @@ await A.goto(`${BASE}/app`);
 await A.getByText("Who is this for?").waitFor();
 await A.fill('input[name=me]', 'Yael');
 await A.fill('input[name=other]', 'Riley');
+await A.check('input[name=of_age]');
 await A.click('text=Start our story');
 await A.waitForSelector('.code');
 const code = (await A.textContent('.code')).replace(/-/g, '');
@@ -40,6 +41,7 @@ async function letIn(joiner, approver) {
   await joiner.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
 }
 await B.goto(`${BASE}/app#/join/${code}`);
+await B.locator('input[name=of_age]').check();
 await B.click('text=Join as Riley');
 await letIn(B, A);
 ok(true, 'paired');

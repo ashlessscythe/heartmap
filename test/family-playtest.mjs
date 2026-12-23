@@ -1,5 +1,5 @@
 // Family playtest, against `npx wrangler dev` (default http://127.0.0.1:8787): Yael starts a family with labels, adds a
-// kid on this phone with a birthday, Mum joins and becomes an admin.
+// kid they write about, with a birthday, Mum joins and becomes an admin.
 // Run: node test/family-playtest.mjs [base-url] [screenshot-dir]
 import { createRequire } from 'node:module';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
@@ -31,6 +31,7 @@ ok(await Y.locator('select[name=rel]').nth(0).inputValue() === 'Grandparent', 'l
 await Y.locator('input[name=other]').nth(2).fill('Theo');
 await Y.locator('select[name=rel]').nth(2).selectOption('Uncle');
 await shot(Y, 'f1-setup', true);
+await Y.check('input[name=of_age]');
 await Y.click('text=Start our story');
 await Y.waitForSelector('.rel:has-text("Grandparent")');
 const code = (await Y.locator('.card:has-text("Invite Mum") .code').textContent()).replace(/-/g, '');
@@ -41,17 +42,18 @@ await Y.click('[data-act="add-person"]');
 await Y.fill('[data-form="add-person"] input[name=name]', 'Bo');
 await Y.click('[data-form="add-person"] [data-r="Kid"]');
 await Y.selectOption('select[name=bmonth]', String(soon.getMonth() + 1));
-ok(await Y.locator('[data-form="add-person"] input[value=kid]').isChecked(), 'the Kid label picks a parent\'s phone');
+ok(await Y.locator('[data-form="add-person"] input[value=kid]').isChecked(), 'the Kid label picks a kid\'s page');
 await shot(Y, 'f2-add', true);
 await Y.click('[data-form="add-person"] button.primary');
 await Y.waitForSelector('text=Pick both the month and the day');
 await Y.selectOption('select[name=bday]', String(soon.getDate()));
 await Y.fill('input[name=byear]', String(soon.getFullYear() - 7));
 await Y.click('[data-form="add-person"] button.primary');
-await Y.waitForSelector('.item:has-text("Bo"):has-text("Kid"):has-text("On your phone")');
+await Y.waitForSelector('.item:has-text("Bo"):has-text("Kid"):has-text("Doesn’t use Heartmap")');
 await shot(Y, 'f3-us', true);
 
 await M.goto(`${BASE}/app#/join/${code}`);
+await M.locator('input[name=of_age]').check();
 await M.click('text=Join as Mum');
 await M.waitForSelector('text=Almost in');
 await store(Y, (S) => S.sync());

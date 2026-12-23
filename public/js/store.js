@@ -43,17 +43,11 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // still going when the person switches ends up where it started.
 const blank = () => ({
   meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], quiet: false,
-  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], asks: [], view: '',
+  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], view: '',
 });
-const KID = 'heartmap-kid', HANDED = 'heartmap-handed';
-function handedTo() { try { const k = JSON.parse(localStorage.getItem(KID)); return k?.id && k?.space ? k : null; } catch { return null; } }
-/** Where the open space's copy is kept. A kid's copy is separate, so theirs never holds what only a parent sees. */
-const copyKey = (id = state.spaceId) => `space:${id}${state.kid ? `#${state.kid.id}` : ''}`;
 export const state = {
   token: null, account: null, spaces: [], limited: false, spaceId: null, ...blank(),
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
-  // This phone is with a kid right now: { space, id, name }. Then `state` is what the kid sees, asked for as the kid.
-  kid: handedTo(), lost: false,
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
 // didn't know (it synced past them), so a copy saved in an older format is fetched again from the start.
@@ -72,9 +66,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, asks, view } = state;
-  const saved = state.kid ? [] : [kvSet('state', { account, spaces, limited, spaceId })];
-  if (spaceId) saved.push(kvSet(copyKey(), { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, asks, view, format: FORMAT }));
+  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, view } = state;
+  const saved = [kvSet('state', { account, spaces, limited, spaceId })];
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -91,64 +85,25 @@ export const profiles = () => people().filter((p) => p.local && !p.kid);
 
 // ---------- kids ----------
 
-/** Who is on screen has parents who decide what they can do: a kid with this phone in hand, or on their own. */
-export const isKid = () => !!state.kid || !!me()?.kid;
-/** Whether whoever is on screen may do this ('wall', 'post', 'log', 'comment', 'map', 'edit', 'delete'). */
-export const can = (what) => !isKid() || (!!me()?.can?.includes(what) && (what !== 'post' || me().can.includes('wall')));
-/** The kids whose switches you hold. */
+// A kid is someone their parents write about: they have a page, and never use the app themselves.
+/** The kids whose page you keep. */
 export const myKids = () => (state.kids || []).map((id) => state.people[id]).filter((p) => p && !p.deleted && !p.gone);
 export const decidesFor = (id) => (state.kids || []).includes(id);
 export const parentsOf = (kid) => (kid?.parents || []).map((id) => state.people[id]).filter((p) => p && !p.deleted && !p.gone);
-/** Kids you're named a parent of, and the other parents you share them with. */
-export const isParent = (id = state.meId) => people().some((k) => k.kid && k.parents?.includes(id));
-export const coparents = () => [...new Set(people().filter((k) => k.kid && k.parents?.includes(state.meId)).flatMap((k) => k.parents))]
+/** Kids you're named a parent of (also one who has joined since), and the other parents you share them with. */
+export const isParent = (id = state.meId) => people().some((k) => k.parents?.includes(id));
+export const coparents = () => [...new Set(people().filter((k) => k.parents?.includes(state.meId)).flatMap((k) => k.parents))]
   .filter((id) => id !== state.meId).map((id) => state.people[id]).filter((p) => p && !p.deleted && !p.gone);
-/** Anyone to share with: other people with a phone, or kids who use this one. */
-export const hasCompany = () => people().some((p) => p.id !== state.meId && (!p.local || p.kid));
-/** The person on screen can change this moment. */
-export const mayEdit = (m) => !isKid() || (m?.written_by === state.meId ? can('log') : can('edit'));
-/** Open questions from your kids; for a kid, what they asked. */
-export const asks = () => (state.asks || []).filter((a) => state.people[a.kid] && (a.what !== 'delete' || shown(state.moments[a.target])));
-export const hasAsked = (what, target) => (state.asks || []).some((a) => a.kid === state.meId && a.what === what && a.target === target);
-export async function ask(what, target) { await api('POST', `/api/spaces/${state.spaceId}/asks`, { what, target }); await sync(); }
-export async function answerAsk(id, yes) { await api('POST', `/api/spaces/${state.spaceId}/asks/${id}`, { yes }); await sync(); }
+/** Someone to share with: other people with (or getting) a phone. A wall with something on it already stays, too. */
+export const hasCompany = () => others().length > 0 || Object.values(state.posts || {}).some((p) => !p.deleted);
 export async function kidPost(id, what, body) { await api('POST', `/api/spaces/${state.spaceId}/people/${id}/${what}`, body); await sync(); }
 export async function removeKid(id, all) {
-  const space = state.spaceId;
-  await api('DELETE', `/api/spaces/${space}/people/${id}${all ? '?all=1' : ''}`);
-  await kvDel(`space:${space}#${id}`).catch(() => {});
+  await api('DELETE', `/api/spaces/${state.spaceId}/people/${id}${all ? '?all=1' : ''}`);
   await sync();
 }
 
-/** Hands this phone to a kid, or takes it back: the page starts over as them (or as you again). */
-export async function handOver(kid) {
-  await persistNow();
-  localStorage.removeItem('heartmap-present');
-  localStorage.setItem(KID, JSON.stringify({ space: state.spaceId, id: kid.id, name: kid.display_name }));
-  localStorage.setItem(HANDED, 'on');
-  await tellHanded();
-  restart();
-}
-export async function handBack() {
-  await persistNow();
-  localStorage.removeItem(KID);
-  localStorage.setItem(HANDED, 'off');
-  sessionStorage.setItem('heartmap-just-back', '1'); // the parent has just unlocked it: don't ask twice
-  await tellHanded();
-  restart();
-}
-function restart() { history.replaceState(null, '', '#/home'); location.reload(); }
-/** Tells the server the phone is (or isn't) with a kid, so your notifications don't pop up on it. Kept until it's heard. */
-async function tellHanded() {
-  const v = localStorage.getItem(HANDED);
-  if (!v || !state.token) return;
-  await Promise.race([api('POST', '/api/handed', { on: v === 'on' }).then(() => { if (localStorage.getItem(HANDED) === v) localStorage.removeItem(HANDED); }).catch(() => {}), new Promise((d) => setTimeout(d, 4000))]);
-}
-// Another tab handed the phone over (or took it back): this one follows.
-globalThis.addEventListener?.('storage', (e) => { if (e.key === KID && e.newValue !== e.oldValue) location.reload(); });
 /** Who is writing on this device: you, or one of the profiles. */
 export function actingId() {
-  if (state.kid) return state.meId;
   const id = localStorage.getItem(`heartmap-as:${state.spaceId}`);
   return id && state.people[id]?.local && !state.people[id].kid && !state.people[id].deleted ? id : state.meId;
 }
@@ -190,7 +145,7 @@ export const photosOfPost = (id) => Object.values(state.photos).filter((p) => p.
 export const commentsOfPost = (id) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.post_id === id && (reportsOn(c.id) || (!isHidden(c.person_id) && !reportedByMe(c.id)))).sort((a, b) => a.created_at - b.created_at);
 export const reactionsOn = (target) => Object.values(state.reactions || {}).filter((r) => !r.deleted && r.target === target && !isHidden(r.person));
 // What this device has seen of each wall, by the server's clock.
-const wallKey = (id = state.spaceId) => `heartmap-wall:${id}${state.kid ? `#${state.kid.id}` : ''}`;
+const wallKey = (id = state.spaceId) => `heartmap-wall:${id}`;
 export const wallSeen = () => Number(localStorage.getItem(wallKey())) || 0;
 const lastPost = () => posts().find((p) => p.person_id !== state.meId && !p.pending)?.created_at || 0;
 export const wallNews = () => lastPost() > wallSeen();
@@ -211,9 +166,7 @@ export async function api(method, path, body, { raw = false, as = null, headers:
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
   const headers = { 'x-heartmap-e2e': '1', ...extra };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
-  // With the phone in a kid's hands every request is made as the kid: the server decides what they see and may do.
-  if (state.kid) headers['x-heartmap-as'] = state.kid.id;
-  else if (as && as !== state.meId) headers['x-heartmap-as'] = as;
+  if (as && as !== state.meId) headers['x-heartmap-as'] = as;
   let payload = body;
   if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   let r;
@@ -230,13 +183,8 @@ export async function api(method, path, body, { raw = false, as = null, headers:
 export async function init() {
   state.token = await kvGet('token').catch(() => null) || null;
   const saved = await kvGet('state').catch(() => null);
-  if (state.kid && !state.token) { localStorage.removeItem(KID); state.kid = null; }
-  if (state.kid) {
-    const { space, id } = state.kid, s = saved?.spaces?.find((x) => x.id === space);
-    Object.assign(state, { account: saved?.account || null, spaceId: space, spaces: [{ id: space, name: s?.name || '', family: !!s?.family, e2e: !!s?.e2e, me: id }] },
-      fromSaved(await kvGet(copyKey(space)).catch(() => null)), { meId: id });
-    state.hasKey = !!(await spaceKey());
-  } else if (saved && state.token) {
+  await dropKidCopies();
+  if (saved && state.token) {
     // Up to 1.19 the one space was saved in 'state' itself.
     Object.assign(state, saved.spaceId && !saved.people ? fromSaved(await kvGet(`space:${saved.spaceId}`).catch(() => null)) : null, saved.people ? fromSaved(saved) : saved);
     state.meId ??= state.spaces?.find((s) => s.id === state.spaceId)?.me || null;
@@ -245,10 +193,22 @@ export async function init() {
   }
   await countPending();
   state.loaded = true;
-  tellHanded();
-  addEventListener('online', () => { state.online = true; emit('net'); tellHanded(); flush(); sync(); });
+  addEventListener('online', () => { state.online = true; emit('net'); flush(); sync(); });
   addEventListener('offline', () => { state.online = false; emit('net'); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); if (many()) refreshSpaces(); } });
+}
+
+/**
+ * Up to 1.23 a phone could be handed to a kid, and kept a copy of the space as they saw it ('space:<id>#<kid>').
+ * Those copies go. A change the kid made that never got sent goes out in the parent's name.
+ */
+async function dropKidCopies() {
+  const keys = (await tx('kv', 'readonly', (s) => s.getAllKeys()).catch(() => [])).filter((k) => String(k).startsWith('space:') && String(k).includes('#'));
+  if (!keys.length) return;
+  const kids = new Set(keys.map((k) => k.split('#')[1]));
+  for (const op of await outboxAll()) if (kids.has(op.as)) await tx('outbox', 'readwrite', (s) => s.put({ ...op, as: null, moved: true }));
+  for (const k of keys) await kvDel(k);
+  for (const k of Object.keys(localStorage)) if (/^heartmap-(theme:|wall:.*#)/.test(k)) localStorage.removeItem(k);
 }
 
 async function useAccount({ account, token, same }) {
@@ -257,9 +217,10 @@ async function useAccount({ account, token, same }) {
   state.token = token; state.account = account;
   await kvSet('token', token);
 }
-export async function newAccount() {
+/** Heartmap is for ages 13 and up: whoever signs up has said so on the screen that calls this. */
+async function newAccount(ofAge) {
   if (state.token) return;
-  await useAccount(await api('POST', '/api/account', { label: deviceLabel() }));
+  await useAccount(await api('POST', '/api/account', { label: deviceLabel(), of_age: ofAge === true }));
 }
 export async function claimLink(code) {
   await useAccount(await api('POST', '/api/link/claim', { code, label: deviceLabel() }));
@@ -273,14 +234,14 @@ function deviceLabel() {
 
 // ---------- several spaces ----------
 
-export const many = () => !state.kid && state.spaces.length > 1;
+export const many = () => state.spaces.length > 1;
 export const spaceName = (id) => state.spaces.find((s) => s.id === id)?.name || '';
 
 // When each space was last on screen, by the server's clock: something newer in it is news.
 const seenKey = (id) => `heartmap-seen:${id}`;
 function markSeen(id = state.spaceId) {
   const s = state.spaces.find((x) => x.id === id);
-  if (!state.kid && s?.news_at && document.visibilityState === 'visible') localStorage.setItem(seenKey(id), String(s.news_at));
+  if (s?.news_at && document.visibilityState === 'visible') localStorage.setItem(seenKey(id), String(s.news_at));
 }
 /** Something happened in this space that hasn't been on this screen yet. */
 export const hasNews = (id) => id !== state.spaceId && (state.spaces.find((s) => s.id === id)?.news_at || 0) > (Number(localStorage.getItem(seenKey(id))) || 0);
@@ -295,11 +256,6 @@ async function fetchMe() {
   return r;
 }
 function takeMe(r) {
-  if (state.kid) { // the other spaces, and what's new in them, are the parent's
-    state.account = r.account; state.apns = !!r.apns;
-    if (!r.spaces.some((s) => s.id === state.kid.space)) loseKid();
-    return;
-  }
   // A space seen here for the first time starts as read: only what comes after counts as news.
   const known = new Set(state.spaces.map((s) => s.id));
   state.account = r.account;
@@ -315,8 +271,6 @@ function takeMe(r) {
   for (const s of gone) if (s.id !== state.spaceId) forgetSpace(s.id);
   markSeen();
 }
-/** This phone can't be opened as the kid any more (they were removed, or have their own phone now). */
-function loseKid() { state.lost = true; emit('kidlost'); }
 /** Looks again at which spaces there are and which have news, without touching the one on screen. */
 let refreshing = null;
 export function refreshSpaces() {
@@ -324,7 +278,7 @@ export function refreshSpaces() {
     try {
       const r = await fetchMe();
       persist();
-      if (!state.kid && state.spaceId && !r.spaces.some((s) => s.id === state.spaceId)) sync(); // finds out it's gone, and says so
+      if (state.spaceId && !r.spaces.some((s) => s.id === state.spaceId)) sync(); // finds out it's gone, and says so
       connectLive();
       emit('spaces');
     } catch { /* next time */ } finally { refreshing = null; }
@@ -338,7 +292,6 @@ const newsSoon = () => { clearTimeout(newsTimer); newsTimer = setTimeout(refresh
 let opening = 0;
 export async function switchSpace(id) {
   if (id === state.spaceId) return true;
-  if (state.kid) return false;
   const s = state.spaces.find((x) => x.id === id);
   if (!s) return false;
   const turn = ++opening;
@@ -348,7 +301,7 @@ export async function switchSpace(id) {
   // Everything is replaced, never emptied in place: work still going on the last space keeps its own objects.
   Object.assign(state, blank(), fromSaved(saved), { spaceId: id, meId: s.me, hasKey: !!key });
   state.space ??= { id, name: s.name, e2e: s.e2e };
-  syncing = null; syncAgain = false;
+  syncing = null; syncAgain = false; startOver = false;
   markSeen();
   persist();
   emit('switched');
@@ -363,7 +316,6 @@ export async function switchSpace(id) {
  *  else the one this device had open, else the newest. */
 export async function loadMe(prefer = null) {
   const r = await fetchMe();
-  if (state.kid) { await sync(); connectLive(); return r; }
   const has = (id) => id && r.spaces.some((s) => s.id === id);
   const id = has(prefer) ? prefer : has(state.spaceId) ? state.spaceId : r.spaces.at(-1)?.id || null;
   if (!id) { if (state.spaceId) await forgetSpace(state.spaceId); persist(); return r; }
@@ -378,8 +330,8 @@ export async function loadMe(prefer = null) {
   return r;
 }
 
-export async function createSpace({ myName, names, local = [], title = null, family = false }) {
-  await newAccount();
+export async function createSpace({ myName, names, local = [], title = null, family = false, ofAge = false }) {
+  await newAccount(ofAge);
   const r = await api('POST', '/api/spaces', { name: title || undefined, family, me: { name: myName, timezone: timezone() }, others: [...names.map((n) => (typeof n === 'string' ? { name: n } : n)), ...local.map((name) => ({ name, local: true }))] });
   await loadMe(r.space);
   return r;
@@ -439,8 +391,8 @@ export async function markDiscreet(ids, on) {
 }
 export const requests = () => (state.requests || []).filter((r) => r.expires_at > Date.now());
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
-export async function acceptInvite(code, spaceTitle = '') {
-  await newAccount();
+export async function acceptInvite(code, spaceTitle = '', ofAge = false) {
+  await newAccount(ofAge);
   const d = await deviceKeys();
   const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel(), pub: d.pub });
   return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite', title: spaceTitle });
@@ -448,15 +400,17 @@ export async function acceptInvite(code, spaceTitle = '') {
 
 // ---------- sync ----------
 
-let syncing = null, syncAgain = false;
+// startOver: the next sync fetches everything. (Setting rev to 0 instead is undone by a sync already on its way.)
+let syncing = null, syncAgain = false, startOver = false;
 export function sync() {
-  if (!state.spaceId || !state.token || state.lost) return Promise.resolve();
+  if (!state.spaceId || !state.token) return Promise.resolve();
   // A change that lands while a sync is in flight may be newer than what that sync asked for: go once more after it.
   if (syncing) { syncAgain = true; return syncing; }
   const space = state.spaceId;
   const left = () => state.spaceId !== space; // switched to another space meanwhile: this answer isn't for the screen
   const mine = (async () => {
     state.syncing = true; emit('net');
+    if (startOver) { startOver = false; state.rev = 0; }
     try {
       const outbox = await outboxAll();
       const pendingIds = new Set(outbox.map((o) => o.id));
@@ -464,7 +418,7 @@ export function sync() {
       const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
       let r = await api('GET', `/api/spaces/${space}/sync?since=${state.rev}`);
       if (left()) return;
-      // What this person may see changed (someone became a parent, a kid's switch was flipped): fetch it all again.
+      // What this person may see changed (someone became a parent, or stopped being one): fetch it all again.
       if (state.rev && (r.view || '') !== (state.view || '')) {
         state.rev = 0;
         r = await api('GET', `/api/spaces/${space}/sync?since=0`);
@@ -475,7 +429,6 @@ export function sync() {
       // The key just arrived: what came before it was kept locked, so start over.
       if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?since=0`); }
       const locked = await openIncoming(r, key);
-      hidePlaces(r);
       const keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
       if (left()) return;
       state.locked = locked || (state.rev !== 0 && state.locked);
@@ -494,7 +447,7 @@ export function sync() {
       if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e });
       state.removals = r.removals || [];
       state.requests = r.requests || [];
-      state.kids = r.kids || []; state.asks = r.asks || []; state.view = r.view || '';
+      state.kids = r.kids || []; state.view = r.view || '';
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = ordering.has(p.moment_id) ? { ...p, pos: state.photos[p.id]?.pos } : p;
@@ -511,8 +464,7 @@ export function sync() {
       emit('change');
       convertSoon();
     } catch (e) {
-      if (e.status === 403 && state.kid) loseKid();
-      else if (e.status === 403) { const name = spaceName(space); await dropSpace(space); emit('removed', name); }
+      if (e.status === 403) { const name = spaceName(space); await dropSpace(space); emit('removed', name); }
     } finally {
       if (syncing === mine) {
         state.syncing = false; syncing = null; emit('net');
@@ -535,20 +487,18 @@ async function queue(op) {
   flush();
 }
 
-/** While a kid has the phone only their changes go out; the parent's wait until it's back. */
-const mineToSend = (o) => !state.kid || (o.space === state.kid.space && o.as === state.kid.id);
-const countPending = async () => { state.pending = (await outboxAll().catch(() => [])).filter(mineToSend).length; };
+const countPending = async () => { state.pending = (await outboxAll().catch(() => [])).length; };
 /** Where a change's row is kept. */
 const ROWS = { moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes', post: 'posts', reaction: 'reactions' };
 let flushing = null;
 export function flush() {
-  if (!state.token || !state.spaceId || state.lost) return Promise.resolve();
+  if (!state.token || !state.spaceId) return Promise.resolve();
   flushing ??= (async () => {
     const waiting = new Set(); // private spaces whose key isn't here yet
     try {
       let last = 0;
       // Again until nothing new came in: what's queued while a round is on its way isn't in that round's list.
-      for (let ops; (ops = (await outboxAll()).filter((o) => o.seq > last && mineToSend(o))).length;) for (const op of ops) {
+      for (let ops; (ops = (await outboxAll()).filter((o) => o.seq > last)).length;) for (const op of ops) {
         last = op.seq;
         if (waiting.has(op.space)) continue;
         try {
@@ -560,9 +510,11 @@ export function flush() {
           emit('error', `Couldn't save a change: ${e.message}`);
           // For a space that isn't on screen, its saved copy is fetched afresh when it's opened.
           if (op.space !== state.spaceId) await kvDel(`space:${op.space}`).catch(() => {});
-          else if (op.type === 'photoOrder') state.rev = 0;
-          else if (ROWS[op.type]) { delete state[ROWS[op.type]][op.id]; state.rev = 0; }
+          else if (op.type === 'photoOrder') startOver = true;
+          else if (ROWS[op.type]) { delete state[ROWS[op.type]][op.id]; startOver = true; }
         }
+        // Only the kid's copy had this row (see dropKidCopies): fetch it, now it's sent.
+        if (op.moved) { if (op.space === state.spaceId) startOver = true; else await kvDel(`space:${op.space}`).catch(() => {}); }
         await outboxDel(op.seq);
         state.pending = Math.max(0, state.pending - 1);
         const row = ROWS[op.type] && state[ROWS[op.type]][op.id];
@@ -608,17 +560,8 @@ async function send(op) {
   }
 }
 
-/** In a private space the server can't take places out of what a kid gets, so this phone does: they're set aside (and
- *  go back in when the kid saves the moment) and nothing on screen shows them. */
-function hidePlaces(r) {
-  const kid = r.people?.find((p) => p.id === state.meId) || (state.rev ? state.people[state.meId] : null);
-  if (!kid?.kid || kid.can?.includes('map')) return;
-  for (const m of r.moments) if (m.place_name || m.lat != null) { m.aside = { place_name: m.place_name, lat: m.lat, lng: m.lng }; m.place_name = m.lat = m.lng = null; }
-  for (const e of r.edits || []) if (e.changes) { delete e.changes.place_name; delete e.changes.pin; }
-  r.edits = (r.edits || []).filter((e) => e.action !== 'edited' || Object.keys(e.changes || {}).length);
-}
 const momentBody = (m) => ({
-  kind: m.kind, title: m.title, place_name: m.place_name || m.aside?.place_name || null, lat: m.lat ?? m.aside?.lat ?? null, lng: m.lng ?? m.aside?.lng ?? null,
+  kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
   starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
   favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private && !m.parents, parents: !!m.parents, discreet: !!m.discreet,
   postponed: m.kind === 'plan' && !!m.postponed,
@@ -802,7 +745,7 @@ function connectOne(id) {
     if (e.data === 'pong') return;
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.type === 'changed') { if (!here()) newsSoon(); else { if (msg.rev > state.rev) sync(); if (many()) newsSoon(); } }
-    if (msg.type === 'tap') { if (state.kid) return; if (here()) sawTap(id, msg.at); else newsSoon(); emit('tap', { ...msg, space: id }); }
+    if (msg.type === 'tap') { if (here()) sawTap(id, msg.at); else newsSoon(); emit('tap', { ...msg, space: id }); }
   };
   ws.onclose = () => {
     clearInterval(c.ping);
@@ -821,7 +764,7 @@ function sawTap(space, at) { if (at > (Number(tapsAt(space)) || 0)) localStorage
 const fetchingTaps = new Set();
 async function fetchTaps() {
   const space = state.spaceId;
-  if (!space || !state.token || state.kid || fetchingTaps.has(space)) return;
+  if (!space || !state.token || fetchingTaps.has(space)) return;
   fetchingTaps.add(space);
   try {
     const since = tapsAt(space);
@@ -830,7 +773,7 @@ async function fetchTaps() {
     if (r.taps.length) emit('missed', r.taps.map((t) => ({ ...t, space })));
   } catch { /* next time */ } finally { fetchingTaps.delete(space); }
 }
-const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === KID || k === HANDED || k === 'heartmap-kid-lock' || k.startsWith('heartmap-theme:') || k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:') || k.startsWith('heartmap-wall:')) localStorage.removeItem(k); };
+const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:') || k.startsWith('heartmap-wall:')) localStorage.removeItem(k); };
 
 let signingOut = false;
 /** Forgets a space on this device: its copy, key, unsent changes and cached photos. */
@@ -1105,9 +1048,7 @@ async function convert() {
   const key = await spaceKey(space);
   if (!key || (await outboxAll()).some((o) => o.space === space) || state.spaceId !== space || converting) return;
   const base = `/api/spaces/${space}`;
-  // A kid changes over only what they wrote; the rest waits for a grown-up's device.
-  const kid = isKid();
-  const todo = (row) => row && (!kid || (row.written_by || row.person_id || row.author) === state.meId) && !row.deleted && !row.locked && !row.pending && !!row.e2e !== on;
+  const todo = (row) => row && !row.deleted && !row.locked && !row.pending && !!row.e2e !== on;
   const out = (kind, body) => (on ? E.sealRow(key, kind, body) : body);
   let n = 0;
   converting = (async () => {
@@ -1131,7 +1072,7 @@ async function convert() {
       await api('PUT', `${base}/notes/${x.id}`, { ...(await out('note', { kind: x.kind, about: x.about, label: x.label, body: x.body, done: x.done })), reseal: true });
       x.e2e = on;
     }
-    for (const p of Object.values(state.photos).filter((p) => p.stored && !kid && todo(p))) {
+    for (const p of Object.values(state.photos).filter((p) => p.stored && todo(p))) {
       if (n++ >= 40 || state.spaceId !== space) return;
       const get = async (size) => E.openBytes(key, await (await api('GET', photoKey(p.id, size, space), undefined, { raw: true })).arrayBuffer());
       const [full, thumb] = await Promise.all([get('f'), get('t')]);

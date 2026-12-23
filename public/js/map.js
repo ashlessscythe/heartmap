@@ -53,7 +53,7 @@ export async function showMap(root, opts) {
   if (!wrap) return;
   const list = filtered(filter);
   const pins = groupPins(list);
-  const unpinned = S.moments().filter((m) => m.place_name && m.lat == null && S.mayEdit(m));
+  const unpinned = S.moments().filter((m) => m.place_name && m.lat == null);
   const counts = new Map();
   for (const m of list) if (m.place_name) counts.set(m.place_name, (counts.get(m.place_name) || 0) + 1);
   const top = [...counts].sort((a, b) => b[1] - a[1])[0];

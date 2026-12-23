@@ -61,12 +61,11 @@ solo profiles can switch on later without a migration.
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Little things and gift ideas** (`#/person/<id>`, tap someone on Us): little things to remember about each person (coffee order, sizes, allergies, love language; a label plus text) that everyone in the space sees and edits, and a gift ideas jar per person that only its author ever sees. The worker never sends someone else's gift idea, not even as a deletion, pokes only the author's devices for it, leaves it out of other people's exports, and erases it when the author leaves or deletes their data.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
-- **Kids and parents** (`src/kids.js`, `public/js/kids.js`): a person can be a kid (`people.kid`) with parents
-  (`guardians`). Under 13 they have no account: a parent hands them the phone, and every request then carries
-  `X-Heartmap-As`, which the worker answers entirely as the kid (`kidMay` lists what a kid may call; anything else is
-  403). This phone keeps a separate copy for them and a passcode guards the way out. From 13 a parent can invite them on
-  their own phone and the same switches (`people.can`) follow. Moments can be "Parents only" (`moments.parents`), kids can
-  ask for something (`kid_asks`), parents share gift ideas for a kid, and co-parents can't remove each other.
+- **13 and up** (`src/kids.js`, `public/js/kids.js`): `POST /api/account` needs `of_age: true`, which the app sends once
+  someone ticks "I'm 13 or older". A kid is a person others write about (`people.kid`) with parents (`guardians`) who
+  keep the page; they have no account, and a request made as one (`X-Heartmap-As`, apps up to 1.23) gets a 403. From 13,
+  by their birthday, a parent can invite them and they become an ordinary member. Moments can be "Parents only"
+  (`moments.parents`), parents share gift ideas for a kid, and co-parents can't remove each other.
 - **The wall** (`#/wall`, `public/js/wall.js`; only with two or more people): posts with up to 6 photos, comments, one
   reaction each from a set of six, a question of the day (`questions.js`, picked from the day and the space, so every
   phone agrees; others' answers show once yours is in), and On this day. A post can be saved as a moment. Made to end:
@@ -105,7 +104,7 @@ node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
-node test/kids-playtest.mjs           # kids: hand over, switches, asking, parents only, a teen's own phone
+node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
 node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left
 ```

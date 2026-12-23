@@ -54,6 +54,7 @@ await ana.click('[data-act="circle-more"]');
 await ana.click('[data-act="circle-more"]');
 const names = ['Ben', 'Cy', 'Dee', 'Eli'];
 for (const [i, n] of names.entries()) await ana.locator('input[name=other]').nth(i).fill(n);
+await ana.check('input[name=of_age]');
 await ana.click('text=Start our story');
 await ana.waitForSelector('h3:has-text("Invite Eli")');
 ok(await ana.locator('h3:has-text("Invite")').count() === 4, 'a circle of five: Ana sees an invite for each of the other four');
@@ -66,6 +67,7 @@ await shot(ana, 'c01-invites');
 // Someone with Eli's link who isn't Eli: Ana turns them away, and they get nothing
 const fake = await newPhone('Not Eli');
 await fake.goto(`${BASE}/app#/join/${codes.Eli}`);
+await fake.locator('input[name=of_age]').check();
 await fake.click('text=Join as Eli');
 await letIn(fake, ana, { deny: true });
 ok(await fake.locator('#tabs:not([hidden])').count() === 0, 'a device using an invite gets nothing until someone lets it in; turned away, it stays out');
@@ -73,6 +75,7 @@ await fake.context().close();
 for (const [p, n, by] of [[ben, 'Ben', ana], [cy, 'Cy', ben], [dee, 'Dee', ana]]) {
   await p.goto(`${BASE}/app#/join/${codes[n]}`);
   await p.waitForSelector(`text=Join as ${n}`);
+  await p.locator('input[name=of_age]').check();
   await p.click(`text=Join as ${n}`);
   await letIn(p, by);
 }
@@ -102,7 +105,7 @@ await home(ana);
 await ana.click('.fab');
 await ana.fill('#f-title', 'Our anniversary dinner');
 for (const n of ['Cy', 'Dee', 'Eli']) await ana.click(`[data-act="with"]:has-text("${n}")`);
-await ana.check('input[name=private]');
+await ana.check('input[name=sees][value=there]');
 await ana.click('text=Save to our story');
 await sees(ana, 'Only Ana, Ben can see this');
 const privateId = decodeURIComponent(new URL(ana.url()).hash.split('/')[2]);

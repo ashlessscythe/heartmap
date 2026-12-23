@@ -69,10 +69,12 @@ execFileSync('python3', ['-c', 'import zipfile,sys,os\nz=zipfile.ZipFile(sys.arg
 await A.getByText("Who is this for?").waitFor();
 await A.fill('input[name=me]', 'Maya');
 await A.fill('input[name=other]', 'Jordan');
+await A.check('input[name=of_age]');
 await A.click('text=Start our story');
 await A.waitForSelector('.code');
 const code = (await A.textContent('.code')).replace(/-/g, '');
 await B.goto(`${BASE}/app#/join/${code}`);
+await B.check('input[name=of_age]');
 await B.click('text=Join as Jordan');
 // Joining waits until someone in the space lets the device in (matching number)
 await B.waitForSelector('text=Almost in');
@@ -196,6 +198,7 @@ await C.click('[data-act="circle-more"]');
 await C.fill('input[name=me]', 'Sam');
 const others = ['Alex', 'Priya', 'Noor', 'Kai'];
 for (let i = 0; i < others.length; i++) await C.locator('input[name=other]').nth(i).fill(others[i]);
+await C.check('input[name=of_age]');
 await C.click('text=Start our story');
 await C.waitForSelector('[data-tab=us]');
 for (const size of ['iphone']) {

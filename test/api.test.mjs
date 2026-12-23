@@ -63,7 +63,7 @@ function client(env) {
       return { status: r.status, body: type.includes('json') ? await r.json() : await r.arrayBuffer(), r };
     },
     get: (p) => c.req('GET', p), post: (p, d = {}) => c.req('POST', p, d), put: (p, d) => c.req('PUT', p, d), del: (p) => c.req('DELETE', p),
-    async signUp() { const r = await c.post('/api/account', { label: 'Test phone' }); assert.equal(r.status, 201); token = r.body.token; return r.body; },
+    async signUp() { const r = await c.post('/api/account', { label: 'Test phone', of_age: true }); assert.equal(r.status, 201); token = r.body.token; return r.body; },
   };
   return c;
 }
@@ -1035,7 +1035,7 @@ const photoForm = (id, mid, full = jpg(400), thumb = jpg(40), type = 'image/jpeg
 
 test('limits: new accounts are rate limited per network, kept only as a hash', async () => {
   const env = fresh();
-  const make = (ip) => worker.fetch(new Request('https://heartmap.test/api/account', { method: 'POST', body: '{}', headers: { 'cf-connecting-ip': ip } }), env, ctx);
+  const make = (ip) => worker.fetch(new Request('https://heartmap.test/api/account', { method: 'POST', body: '{"of_age":true}', headers: { 'cf-connecting-ip': ip } }), env, ctx);
   await withQuota({ accountsPerHour: 3 }, async () => {
     for (let i = 0; i < 3; i++) assert.equal((await make('203.0.113.9')).status, 201);
     const over = await make('203.0.113.9');
@@ -1787,29 +1787,36 @@ async function withKid() {
 const seen = async (cl, b) => (await cl.get(`${b}/sync?since=0`)).body;
 const mom = (o = {}) => ({ kind: 'date', title: 'Dinner', starts_at: '2026-02-02', with: [], ...o });
 
-test('kids: only a parent can open Heartmap as a kid, and then it answers as the kid', async () => {
-  const { a, m, d, b, theo, t, yael, dan } = await withKid();
-  assert.equal((await as(m, theo).get(`${b}/sync?since=0`)).status, 403, 'not their grandmother');
-  assert.equal((await as(d, theo).get(`${b}/sync?since=0`)).status, 200);
+test('sign-up needs to hear that someone is 13 or older', async () => {
+  const c = client(fresh());
+  const r = await c.post('/api/account', { label: 'An older app' });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /13 and up/);
+  assert.equal((await c.post('/api/account', { of_age: 'no' })).status, 400);
+  assert.equal((await c.post('/api/account', { of_age: true })).status, 201);
+});
+
+test('kids: nothing is answered as a kid, so a phone still handed over on 1.23 gets no further', async () => {
+  const { a, d, m, b, theo, t, yael, dan } = await withKid();
   await a.put(`${b}/moments/moment-01`, mom({ parents: true, with: [yael, dan, theo] }));
-  await a.put(`${b}/moments/moment-02`, mom({ title: 'Zoo' }));
-  await a.put(`${b}/moments/moment-03`, mom({ title: 'Quiet', private: true, with: [yael] }));
-  await a.put(`${b}/notes/giftnote-1`, { kind: 'gift', about: theo, body: 'Telescope' });
-  await a.put(`${b}/notes/giftnote-2`, { kind: 'gift', about: dan, body: 'Watch' });
-  const s = await seen(t, b);
-  assert.deepEqual(s.moments.map((x) => x.title), ['Zoo']);
-  assert.deepEqual([s.notes, s.edits.length, s.requests, s.kids], [[], 1, [], []]);
-  assert.deepEqual(s.people.find((p) => p.id === theo).can, ['wall', 'post', 'log', 'comment', 'map']);
-  assert.equal((await seen(m, b)).people.find((p) => p.id === theo).can, undefined, 'only parents see the switches');
-  // Everything that is for grown-ups.
-  for (const [method, path] of [['GET', '/export'], ['POST', '/import'], ['POST', '/people'], ['POST', '/invite'], ['PATCH', ''], ['POST', '/leave'], ['POST', '/privacy'],
-    ['POST', `/people/${theo}/can`], ['PUT', `/people/${theo}`], ['POST', `/people/${yael}/admin`], ['POST', `/people/${dan}/remove`], ['DELETE', `/people/${theo}`], ['POST', '/requests/x'], ['POST', '/photos/discreet'], ['POST', '/quiet']]) {
-    assert.equal((await a.req(method, b + path, method === 'GET' ? undefined : { can: { delete: true } }, { 'x-heartmap-as': theo })).status, 403, `${method} ${path}`);
+  for (const [method, path] of [['GET', '/sync?since=0'], ['GET', '/export'], ['PUT', '/moments/moment-02'], ['PUT', '/comments/comment-1'], ['PUT', '/posts/post-0001'],
+    ['PUT', '/reactions/moment/moment-01'], ['PUT', '/notes/note-00001'], ['POST', '/tap'], ['GET', '/taps'], ['POST', '/asks'], ['DELETE', '/moments/moment-01'], ['POST', '/leave']]) {
+    const r = await a.req(method, b + path, method === 'GET' ? undefined : mom({ body: 'x', emoji: '❤️' }), { 'x-heartmap-as': theo });
+    assert.equal(r.status, 403, `${method} ${path}`);
+    assert.match(r.body.error, /13 and up/);
   }
+  assert.equal((await as(d, theo).get(`${b}/sync?since=0`)).status, 403);
+  assert.equal((await as(m, theo).get(`${b}/sync?since=0`)).status, 403);
+  // What a parent's 1.23 still offers: the switches and the questions. Taking the phone back works.
+  assert.equal((await a.post(`${b}/people/${theo}/can`, { can: { delete: true } })).status, 410);
+  assert.equal((await a.post(`${b}/asks/x`, { yes: true })).status, 410);
+  assert.equal((await a.post('/api/handed', { on: false })).status, 200);
+  const s = await seen(a, b);
+  assert.deepEqual([s.moments.length, s.asks, s.people.find((p) => p.id === theo).can], [1, undefined, undefined]);
 });
 
 test('kids: "Parents only" is seen by the two parents, and by nobody else, also when edited by an older app', async () => {
-  const { a, m, d, b, t, yael, mum } = await withKid();
+  const { a, m, d, b, yael, mum } = await withKid();
   await titles(m); await titles(d);
   assert.equal((await m.put(`${b}/moments/moment-09`, mom({ parents: true }))).status, 403, 'only a parent can mark one');
   await a.put(`${b}/moments/moment-01`, mom({ parents: true, private: true, with: [yael, mum] }));
@@ -1817,7 +1824,7 @@ test('kids: "Parents only" is seen by the two parents, and by nobody else, also 
   assert.equal((await m.put(`${b}/comments/comment-2`, { moment_id: 'moment-01', body: 'Hm' })).status, 404);
   assert.deepEqual([await titles(m), await titles(d)], [[], []]);
   assert.equal((await seen(d, b)).moments[0].parents, true);
-  assert.deepEqual([(await seen(m, b)).moments, (await seen(m, b)).comments, (await seen(t, b)).moments], [[], [], []], 'being there does not show it');
+  assert.deepEqual([(await seen(m, b)).moments, (await seen(m, b)).comments], [[], []], 'being there does not show it');
   // An app that doesn't know "Parents only" leaves it out: it stays.
   await d.put(`${b}/moments/moment-01`, mom({ title: 'Dinner at Sora' }));
   assert.deepEqual((await seen(m, b)).moments, []);
@@ -1839,71 +1846,36 @@ test('kids: "Parents only" is seen by the two parents, and by nobody else, also 
   assert.deepEqual([(await seen(m, b)).moments.length, (await seen(d, b)).moments.length], [0, 1], 'an import keeps it');
 });
 
-test('kids: the switches decide what a kid can do and see', async () => {
-  const { a, m, b, theo, t } = await withKid();
-  const can = (o) => a.post(`${b}/people/${theo}/can`, { can: o });
-  assert.equal((await m.post(`${b}/people/${theo}/can`, { can: { delete: true } })).status, 403);
-  await a.put(`${b}/moments/moment-01`, mom({ title: 'Zoo', place_name: 'City Zoo', lat: 1, lng: 2 }));
-  // Their own moment, never private; not someone else's.
-  assert.equal((await t.put(`${b}/moments/moment-02`, mom({ title: 'I lost a tooth', private: true, with: [theo] }))).status, 200);
-  assert.equal((await seen(m, b)).moments.find((x) => x.id === 'moment-02').written_by, theo);
-  assert.equal((await t.put(`${b}/moments/moment-01`, mom({ title: 'Mine' }))).status, 403);
-  assert.equal((await t.del(`${b}/moments/moment-02`)).status, 403);
-  await can({ edit: true, map: false });
-  let s = await seen(t, b);
-  assert.deepEqual([s.moments[0].place_name, s.moments[0].lat], [null, null]);
-  await t.put(`${b}/moments/moment-01`, mom({ title: 'Zoo!', place_name: null }));
-  assert.deepEqual([(await seen(a, b)).moments.map((x) => [x.title, x.place_name, x.lat]).sort()], [[['I lost a tooth', null, null], ['Zoo!', 'City Zoo', 1]]]);
-  // The wall.
-  await m.put(`${b}/posts/post-0001`, { photos: 1 });
-  await m.post(`${b}/photos`, wallPhoto('wallpic-01', 'post-0001'));
-  assert.equal((await t.get(`${b}/photos/wallpic-01`)).status, 200);
-  assert.equal((await t.put(`${b}/posts/post-0002`, { body: 'Hi' })).status, 200);
-  await can({ post: false });
-  assert.equal((await t.put(`${b}/posts/post-0003`, { body: 'Hi' })).status, 403);
-  assert.equal((await t.put(`${b}/reactions/post/post-0001`, { emoji: '❤️' })).status, 200);
-  const before = s.view;
-  await can({ wall: false });
-  s = await seen(t, b);
-  assert.deepEqual([s.posts, s.post_photos, s.reactions], [[], [], []]);
-  assert.notEqual(s.view, before, 'the app fetches everything again');
-  assert.equal((await t.get(`${b}/photos/wallpic-01`)).status, 403 + 1);
-  assert.equal((await t.put(`${b}/comments/wcomment-1`, { post_id: 'post-0001', body: 'x' })).status, 403);
-  await can({ comment: false, log: false });
-  assert.equal((await t.put(`${b}/comments/comment-1`, { moment_id: 'moment-01', body: 'x' })).status, 403);
-  assert.equal((await t.post(`${b}/tap`)).status, 403);
-  assert.equal((await t.put(`${b}/moments/moment-03`, mom())).status, 403);
-  // A parent can take down what a kid wrote on the wall; another relative can't.
-  assert.equal((await m.del(`${b}/posts/post-0002`)).status, 403);
-  assert.equal((await a.del(`${b}/posts/post-0002`)).status, 200);
+test('kids: a page is kept by the parents, who still decide about what was written as the kid', async () => {
+  const { env, a, m, b, theo, yael, mum } = await withKid();
+  assert.equal((await m.put(`${b}/people/${theo}`, { name: 'T' })).status, 403);
+  assert.equal((await a.put(`${b}/people/${theo}`, { name: 'Theo B' })).status, 200);
+  // From 1.23, when a kid could write.
+  await a.put(`${b}/moments/moment-01`, mom({ title: 'I lost a tooth' }));
+  await a.put(`${b}/posts/post-0001`, { body: 'Hi' });
+  env.DB.raw.prepare('UPDATE moments SET written_by = ?').run(theo);
+  env.DB.raw.prepare('UPDATE posts SET person_id = ?').run(theo);
+  const s = await seen(m, b);
+  assert.deepEqual([s.moments[0].written_by, s.posts[0].person_id], [theo, theo], 'it stays, for everyone');
+  assert.equal((await a.put(`${b}/moments/moment-01`, mom({ title: 'Lost a tooth' }))).status, 200);
+  assert.equal((await m.del(`${b}/posts/post-0001`)).status, 403);
+  assert.equal((await a.del(`${b}/posts/post-0001`)).status, 200);
+  // Under 13 the page can't turn into someone who writes here.
+  assert.match((await a.post(`${b}/people/${theo}/kid`, { kid: false })).body.error, /13 and up/);
+  await a.put(`${b}/people/${theo}`, { birthday: born(15) });
+  assert.equal((await a.post(`${b}/people/${theo}/kid`, { kid: false })).status, 200);
+  assert.equal((await as(a, theo).put(`${b}/moments/moment-02`, mom())).status, 200, 'a profile on this phone now');
+  assert.equal((await m.post(`${b}/people/${theo}/kid`, { kid: true, parents: [mum] })).status, 403, 'nobody joins the parents that way');
+  assert.equal((await a.post(`${b}/people/${theo}/kid`, { kid: true, parents: [yael] })).status, 200);
+  assert.equal((await a.post(`${b}/people/${mum}/kid`, { kid: true })).status, 400, 'she has joined');
 });
 
-test('kids: asking a parent', async () => {
-  const { a, m, d, b, theo, t } = await withKid();
-  await t.put(`${b}/moments/moment-01`, mom());
-  await titles(a); await titles(d); await titles(m);
-  assert.equal((await t.post(`${b}/asks`, { what: 'delete', target: 'moment-01' })).status, 200);
-  await t.post(`${b}/asks`, { what: 'delete', target: 'moment-01' });
-  await t.post(`${b}/asks`, { what: 'can', target: 'edit' });
-  assert.equal((await titles(d)).length, 2);
-  assert.deepEqual([await titles(m), (await seen(m, b)).asks], [[], []]);
-  const asks = (await seen(d, b)).asks;
-  assert.deepEqual(asks.map((x) => [x.kid, x.what]), [[theo, 'delete'], [theo, 'can']]);
-  assert.equal((await t.post(`${b}/asks/${asks[0].id}`, { yes: true })).status, 403);
-  assert.equal((await m.post(`${b}/asks/${asks[0].id}`, { yes: true })).status, 403);
-  assert.equal((await d.post(`${b}/asks/${asks[0].id}`, { yes: true })).status, 200);
-  assert.equal((await a.post(`${b}/asks/${asks[1].id}`, { yes: true })).status, 200);
-  const s = await seen(t, b);
-  assert.deepEqual([s.moments.length, s.asks, s.people.find((p) => p.id === theo).can.includes('edit')], [0, [], true]);
-});
-
-test('kids: parents share gift ideas for their kid; a kid\'s own stay the kid\'s', async () => {
-  const { a, m, d, b, theo, t, dan } = await withKid();
+test('kids: parents share gift ideas for their kid', async () => {
+  const { a, m, d, b, theo, dan } = await withKid();
   await a.put(`${b}/notes/giftnote-1`, { kind: 'gift', about: theo, body: 'Telescope' });
   await m.put(`${b}/notes/giftnote-2`, { kind: 'gift', about: theo, body: 'Scarf' });
-  await t.put(`${b}/notes/giftnote-3`, { kind: 'gift', about: dan, body: 'A drawing' });
   const gifts = async (cl) => (await seen(cl, b)).notes.map((n) => n.body);
-  assert.deepEqual([await gifts(a), await gifts(d), await gifts(m), await gifts(t)], [['Telescope'], ['Telescope'], ['Scarf'], ['A drawing']]);
+  assert.deepEqual([await gifts(a), await gifts(d), await gifts(m)], [['Telescope'], ['Telescope'], ['Scarf']]);
   assert.equal((await d.put(`${b}/notes/giftnote-1`, { kind: 'gift', about: theo, body: 'Telescope', done: true })).status, 200);
   assert.equal((await m.del(`${b}/notes/giftnote-1`)).body.rev, null);
   // Someone who steps down loses the list; the last parent can't.
@@ -1913,47 +1885,86 @@ test('kids: parents share gift ideas for their kid; a kid\'s own stay the kid\'s
   assert.equal((await a.post(`${b}/people/${theo}/parents`, { person: (await seen(a, b)).people.find((p) => p.display_name === 'Yael').id, on: false })).status, 400);
 });
 
-test('kids: from 13, with a birthday, a kid joins on their own phone and the same rules follow', async () => {
-  const { env, a, m, d, b, space, theo, t, dan, yael } = await withKid();
-  assert.match((await a.post(`${b}/invite`, { person: theo })).body.error, /from age 13/);
+test('kids: from 13, with a birthday, they join as a member like anyone else', async () => {
+  const { env, a, m, d, b, theo, dan, yael } = await withKid();
+  assert.match((await a.post(`${b}/invite`, { person: theo })).body.error, /13 and up/);
   await a.put(`${b}/people/${theo}`, { birthday: '01-01' });
   assert.match((await a.post(`${b}/invite`, { person: theo })).body.error, /with the year/);
-  assert.equal((await m.put(`${b}/people/${theo}`, { birthday: born(14) })).status, 403, 'only parents keep a kid\'s page');
   await a.put(`${b}/people/${theo}`, { birthday: born(14) });
   assert.equal((await m.post(`${b}/invite`, { person: theo })).status, 403);
-  await t.put(`${b}/moments/moment-01`, mom({ title: 'From before' }));
+  await a.put(`${b}/moments/moment-01`, mom({ title: 'Parents', parents: true, with: [theo] }));
+  await a.put(`${b}/moments/moment-02`, mom({ title: 'Zoo' }));
+  await a.put(`${b}/notes/giftnote-1`, { kind: 'gift', about: theo, body: 'Telescope' });
   const { code } = (await a.post(`${b}/invite`, { person: theo })).body;
   const k = client(env); await k.signUp();
   const ask = (await k.post(`/api/invites/${code}/accept`)).body;
   assert.equal((await m.post(`${b}/requests/${ask.request}`, { approve: true })).status, 403);
   assert.deepEqual((await seen(m, b)).requests, []);
+  // A birthday put right in the meantime counts.
+  await a.put(`${b}/people/${theo}`, { birthday: born(12) });
+  assert.equal((await d.post(`${b}/requests/${ask.request}`, { approve: true })).status, 400);
+  await a.put(`${b}/people/${theo}`, { birthday: born(14) });
   assert.equal((await d.post(`${b}/requests/${ask.request}`, { approve: true })).status, 200);
-  assert.equal((await t.get(`${b}/sync?since=0`)).status, 403, 'no longer on a parent\'s phone');
   const s = await seen(k, b);
-  assert.deepEqual([s.moments[0].title, s.moments[0].written_by, s.space.votes], ['From before', theo, []]);
-  assert.equal((await k.get(`${b}/export`)).status, 403);
-  assert.equal((await k.post(`${b}/people/${theo}/can`, { can: { delete: true } })).status, 403);
-  assert.equal((await k.put(`${b}/people/${theo}`, { name: 'T', birthday: born(30), relation: 'Boss' })).status, 200);
-  const p = (await seen(a, b)).people.find((x) => x.id === theo);
-  assert.deepEqual([p.display_name, p.relation, p.birth_year], ['T', 'Kid', Number(born(14).slice(0, 4))]);
-  // Neither parent removes the other, whoever runs the space; a parent can remove the kid, a relative can't.
-  assert.equal((await a.post(`${b}/people/${dan}/remove`)).status, 403);
-  assert.equal((await m.post(`${b}/people/${theo}/remove`)).status, 403);
-  // Making Private needs the grown-ups only.
-  for (const c of [a, m, d]) await c.post(`${b}/privacy`, { want: 'on' });
-  assert.equal((await seen(a, b)).space.e2e_ready, 'on');
-  // Grown up: the rules go.
-  assert.equal((await a.post(`${b}/people/${theo}/kid`, { kid: false })).status, 200);
+  assert.deepEqual([s.moments.map((x) => x.title), s.notes, s.view, s.people.find((p) => p.id === theo).kid], [['Zoo'], [], '', undefined]);
   assert.equal((await k.get(`${b}/export`)).status, 200);
-  assert.equal((await m.post(`${b}/people/${theo}/kid`, { kid: true })).status, 403, 'someone who joined: only whoever runs the space');
-  assert.equal((await m.post(`${b}/people/${yael}/kid`, { kid: true })).status, 403);
-  assert.ok(space);
+  assert.equal((await k.put(`${b}/moments/moment-02`, mom({ title: 'Zoo!' }))).status, 200);
+  // Their parents still share what they shared, still can't remove each other, and nobody else gets in on it.
+  assert.deepEqual((await seen(d, b)).moments.map((x) => x.title).sort(), ['Parents', 'Zoo!']);
+  assert.deepEqual((await seen(d, b)).notes.map((n) => n.body), ['Telescope']);
+  assert.deepEqual((await seen(m, b)).moments.map((x) => x.title), ['Zoo!']);
+  assert.deepEqual((await seen(m, b)).people.find((p) => p.id === theo).parents, [yael, dan]);
+  assert.equal((await a.post(`${b}/people/${dan}/remove`)).status, 403);
+  assert.equal((await a.post(`${b}/people/${theo}/kid`, { kid: true })).status, 400);
+  assert.equal((await d.post(`${b}/people/${theo}/parents`, { person: (await seen(m, b)).people.find((p) => p.display_name === 'Mum').id, on: true })).status, 400, 'no new parents for a member');
+  // Making it Private needs everyone who joined.
+  for (const c of [a, m, d]) await c.post(`${b}/privacy`, { want: 'on' });
+  assert.notEqual((await seen(a, b)).space.e2e_ready, 'on');
+  await k.post(`${b}/privacy`, { want: 'on' });
+  assert.equal((await seen(a, b)).space.e2e_ready, 'on');
+  // Stepping down still works.
+  assert.equal((await d.post(`${b}/people/${theo}/parents`, { person: dan, on: false })).status, 200);
+  assert.deepEqual((await seen(d, b)).moments.map((x) => x.title), ['Zoo!']);
+});
+
+test('nobody known to be under 13 is invited or let in', async () => {
+  const { env, a, b } = await withKid();
+  const zed = (await a.post(`${b}/people`, { name: 'Zed' })).body.id;
+  const { code } = (await a.post(`${b}/invite`, { person: zed })).body;
+  await a.put(`${b}/people/${zed}`, { birthday: born(9) });
+  assert.match((await a.post(`${b}/invite`, { person: zed })).body.error, /13 and up/);
+  const k = client(env); await k.signUp();
+  const ask = (await k.post(`/api/invites/${code}/accept`)).body;
+  if (ask.request) assert.equal((await a.post(`${b}/requests/${ask.request}`, { approve: true })).status, 400);
+});
+
+test('kids: a database from 1.23 comes over with everything in it', async () => {
+  const { env, a, m, d, b, theo, dan } = await withKid();
+  await a.put(`${b}/moments/moment-01`, mom({ parents: true }));
+  await a.put(`${b}/moments/moment-02`, mom({ title: 'Zoo' }));
+  const raw = env.DB.raw;
+  const zoe = (await a.post(`${b}/people`, { name: 'Zoe', kid: true, birthday: born(15) })).body.id;
+  const { code } = (await a.post(`${b}/invite`, { person: zoe })).body;
+  const k = client(env); await k.signUp();
+  await join(k, code, a, b.split('/').pop());
+  raw.exec("CREATE TABLE kid_asks (id TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, kid_id TEXT NOT NULL, what TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kid_id, what, target))");
+  raw.exec("UPDATE people SET kid = 1, can = 'log' WHERE display_name IN ('Zoe', 'Theo'); UPDATE devices SET handed = 1; UPDATE config SET v = '20' WHERE k = 'schema_version'");
+  raw.prepare("UPDATE moments SET written_by = ? WHERE id = 'moment-02'").run(theo);
+  resetSchemaCache();
+  const s = await seen(a, b);
+  assert.deepEqual([s.moments.length, s.people.find((p) => p.id === zoe).kid, s.people.find((p) => p.id === theo).kid, s.kids], [2, undefined, true, [theo]]);
+  assert.deepEqual((await seen(k, b)).moments.map((x) => x.title), ['Zoo']);
+  assert.deepEqual([(await seen(m, b)).moments.length, (await seen(d, b)).moments.length], [1, 2]);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM devices WHERE handed = 1').get().n, 0);
+  assert.ok(dan);
 });
 
 test('kids: removing one with everything they wrote, and a parent deleting their own data', async () => {
-  const { a, m, d, b, theo, t } = await withKid();
-  await t.put(`${b}/moments/moment-01`, mom());
-  await t.put(`${b}/posts/post-0001`, { body: 'Hi' });
+  const { env, a, m, d, b, theo } = await withKid();
+  await a.put(`${b}/moments/moment-01`, mom());
+  await a.put(`${b}/posts/post-0001`, { body: 'Hi' });
+  env.DB.raw.prepare('UPDATE moments SET written_by = ?').run(theo);
+  env.DB.raw.prepare('UPDATE posts SET person_id = ?').run(theo);
   await a.del('/api/me');
   let s = await seen(d, b);
   assert.deepEqual([s.people.some((p) => p.id === theo), s.posts.length], [true, 1], 'Theo has another parent here');
@@ -1963,16 +1974,11 @@ test('kids: removing one with everything they wrote, and a parent deleting their
   assert.deepEqual([s.people.some((p) => p.id === theo), s.posts, s.moments], [false, [], []]);
 });
 
-test('kids: a phone handed to a kid shows no notifications until it is back', async () => {
-  const { a, m, env, b } = await withKid();
+test('kids: a phone left handed over on 1.23 gets its notifications', async () => {
+  const { a, env, b } = await withKid();
   const sent = [];
   await a.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
-  const push = async (id) => notify(env, [(await a.get('/api/me')).body.account], { id, space_id: b.split('/').pop(), kind: 'tap', title: 'x' }, async (u) => { sent.push(u); return new Response('', { status: 201 }); });
   await a.post('/api/handed', { on: true });
-  await push('n1');
-  assert.equal(sent.length, 0);
-  await a.post('/api/handed', { on: false });
-  await push('n2');
+  await notify(env, [(await a.get('/api/me')).body.account], { id: 'n1', space_id: b.split('/').pop(), kind: 'tap', title: 'x' }, async (u) => { sent.push(u); return new Response('', { status: 201 }); });
   assert.equal(sent.length, 1);
-  assert.ok(m);
 });

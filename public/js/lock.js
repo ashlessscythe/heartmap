@@ -4,11 +4,12 @@
 // In the iPhone app, Face ID (or Touch ID) is its own switch under Us › Face ID lock: iOS's own LocalAuthentication
 // answers yes or no (HeartmapNative.biometric). With a Heartmap passcode set, that passcode is the fallback; without
 // one, the iPhone's own passcode is. Either one, or both, locks the app.
-// A phone handed to a kid needs a way back only a parent has: the Heartmap passcode, or, where none is set, a parents'
-// passcode made the first time (KID_KEY). It locks nothing else.
+// Up to 1.23 a phone could be handed to a kid, and only a passcode took it back. Heartmap is 13 and up now, so an app
+// that updates while a kid has the phone asks for that passcode once more before it shows what's the parent's.
 
 const KEY = 'heartmap-lock';
-const KID_KEY = 'heartmap-kid-lock';
+const KID_KEY = 'heartmap-kid-lock'; // the parents' passcode, made where no Heartmap one was set
+const WITH_KID = 'heartmap-kid';
 const BIO = 'heartmap-lock-bio';
 const AWAY = 60e3;
 const te = new TextEncoder();
@@ -21,14 +22,10 @@ async function derive(code, salt, iter) {
 const saved = (key = KEY) => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } };
 
 export const lockOn = () => !!saved();
-/** Which passcode takes the phone back from a kid, or null when none is set yet. */
-const backKey = () => (saved(KEY) ? KEY : saved(KID_KEY) ? KID_KEY : null);
-export const canHandOver = () => !!backKey();
-export const setKidLock = (code) => setLock(code, KID_KEY);
-export async function setLock(code, key = KEY) {
+export async function setLock(code) {
   // New passcodes get 600,000 rounds (OWASP's PBKDF2-SHA256 figure); one saved earlier keeps its own count, checked as saved.
   const salt = hex(crypto.getRandomValues(new Uint8Array(16))), iter = 600000;
-  localStorage.setItem(key, JSON.stringify({ salt, iter, hash: await derive(code, salt, iter) }));
+  localStorage.setItem(KEY, JSON.stringify({ salt, iter, hash: await derive(code, salt, iter) }));
 }
 export async function checkLock(code, key = KEY) {
   const s = saved(key);
@@ -64,15 +61,18 @@ export async function setBio(on) {
   return true;
 }
 
+/** This phone was with a kid when the app updated, and no parent has unlocked it since. */
+export const withKid = () => !!localStorage.getItem(WITH_KID);
+export const kidDone = () => { for (const k of [WITH_KID, KID_KEY, 'heartmap-handed']) localStorage.removeItem(k); };
+
 let shown = false, hiddenAt = 0, misses = 0, waitUntil = 0;
 
 /** Shows the lock screen if a passcode or Face ID is on; resolves once it's unlocked. */
-/** With `handBack` it guards the way out of a kid's view instead (cancelable, whatever locks the app itself). */
+/** With `handBack` it asks for the passcode that takes the phone back from a kid (see withKid). */
 export function lockScreen({ onForgot, cancelable = false, title = '', handBack = false } = {}) {
-  if (!handBack && !lockActive()) return Promise.resolve(true);
-  const key = handBack ? backKey() : KEY;
-  if (handBack && !key) return Promise.resolve(true);
-  const code = handBack || lockOn(), bio = bioOn(), name = bioName() || 'Face ID';
+  const key = handBack && !lockOn() && saved(KID_KEY) ? KID_KEY : KEY;
+  if (key === KEY && !lockActive()) return Promise.resolve(true);
+  const code = key === KID_KEY || lockOn(), bio = bioOn(), name = bioName() || 'Face ID';
   if (shown) return Promise.resolve(false);
   shown = true;
   return new Promise((done) => {
@@ -81,14 +81,14 @@ export function lockScreen({ onForgot, cancelable = false, title = '', handBack 
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-label', 'Heartmap is locked');
     el.innerHTML = `<form class="lock-box">
-        <h1 class="wordmark" style="font-size:34px">heartmap</h1>${title ? `<p style="text-align:center;font-weight:700">${title}</p>` : ''}
+        <h1 class="wordmark" style="font-size:34px">heartmap</h1>${handBack ? '<p style="text-align:center;font-weight:700">Give the phone to a parent</p><p class="small muted" style="text-align:center">Heartmap is for ages 13 and up now, so it no longer opens for kids.</p>' : title ? `<p style="text-align:center;font-weight:700">${title}</p>` : ''}
         ${code ? `<label class="f" style="text-align:center">${key === KID_KEY ? 'Parents\u2019 passcode' : 'Passcode'}<input type="password" name="code" inputmode="numeric" autocomplete="current-password" maxlength="32" required
           style="font-size:26px;letter-spacing:0.3em;text-align:center"></label>` : ''}
         <p class="err" role="alert"></p>
         ${code ? '<button class="btn primary block">Unlock</button>' : ''}
         ${bio ? `<button type="button" class="btn ${code ? 'ghost' : 'primary'} block" data-bio>${code ? 'Use' : 'Unlock with'} ${name}</button>` : ''}
         ${cancelable ? '<button type="button" class="btn quiet" data-cancel>Cancel</button>' : ''}
-        ${cancelable && !handBack ? '' : code ? '<button type="button" class="btn quiet" data-forgot>Forgot it?</button>' : ''}
+        ${cancelable ? '' : code ? '<button type="button" class="btn quiet" data-forgot>Forgot it?</button>' : ''}
       </form>`;
     document.body.append(el);
     document.body.style.overflow = 'hidden';
@@ -101,7 +101,7 @@ export function lockScreen({ onForgot, cancelable = false, title = '', handBack 
     const scan = async () => {
       if (scanning) return;
       scanning = true;
-      const r = await (handBack ? native().verify(title, { devicePasscode: false }) : verifyBio(title || 'Unlock Heartmap'));
+      const r = await native().verify(title || 'Unlock Heartmap', { devicePasscode: !code });
       scanning = false;
       if (r?.ok || (!code && r?.reason === 'unavailable')) unlock();
       else if (input && el.isConnected) input.focus();
@@ -137,6 +137,6 @@ export function watchLock(opts) {
     if (document.visibilityState === 'hidden') { if (!shown) hiddenAt = Date.now(); return; }
     const away = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = 0;
-    if (away > AWAY && lockActive() && !opts.off?.()) initBio().finally(() => lockScreen(opts));
+    if (away > AWAY && lockActive()) initBio().finally(() => lockScreen(opts));
   });
 }

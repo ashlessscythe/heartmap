@@ -102,11 +102,6 @@ CREATE INDEX IF NOT EXISTS reports_space ON reports(space_id);
 CREATE TABLE IF NOT EXISTS guardians (kid_id TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (kid_id, person_id));
 CREATE INDEX IF NOT EXISTS guardians_person ON guardians(person_id);
--- What a kid asked a parent for: to delete a moment (what 'delete', target its id) or to be allowed something (what
--- 'can', target the switch). Gone once answered.
-CREATE TABLE IF NOT EXISTS kid_asks (id TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, kid_id TEXT NOT NULL, what TEXT NOT NULL, target TEXT NOT NULL,
-  at INTEGER NOT NULL, PRIMARY KEY (kid_id, what, target));
-CREATE INDEX IF NOT EXISTS kid_asks_space ON kid_asks(space_id);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -180,13 +175,20 @@ export const MIGRATIONS = [
   'CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id)',
   // 1 when this person wants no notifications from this space.
   'ALTER TABLE people ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0',
-  // Kids: kid = 1 is someone whose parents (guardians) choose what they can do; can lists what is on (see kids.js).
+  // Kids: kid = 1 is someone whose page their parents (guardians) keep; they have no account (see kids.js). can held
+  // what they were allowed to do while kids could use the app (up to 1.23), and is no longer read.
   'ALTER TABLE people ADD COLUMN kid INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE people ADD COLUMN can TEXT',
   // "Parents only": seen by whoever wrote it and the people they share a kid with, whoever was there.
   'ALTER TABLE moments ADD COLUMN parents INTEGER NOT NULL DEFAULT 0',
   // A gift idea for a kid, by one of their parents: the other parents see it too.
   'ALTER TABLE notes ADD COLUMN shared INTEGER NOT NULL DEFAULT 0',
-  // 1 while this device is handed to a kid: it shows no notifications.
+  // Was 1 while a device was handed to a kid (apps up to 1.23); no longer read.
   'ALTER TABLE devices ADD COLUMN handed INTEGER NOT NULL DEFAULT 0',
+  // Heartmap became 13 and up: a kid who had joined is a member like anyone else, the rest never use the app, and
+  // what kids asked their parents for is gone. What was written stays.
+  'UPDATE people SET kid = 0 WHERE kid = 1 AND account_id IS NOT NULL',
+  'UPDATE people SET can = NULL WHERE can IS NOT NULL',
+  'UPDATE devices SET handed = 0 WHERE handed = 1',
+  'DROP TABLE IF EXISTS kid_asks',
 ];
