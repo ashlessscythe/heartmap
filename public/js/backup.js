@@ -19,30 +19,31 @@ const native = () => globalThis.HeartmapNative?.backup;
 export const available = () => !!native();
 export const canPick = () => !!native()?.folder;
 /** Where backups go, for the card: the chosen folder's name, or the app's own folder. */
-export const folderLabel = (s = settings()) => (s.folder ? `${s.folder} (the folder you chose in Files)` : native()?.label || 'Files');
+export const folderLabel = (s = settings()) => (s.folder ? s.folderPath || s.folder : native()?.label || 'Files');
 
 /** Shows the Files picker. Resolves the settings with the new folder, or null if the picker was closed. */
 export async function pickFolder() {
   const r = await native().folder.pick();
-  return r ? saveSettings({ folder: r.name, warning: null }) : null;
+  return r ? saveSettings({ folder: r.name, folderPath: r.path, warning: null, results: null }) : null;
 }
 /** Back to the app's own folder. */
 export async function useAppFolder() {
   await native()?.folder?.clear().catch(() => {});
-  return saveSettings({ folder: null, warning: null });
+  return saveSettings({ folder: null, folderPath: null, warning: null, results: null });
 }
 /** Keeps the folder name on the card in step with iOS (the folder may have been renamed or deleted). */
 export async function checkFolder() {
   const f = native()?.folder;
   if (!f) return settings();
-  const name = await f.info().catch(() => null);
-  return name === settings().folder ? settings() : saveSettings({ folder: name });
+  const r = await f.info().catch(() => null);
+  const s = settings();
+  return (r?.name || null) === s.folder && (r?.path || null) === (s.folderPath || null) ? s : saveSettings({ folder: r?.name || null, folderPath: r?.path || null });
 }
 
 export function settings() {
   let s = null;
   try { s = JSON.parse(localStorage.getItem(KEY)); } catch { /* bad value */ }
-  return { every: 'off', keep: 5, last: 0, error: null, folder: null, warning: null, ...(s && typeof s === 'object' ? s : {}) };
+  return { every: 'off', keep: 5, last: 0, error: null, folder: null, folderPath: null, warning: null, results: null, ...(s && typeof s === 'object' ? s : {}) };
 }
 export function saveSettings(patch) {
   const s = { ...settings(), ...patch };
@@ -95,47 +96,77 @@ export async function* zipParts(json, photo, stats = {}, chunk = 2e6) {
 }
 
 let running = null;
-/** Makes a backup now. Resolves the settings after it, with `error` set if it failed. */
-export function backUp() {
+/** While a backup runs: { done, total } spaces, for the card. */
+export let progress = null;
+/**
+ * Makes a backup now: one zip per space. Each space is tried on its own, so one that fails doesn't stop the rest; a
+ * space that can't be saved to the chosen folder is saved to the app's own folder instead. Resolves the settings
+ * after it: `results` says, per space, where it went or why it failed; `error` is set only if nothing was saved.
+ */
+export function backUp(onProgress = () => {}) {
   if (running) return running;
   running = (async () => {
     const n = native();
     try {
       if (!n) throw new Error('Automatic backups need the Heartmap app.');
       if (!S.state.spaceId) throw new Error('Nothing to back up yet.');
+      await n.holdOn?.().catch(() => {});
       const at = new Date(), total = { photos: 0, missing: 0 };
-      let where = settings().folder && n.folder ? 'picked' : 'app', warning = null;
-      const spaces = S.many() ? S.state.spaces.slice() : [{ id: S.state.spaceId }];
+      const chosen = settings().folder && n.folder ? 'picked' : 'app';
+      const spaces = S.many() ? S.state.spaces.slice() : [{ id: S.state.spaceId, name: S.spaceName?.() || '' }];
+      const results = [], used = new Set();
+      progress = { done: 0, total: spaces.length }; onProgress(progress);
       for (const space of spaces) {
         const base = `/api/spaces/${space.id}`;
-        const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
-        const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
         const name = fileName(at, spaces.length > 1 ? space : null);
-        let stats = {};
-        try { await n.write(name, zipParts(json, photo, stats), where); }
-        catch (e) {
-          if (where !== 'picked') throw e;
-          // The chosen folder is gone or out of reach (an unplugged drive, iCloud signed out): keep the backup anyway.
-          warning = `Couldn't save to ${settings().folder} (${e?.message || 'unknown error'}), so this backup went to ${native().label}. Choose the folder again if it moved.`;
-          where = 'app'; stats = {};
-          await n.write(name, zipParts(json, photo, stats), where);
-        }
-        total.photos += stats.photos; total.missing += stats.missing;
+        const r = { space: space.name || '', where: chosen };
+        try {
+          const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
+          const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
+          let stats = {};
+          try { await n.write(name, zipParts(json, photo, stats), chosen); }
+          catch (e) {
+            if (chosen !== 'picked') throw e;
+            // The chosen folder is out of reach (moved, iCloud signed out, a drive unplugged): keep this backup anyway.
+            r.where = 'app'; r.note = e?.message || 'unknown error'; stats = {};
+            await n.write(name, zipParts(json, photo, stats), 'app');
+          }
+          total.photos += stats.photos; total.missing += stats.missing;
+          used.add(r.where);
+        } catch (e) { r.where = null; r.error = e?.message || 'failed'; }
+        results.push(r);
+        progress = { done: results.length, total: spaces.length }; onProgress(progress);
       }
       const s = settings();
-      for (const old of toPrune(await n.list(where).catch(() => []), s.keep)) await n.remove(old, where).catch(() => {});
-      return saveSettings({ last: Date.now(), error: null, warning, photos: total.photos, missing: total.missing });
+      for (const where of used) for (const old of toPrune(await n.list(where).catch(() => []), s.keep)) await n.remove(old, where).catch(() => {});
+      const moved = results.filter((r) => r.where === 'app' && chosen === 'picked');
+      const failed = results.filter((r) => !r.where);
+      const warning = moved.length ? `Couldn't save ${moved.length === results.length ? 'this backup' : `${moved.length} of ${results.length} spaces`} to ${s.folderPath || s.folder} (${moved[0].note}), so ${moved.length === 1 ? 'it' : 'they'} went to ${n.label}. Choose the folder again if it moved.` : null;
+      if (failed.length === results.length) return saveSettings({ error: failed[0].error, results });
+      return saveSettings({ last: Date.now(), error: null, warning, results, photos: total.photos, missing: total.missing });
     } catch (e) {
       return saveSettings({ error: e?.message || 'The backup failed.' });
-    } finally { running = null; }
+    } finally {
+      running = null; progress = null;
+      await n?.letGo?.().catch(() => {});
+    }
   })();
   return running;
 }
 
+/** One line for the card about the last backup's spaces, or '' when there was just one and it went where expected. */
+export function resultLine(s = settings()) {
+  const r = s.results || [];
+  if (r.length < 2 && !r.some((x) => !x.where)) return '';
+  const ok = r.filter((x) => x.where).length;
+  const failed = r.filter((x) => !x.where);
+  return `${ok} of ${r.length} spaces saved.${failed.length ? ` Not saved: ${failed.map((x) => `${x.space || 'a space'} (${x.error})`).join(', ')}.` : ''}`;
+}
+
 /** Backs up if one is due and the app is signed in and online. Resolves true if it made one. */
-export async function backUpIfDue() {
+export async function backUpIfDue(onProgress) {
   if (!available() || running || !S.state.token || !S.state.spaceId || !navigator.onLine || !due()) return false;
-  const s = await backUp();
+  const s = await backUp(onProgress);
   return !s.error;
 }
 
@@ -144,7 +175,7 @@ let watching = false;
 export function watch(after = () => {}) {
   if (watching || !available()) return;
   watching = true;
-  const check = () => backUpIfDue().then((made) => { if (made) after(); }).catch(() => {});
+  const check = () => backUpIfDue(after).then((made) => { if (made) after(); }).catch(() => {});
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(check, 3000); });
   setInterval(check, 3600e3);
   checkFolder().catch(() => {}).finally(() => { after(); check(); });

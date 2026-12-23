@@ -141,7 +141,7 @@ test('backups can go to a folder picked in Files, and the plugin for it is built
   assert.match(read(here, 'ios', 'App', 'App', 'KeychainPlugin.swift'), /registerPluginInstance\(BackupFolderPlugin\(\)\)/);
   const swift = read(here, 'ios', 'App', 'App', 'BackupFolderPlugin.swift');
   assert.match(swift, /jsName = "BackupFolder"/);
-  for (const m of ['pick', 'info', 'clear', 'write', 'finish', 'abort', 'list', 'remove']) assert.match(swift, new RegExp(`@objc func ${m}\\(`), m);
+  for (const m of ['pick', 'info', 'clear', 'write', 'finish', 'abort', 'list', 'remove', 'holdOn', 'letGo']) assert.match(swift, new RegExp(`@objc func ${m}\\(`), m);
   const entry = read(here, 'native-entry.js');
   assert.match(entry, /registerPlugin\('BackupFolder'\)/);
 });

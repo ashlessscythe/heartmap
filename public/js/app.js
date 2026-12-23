@@ -1140,6 +1140,7 @@ function backupCard() {
     ${B.canPick() ? `<div class="chips"><button class="btn ghost" data-act="backup-folder">${b.folder ? 'Choose another folder' : 'Choose a folder'}</button>${b.folder ? '<button class="btn quiet" data-act="backup-app-folder">Use On My iPhone › Heartmap</button>' : ''}</div>
     <p class="small muted">Any folder in Files works, iCloud Drive included, so backups can live off this phone.</p>` : ''}
     ${b.warning && !b.error ? `<p class="small">${esc(b.warning)}</p>` : ''}
+    ${B.progress ? `<p class="small">Backing up… ${B.progress.done} of ${B.progress.total} ${B.progress.total === 1 ? 'space' : 'spaces'} done.</p>` : B.resultLine(b) ? `<p class="small muted">${esc(B.resultLine(b))}</p>` : ''}
     <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}${b.photos != null ? `, with ${plural(b.photos, 'photo')}` : ''}.${b.missing ? ` ${plural(b.missing, 'photo')} couldn't be fetched and ${b.missing === 1 ? 'was' : 'were'} left out.` : ''}` : 'No backup yet.'}</p>
     <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
   </div>`;
@@ -2247,7 +2248,7 @@ document.addEventListener('click', async (e) => {
     case 'backup-app-folder': await B.useAppFolder(); toast('Backups will go to On My iPhone › Heartmap'); refreshBackupCard(); break;
     case 'backup-now': {
       el.disabled = true;
-      const b = await B.backUp();
+      const b = await B.backUp(refreshBackupCard);
       toast(b.error ? b.error : 'Backed up ♥');
       el.disabled = false;
       refreshBackupCard();
@@ -2314,7 +2315,7 @@ document.addEventListener('change', async (e) => {
     el.value = '';
   } else if (act === 'backup-every' || act === 'backup-keep') {
     B.saveSettings(act === 'backup-every' ? { every: el.value } : { keep: Number(el.value) || 5 });
-    if (act === 'backup-every' && el.value !== 'off') { B.watch(refreshBackupCard); await B.backUpIfDue(); toast(`Backups on. Find them in ${B.folderLabel()}.`, 4000); }
+    if (act === 'backup-every' && el.value !== 'off') { B.watch(refreshBackupCard); await B.backUpIfDue(refreshBackupCard); toast(`Backups on. Find them in ${B.folderLabel()}.`, 4000); }
     refreshBackupCard();
   } else if (act === 'widget-words') {
     W.setWords(el.checked);

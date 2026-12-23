@@ -116,11 +116,14 @@ const backup = {
     }
   },
   list: (where = 'app') => target(where).list(),
+  /** Asks iOS for time to finish if the app is closed while a backup runs. */
+  holdOn: () => (Capacitor.getPlatform() === 'ios' ? BackupFolder.holdOn() : Promise.resolve()),
+  letGo: () => (Capacitor.getPlatform() === 'ios' ? BackupFolder.letGo() : Promise.resolve()),
   remove: (name, where = 'app') => target(where).remove(name),
   /** The folder chosen in Files: { name } (null if none). pick() shows the picker; resolves { name } or null. */
   folder: Capacitor.getPlatform() === 'ios' ? {
-    info: async () => (await BackupFolder.info()).name || null,
-    pick: async () => { const r = await BackupFolder.pick(); return r.cancelled ? null : { name: r.name }; },
+    info: async () => { const r = await BackupFolder.info(); return r.name ? { name: r.name, path: r.path || r.name } : null; },
+    pick: async () => { const r = await BackupFolder.pick(); return r.cancelled ? null : { name: r.name, path: r.path || r.name }; },
     clear: () => BackupFolder.clear(),
   } : null,
 };
