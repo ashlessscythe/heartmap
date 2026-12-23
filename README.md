@@ -84,7 +84,10 @@ solo profiles can switch on later without a migration.
   and comments come as `post_photos` and `post_comments`, which older apps ignore.
 - **Profile pictures** (`public/js/picture.js`): dragged and zoomed into a circle, then stored as a photo with a
   `person_id`, one per person and space. Only you set yours; for someone who doesn't use Heartmap, whoever added them does
-  (`people.added_by`; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they come as `person_photos`.
+  (`people.added_by`; for a kid the parents too; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they
+  come as `person_photos`. Yours is the same in all your spaces: the phone copies it to those without it (`bringPicture`
+  in `store.js`), except where `people.picture_own` says that space has its own or none. An admin can hide one
+  (`people.picture_hidden`): then only its owner is sent it.
 - **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device. Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.

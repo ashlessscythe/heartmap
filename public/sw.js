@@ -1,7 +1,7 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v29';
+const VERSION = 'heartmap-v30';
 const SHELL = [
   '/app', '/', '/welcome/go.js', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
   '/js/app.js', '/js/wall.js', '/js/kids.js', '/js/share.js', '/js/picture.js', '/js/questions.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/widget.js', '/js/zip.js', '/js/apple.js',

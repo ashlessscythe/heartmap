@@ -213,4 +213,9 @@ export const MIGRATIONS = [
   'ALTER TABLE photos ADD COLUMN person_id TEXT',
   'CREATE INDEX IF NOT EXISTS photos_person ON photos(person_id) WHERE person_id IS NOT NULL',
   'ALTER TABLE people ADD COLUMN added_by TEXT',
+  // Your picture is the same in all your spaces: copies share a link, and your phone brings it to spaces that don't
+  // have it. picture_own = 1 leaves a space out: it has a picture of its own, or none. picture_hidden = 1: an admin
+  // hid it from everyone else in the space.
+  'ALTER TABLE people ADD COLUMN picture_own INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE people ADD COLUMN picture_hidden INTEGER NOT NULL DEFAULT 0',
 ];

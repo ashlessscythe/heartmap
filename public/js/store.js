@@ -43,7 +43,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // still going when the person switches ends up where it started.
 const blank = () => ({
   meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], quiet: false,
-  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], view: '',
+  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], hiddenPictures: [], view: '',
 });
 export const state = {
   token: null, account: null, spaces: [], limited: false, apple: null, spaceId: null, ...blank(),
@@ -66,9 +66,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, view } = state;
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, hiddenPictures, view } = state;
   const saved = [kvSet('state', { account, spaces, limited, apple, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, view, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, hiddenPictures, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -309,6 +309,7 @@ function takeMe(r) {
   state.spaces = r.spaces;
   for (const s of gone) if (s.id !== state.spaceId) forgetSpace(s.id);
   markSeen();
+  bringPicture().catch(() => {});
 }
 /** Looks again at which spaces there are and which have news, without touching the one on screen. */
 let refreshing = null;
@@ -486,7 +487,7 @@ export function sync() {
       if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e, nick: r.nick ?? null });
       state.removals = r.removals || [];
       state.requests = r.requests || [];
-      state.kids = r.kids || []; state.pictures = r.pictures || []; state.view = r.view || '';
+      state.kids = r.kids || []; state.pictures = r.pictures || []; state.hiddenPictures = r.pictures_hidden || []; state.view = r.view || '';
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = ordering.has(p.moment_id) ? { ...p, pos: state.photos[p.id]?.pos } : p;
@@ -595,7 +596,7 @@ async function send(op) {
   if (op.type === 'reaction') return api('PUT', `${base}/reactions/${op.kind}/${op.target}`, op.body, o);
   if (op.type === 'photo') {
     const f = new FormData();
-    for (const k of ['id', 'moment_id', 'post_id', 'person_id', 'width', 'height', 'taken_at', 'link']) if (op.body[k] != null) f.set(k, op.body[k]);
+    for (const k of ['id', 'moment_id', 'post_id', 'person_id', 'width', 'height', 'taken_at', 'link', 'only_here', 'copy']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
     const r = await api('POST', `${base}/photos`, f, o);
@@ -849,19 +850,57 @@ export function pictureOf(p) {
 export const picksPicture = (p) => (state.pictures || []).includes(p.id) && (p.id === state.meId || p.local);
 /** You can take this person's picture away. */
 export const dropsPicture = (p) => !!p.picture && (state.pictures || []).includes(p.id);
+/** An admin hid this person's picture from the others in the space (admins and the person themselves know). */
+export const pictureHidden = (id) => (state.hiddenPictures || []).includes(id);
+export async function hidePicture(id, on) { await api('POST', `/api/spaces/${state.spaceId}/people/${id}/picture/hidden`, { on }); await sync(); }
+
+// Your picture is the same in all your spaces, unless one has its own (or none): `own` on its row in state.spaces.
+const herePicture = () => state.spaces.find((s) => s.id === state.spaceId)?.picture;
+/** This space doesn't use your usual picture: it has its own, or none. */
+export const ownPictureHere = () => !!herePicture()?.own;
+/** The space whose copy of your usual picture is the newest, or null. */
+const usual = () => state.spaces.filter((s) => s.picture?.id && !s.picture.own && !s.picture.given).sort((a, b) => (a.picture.at < b.picture.at ? 1 : -1))[0] || null;
+export const hasUsualPicture = () => !!usual();
+/** Brings your usual picture to the spaces that don't have it yet: ones you just joined, or that it didn't reach when
+ *  you set it. The phone does it, since only it can open and lock pictures for private spaces. */
+let bringing = null, bringFailed = 0;
+function bringPicture() {
+  const from = usual();
+  if (!from || state.limited || !many() || Date.now() - bringFailed < 60e3) return Promise.resolve();
+  const { id, key, at } = from.picture;
+  const to = state.spaces.filter((s) => s.picture && s.id !== from.id && !s.picture.own && s.picture.key !== key);
+  if (!to.length) return Promise.resolve();
+  bringing ??= (async () => {
+    let full, thumb;
+    try { [full, thumb] = await Promise.all(['f', 't'].map((size) => photoBlob({ id }, size, from.id))); } catch { bringFailed = Date.now(); return; }
+    let sent = 0;
+    for (const s of to) {
+      const pid = uid();
+      await send({ type: 'photo', space: s.id, as: '', id: pid, body: { id: pid, person_id: s.me, link: key, taken_at: at, copy: 1, width: 640, height: 640 }, full, thumb })
+        .then(() => { sent++; if (s.id === state.spaceId) sync(); }, () => { bringFailed = Date.now(); }); // a private space whose key isn't here yet, or offline: later
+    }
+    if (sent) await fetchMe().then(() => { persist(); emit('change'); });
+  })().finally(() => { bringing = null; });
+  return bringing;
+}
 /**
  * Sets someone's picture from a cropped { full, thumb, width, height }. It goes straight out rather than through the
- * outbox. With `everywhere`, your own one goes into your other spaces too. Resolves the names of spaces it didn't reach.
+ * outbox. Your own then goes to your other spaces too, unless it's `onlyHere`.
  */
-export async function setPicture(personId, shot, { everywhere = false } = {}) {
-  const space = state.spaceId, missed = [];
-  const put = (to, person) => { const id = uid(); return sendTwice({ type: 'photo', space: to, as: '', id, body: { id, person_id: person, width: shot.width, height: shot.height }, full: shot.full, thumb: shot.thumb }); };
-  await put(space, personId);
-  if (everywhere && personId === state.meId) for (const s of state.spaces) if (s.id !== space) await put(s.id, s.me).catch(() => missed.push(spaceName(s.id)));
-  await sync();
-  return missed;
+export async function setPicture(personId, shot, { onlyHere = false } = {}) {
+  const id = uid();
+  await sendTwice({ type: 'photo', space: state.spaceId, as: '', id, body: { id, person_id: personId, width: shot.width, height: shot.height, ...(onlyHere && { only_here: 1 }) }, full: shot.full, thumb: shot.thumb });
+  bringFailed = 0;
+  await Promise.all([sync(), refreshSpaces()]);
+  emit('change');
 }
-export async function removePicture(personId) { await api('DELETE', `/api/spaces/${state.spaceId}/people/${personId}/picture`); await sync(); }
+/** Takes a picture away. For your own, `how` is 'here' (this space goes without), 'back' (your usual one returns) or 'all' (gone from all your spaces). */
+export async function removePicture(personId, how = 'here') {
+  await api('DELETE', `/api/spaces/${state.spaceId}/people/${personId}/picture${how === 'here' ? '' : `?${how}=1`}`);
+  bringFailed = 0;
+  await Promise.all([sync(), refreshSpaces()]);
+  emit('change');
+}
 
 // ---------- photos on screen ----------
 

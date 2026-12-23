@@ -101,7 +101,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '25';
+const SCHEMA_VERSION = '26';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -832,21 +832,30 @@ async function eraseKid(env, space, person, kid) {
 // ---------- profile pictures ----------
 
 /**
- * Who sets someone's picture: only they do, once they've joined. For someone who doesn't use Heartmap (a kid, or a
- * profile on a phone) it's whoever added them, or if that isn't known or they've left, whoever keeps their page.
+ * Who sets someone's picture: only they do, once they've joined. For someone who doesn't use Heartmap it's whoever
+ * added them: for a kid their parents too, and for anyone, if that isn't known or they've left, whoever keeps their page.
  */
 async function mayPicture(env, space, person, p) {
   if (p.account_id) return p.id === person.id;
   const by = p.added_by && await first(env, 'SELECT id FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', p.added_by, space);
-  return by ? by.id === person.id : looksAfter(env, space, person, p.id);
+  return by?.id === person.id || ((!by || !!p.kid) && looksAfter(env, space, person, p.id));
 }
-const pictureNo = (p) => (p.account_id ? `Only ${p.display_name} can change their picture.` : `Only whoever added ${p.display_name} can change their picture.`);
+const pictureNo = (p) => (p.account_id ? `Only ${p.display_name} can change their picture.` : p.kid ? `Only ${p.display_name}'s parents can change their picture.` : `Only whoever added ${p.display_name} can change their picture.`);
 /** The people whose picture this person sets. Someone invited sets their own once they join; one they were given before can go. */
 async function picturesOf(env, space, person) {
   const out = [person.id];
   for (const p of await all(env, `SELECT * FROM people p WHERE space_id = ? AND account_id IS NULL AND deleted = 0 AND gone = 0
     AND (local = 1 OR EXISTS (SELECT 1 FROM photos WHERE person_id = p.id AND deleted = 0))`, space)) if (await mayPicture(env, space, person, p)) out.push(p.id);
   return out;
+}
+/** This device opens every space its account is in. One let into some of them must not reach the rest, not even with a picture. */
+const opensAll = async (env, me) => !me.scope || (await all(env, 'SELECT space_id FROM people WHERE account_id = ? AND deleted = 0', me.accountId)).every((p) => me.scope.includes(p.space_id));
+/** What /api/me says about your picture in a space, for your phone to bring the usual one where it's missing. `given`:
+ *  someone else picked it, before you joined. */
+const GIVEN = 'given';
+async function myPicture(env, personId, own) {
+  const p = await first(env, 'SELECT id, link, taken_at, updated_at FROM photos WHERE person_id = ? AND deleted = 0 ORDER BY rev DESC LIMIT 1', personId);
+  return { own: !!own, ...(p && { id: p.id, key: p.link || p.id, at: p.taken_at || new Date(p.updated_at).toISOString(), given: p.link === GIVEN }) };
 }
 /** Deletes someone's picture, or with `keep` (a photo id) the ones before it. */
 async function erasePicture(env, personId, rev, keep = '') {
@@ -1034,13 +1043,14 @@ async function deleteMoment(env, space, me, mid) {
 
 const POST_PHOTOS = 6;
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
-async function savePhoto(env, space, me, request, actor = me, e2e = false) {
+async function savePhoto(env, space, me, request, actor = me, e2e = false, device = null) {
   // Photos are sniffed, never trusted by their label: what is stored (and served back) is the type the bytes are.
   // Private spaces send ciphertext, which is stored and served as application/octet-stream.
   if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
   const form = await request.formData();
   const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || ''), post = String(form.get('post_id') || '');
   const whose = String(form.get('person_id') || ''); // a profile picture
+  let own = null; // for one: whether it's only for this space
   if (!ID.test(id) || !(whose ? ID.test(whose) && !moment && !post : ID.test(moment) || (!moment && ID.test(post)))) fail(400, 'Bad id.');
   const full = form.get('full'), thumb = form.get('thumb');
   for (const [f, max] of [[full, 5e6], [thumb, 8e5]]) {
@@ -1060,6 +1070,11 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
     } else {
       if (!p.account_id && !p.local) fail(403, `${p.display_name} can pick a picture once they join.`);
       if (!(await mayPicture(env, space, me, p))) fail(403, pictureNo(p));
+      own = p.id !== me.id ? p.picture_own : form.get('only_here') || !(await opensAll(env, device)) ? 1 : 0;
+      if (form.get('copy')) { // the usual one, brought from another space: never over one of this space's own, or a newer one
+        const now = await myPicture(env, p.id, p.picture_own);
+        if (p.id !== me.id || own || now.own || (now.id && !now.given && (now.key === form.get('link') || now.at > String(form.get('taken_at'))))) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
+      }
     }
   } else if (!moment) {
     const on = await first(env, "SELECT person_id FROM posts WHERE id = ? AND space_id = ? AND kind = 'post' AND deleted = 0", post, space);
@@ -1086,15 +1101,15 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   await env.PHOTOS.put(key, f.data, { httpMetadata: { contentType: types[0] }, customMetadata: f.meta });
   await env.PHOTOS.put(key.replace(/\.jpg$/, '-t.jpg'), t.data, { httpMetadata: { contentType: types[1] }, customMetadata: t.meta });
   const int = (k) => Math.max(0, Math.min(20000, parseInt(form.get(k), 10) || 0)) || null;
-  const link = ID.test(form.get('link') || '') ? form.get('link') : null; // the photo it was copied from, in another space
-  const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
+  const link = whose && whose !== me.id ? GIVEN : ID.test(form.get('link') || '') ? form.get('link') : null; // the photo it was copied from, in another space
+  const taken = whose && !form.get('copy') ? new Date().toISOString() : String(form.get('taken_at') || '').slice(0, 25) || null; // a picture: when it was set
   const rev = await bump(env, space);
   await env.DB.batch([
     q(env, `INSERT INTO photos (id, space_id, moment_id, post_id, person_id, r2_key, width, height, taken_at, link, sealed, e2e, bytes, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET moment_id = CASE WHEN excluded.moment_id = '' THEN photos.moment_id ELSE excluded.moment_id END, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
     id, space, moment, moment || whose ? null : post, whose || null, key, int('width'), int('height'), taken, link, f.meta ? 2 : 0, e2e ? 1 : 0, bytes, rev, Date.now()),
     ...(existing || !moment ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
-    ...(whose ? [q(env, 'UPDATE people SET rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), whose)] : []),
+    ...(whose ? [q(env, 'UPDATE people SET picture_own = COALESCE(?, picture_own), rev = ?, updated_at = ? WHERE id = ?', own, rev, Date.now(), whose)] : []),
   ]);
   if (whose) await erasePicture(env, whose, rev, id);
   return rev;
@@ -1124,6 +1139,8 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     all(env, 'SELECT g.kid_id, g.person_id FROM guardians g JOIN people p ON p.id = g.person_id WHERE g.space_id = ? AND p.deleted = 0 AND p.gone = 0 ORDER BY g.at', space),
     all(env, 'SELECT DISTINCT gb.person_id FROM guardians ga JOIN guardians gb ON gb.kid_id = ga.kid_id WHERE ga.person_id = ? ORDER BY gb.person_id', pid)]);
   const kidIds = new Set((await all(env, 'SELECT id FROM people WHERE space_id = ? AND kid = 1 AND deleted = 0', space)).map((k) => k.id));
+  // Pictures an admin hid: whoever runs the space hears of all of them, anyone else only of ones they set.
+  const hiddenPics = (await all(env, 'SELECT id FROM people WHERE space_id = ? AND picture_hidden = 1 AND deleted = 0 AND gone = 0', space)).map((p) => p.id);
   const [people, moments, photos, edits, comments, notes, posts, postPhotos, pictures, postComments, reactions, hides, reports] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, kid, rev, deleted,
       (SELECT id FROM photos WHERE person_id = people.id AND deleted = 0 ORDER BY rev DESC LIMIT 1) AS picture FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
@@ -1158,6 +1175,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     for (const n of notes) if (isE2E(n.body)) n.body = LOCKED;
     for (const e of edits) if (e.changes?.includes('e2e1:')) e.changes = '{}';
   }
+  const hiddenFrom = (id) => !sets.includes(id) && hiddenPics.includes(id); // whoever sets it still sees it
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
@@ -1169,18 +1187,18 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     // longer see leaves their device too.
     view: kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : '',
     // pictures: whose profile picture this person sets. The whole list each time.
-    kids, pictures: sets, removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
+    kids, pictures: sets, pictures_hidden: hiddenPics.filter((id) => runs || sets.includes(id)), removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
     // Moments that are also in another space this device opens. The whole list each time, like hides.
     links: who ? await linkedTo(env, who, space, me) : [],
     posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
-    person_photos: pictures.map((p) => ({ ...p, stored: !!p.stored, e2e: !!p.e2e, deleted: !!p.deleted })),
+    person_photos: pictures.filter((p) => since > 0 || !hiddenFrom(p.person_id)).map((p) => (hiddenFrom(p.person_id) ? { ...p, deleted: 1 } : p)).map((p) => ({ ...p, stored: !!p.stored, e2e: !!p.e2e, deleted: !!p.deleted })),
     post_comments: postComments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
     reactions: reactions.map((r) => ({ ...r, deleted: !!r.deleted })),
     // `parents` stays on someone who has joined since: their gift ideas, and "Parents only", still go by it.
     people: people.map(({ kid, ...p }) => {
       const theirs = parents.filter((g) => g.kid_id === p.id).map((g) => g.person_id);
-      return { ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted, ...(kid && { kid: true }), ...((kid || theirs.length) && { parents: theirs }) };
+      return { ...p, picture: hiddenFrom(p.id) ? null : p.picture, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted, ...(kid && { kid: true }), ...((kid || theirs.length) && { parents: theirs }) };
     }),
     moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, parents: !!m.parents, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
@@ -1819,9 +1837,9 @@ async function api(request, env, ctx, url) {
     : undefined);
 
   if (path === '/api/me' && method === 'GET') {
-    const mine = await all(env, `SELECT s.id, s.name, s.shape, s.family, s.e2e, p.id AS me, p.nick FROM people p JOIN spaces s ON s.id = p.space_id
+    const mine = await all(env, `SELECT s.id, s.name, s.shape, s.family, s.e2e, p.id AS me, p.nick, p.picture_own FROM people p JOIN spaces s ON s.id = p.space_id
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
-    const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async (s) => ({ ...s, nick: await openNick(env, s.id, s.me, s.nick), family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
+    const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async ({ picture_own, ...s }) => ({ ...s, picture: await myPicture(env, s.me, picture_own), nick: await openNick(env, s.id, s.me, s.nick), family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
     return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces, limited: !!me.scope, apple: await appleState(env, me) });
   }
@@ -2001,13 +2019,41 @@ async function api(request, env, ctx, url) {
     return kidRoute(env, ctx, { request, space, person, actor, p, what: rest[2], changed });
   }
   // Takes someone's picture away. Setting one is a photo with a person_id (savePhoto).
-  if (rest[0] === 'people' && rest[1] && rest[2] === 'picture' && method === 'DELETE') {
+  if (rest[0] === 'people' && rest[1] && rest[2] === 'picture' && !rest[3] && method === 'DELETE') {
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
     if (!(await mayPicture(env, space, person, p))) fail(403, pictureNo(p));
+    // Your own goes from this space only, and stays away; with ?back=1 your usual one comes back in its place (your
+    // phone brings it); with ?all=1 the usual one goes from all your spaces.
+    const mine = p.id === person.id, everywhere = mine && url.searchParams.get('all') === '1' && await opensAll(env, me);
+    const own = mine && !everywhere && url.searchParams.get('back') !== '1' ? 1 : 0;
+    if (everywhere) for (const o of await all(env, 'SELECT id, space_id FROM people WHERE account_id = ? AND id != ? AND deleted = 0 AND picture_own = 0', me.accountId, p.id)) {
+      const r = await bump(env, o.space_id);
+      await erasePicture(env, o.id, r);
+      await run(env, 'UPDATE people SET rev = ?, updated_at = ? WHERE id = ?', r, Date.now(), o.id);
+      poke(env, ctx, o.space_id, { type: 'changed', rev: r });
+    }
     const rev = await bump(env, space);
     await erasePicture(env, p.id, rev);
-    await run(env, 'UPDATE people SET rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id);
+    await run(env, 'UPDATE people SET picture_own = ?, rev = ?, updated_at = ? WHERE id = ?', own, rev, Date.now(), p.id);
+    return changed(rev);
+  }
+  // Whoever runs the space can hide someone's picture from everyone else in it (they still see it themselves). It
+  // stays hidden when they change it. Once nobody runs the space, anyone can show it again.
+  if (rest[0] === 'people' && rest[1] && rest[2] === 'picture' && rest[3] === 'hidden' && method === 'POST') {
+    const b = await body(request);
+    if (actor !== person) fail(400, 'Switch back to yourself first.');
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
+    if (!p) fail(404, 'No such person.');
+    const run_ = await adminsOf(env, space);
+    if (!run_.some((a) => a.id === person.id) && (b.on || run_.length)) fail(403, 'Only an admin can hide a picture.');
+    if (b.on && p.id === person.id) fail(400, 'Remove your own picture instead.');
+    if (b.on && p.id === (await creatorOf(env, space))?.id) fail(403, `${p.display_name} started this space, so their picture stays.`);
+    const rev = await bump(env, space);
+    await env.DB.batch([
+      q(env, 'UPDATE people SET picture_hidden = ?, rev = ?, updated_at = ? WHERE id = ?', b.on ? 1 : 0, rev, Date.now(), p.id),
+      q(env, 'UPDATE photos SET rev = ? WHERE person_id = ? AND deleted = 0', rev, p.id),
+    ]);
     return changed(rev);
   }
   // The switches and questions of apps up to 1.23.
@@ -2277,7 +2323,7 @@ async function api(request, env, ctx, url) {
     await pokeNote(rev, n);
     return json({ rev });
   }
-  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor, e2e));
+  if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor, e2e, me));
   if (rest[0] === 'photos' && rest[1] && rest[2] === 'link' && method === 'GET') {
     const p = await first(env, 'SELECT url, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p?.url || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
@@ -2295,6 +2341,10 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
     const p = await first(env, 'SELECT r2_key, moment_id, post_id, person_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (p?.person_id) {
+      const whose = await first(env, 'SELECT * FROM people WHERE id = ?', p.person_id);
+      if (whose?.picture_hidden && !(await mayPicture(env, space, person, whose))) fail(404, 'No such photo.');
+    }
     if (!p?.r2_key || !(p.post_id || p.person_id || await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
     const key = url.searchParams.get('size') === 't' ? p.r2_key.replace(/\.jpg$/, '-t.jpg') : p.r2_key;
     const obj = await env.PHOTOS.get(key);

@@ -2182,14 +2182,18 @@ test('profile pictures: only you set yours; a new one replaces the old, and ever
   assert.equal((await picture(c, space, me)).status, 403);
 });
 
-test('profile pictures: whoever added someone who doesn\'t use Heartmap sets theirs, not the other parent', async () => {
+test('profile pictures: whoever added someone who doesn\'t use Heartmap sets theirs, and a kid\'s parents', async () => {
   const { env, a, b, space, yael, riley } = await couple();
   const ids = { Yael: yael, Riley: riley };
   const kid = (await a.post(`/api/spaces/${space}/people`, { name: 'Bo', kid: true, parents: [ids.Yael, ids.Riley], birthday: '2010-01-02' })).body.id;
   const sets = async (cl) => (await cl.get(`/api/spaces/${space}/sync?since=0`)).body.pictures;
   assert.deepEqual(await sets(a), [ids.Yael, kid]);
-  assert.deepEqual(await sets(b), [ids.Riley]);
-  assert.equal((await picture(b, space, kid)).status, 403);
+  assert.deepEqual(await sets(b), [ids.Riley, kid], 'the other parent too');
+  assert.equal((await picture(b, space, kid)).status, 200);
+  const moody = (await a.post(`/api/spaces/${space}/people`, { name: 'Moody', local: true })).body.id;
+  assert.equal((await picture(b, space, moody)).status, 403, 'a profile on someone\'s phone is theirs');
+  assert.equal((await picture(a, space, moody)).status, 200);
+  await a.del(`/api/spaces/${space}/people/${moody}`);
   assert.equal((await picture(a, space, kid)).status, 200);
   // Someone invited picks their own once they've joined.
   const anna = (await a.post(`/api/spaces/${space}/people`, { name: 'Anna' })).body.id;
@@ -2215,4 +2219,71 @@ test('profile pictures: whoever added someone who doesn\'t use Heartmap sets the
   assert.equal((await picture(b, space, eve)).status, 200);
   await b.del(`/api/spaces/${space}/people/${eve}`);
   assert.equal(env.PHOTOS.m.size, 2, 'removing someone erases theirs');
+});
+
+test('profile pictures: yours is the same in all your spaces, except where you said otherwise', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const other = (await a.post('/api/spaces', { me: { name: 'Yael' }, name: 'Friends' })).body;
+  const mine = async (id) => (await a.get('/api/me')).body.spaces.find((s) => s.id === id).picture;
+  const one = await picture(a, space, yael), src = await mine(space);
+  assert.equal(src.key, one.id); assert.equal(src.own, false);
+  assert.deepEqual(await mine(other.space), { own: false }, 'the phone sees it is missing there');
+  const copy = (c) => picture(a, other.space, other.me, { link: c.key, taken_at: c.at, copy: 1 });
+  assert.equal((await copy(src)).status, 200);
+  assert.equal((await mine(other.space)).key, one.id);
+  // A late copy of an older one never replaces a newer one.
+  await new Promise((r) => setTimeout(r, 5));
+  const two = await picture(a, other.space, other.me);
+  await copy(src);
+  assert.equal((await mine(other.space)).id, two.id);
+  // One only for a space is left alone, there and elsewhere.
+  const only = await picture(a, other.space, other.me, { only_here: 1 });
+  assert.equal((await mine(other.space)).own, true);
+  await copy(await mine(space));
+  assert.equal((await mine(other.space)).id, only.id);
+  // Taking the usual one away everywhere leaves that one; going back to the usual one makes room for it.
+  await a.del(`/api/spaces/${space}/people/${yael}/picture?all=1`);
+  assert.deepEqual(await mine(space), { own: false });
+  assert.equal((await mine(other.space)).id, only.id);
+  await picture(a, space, yael);
+  await a.del(`/api/spaces/${other.space}/people/${other.me}/picture?back=1`);
+  assert.deepEqual(await mine(other.space), { own: false });
+  await copy(await mine(space));
+  await a.del(`/api/spaces/${space}/people/${yael}/picture?all=1`);
+  assert.equal(env.PHOTOS.m.size, 0, 'gone from both');
+  // Going without one in a space sticks.
+  await a.del(`/api/spaces/${space}/people/${yael}/picture`);
+  await picture(a, space, yael, { link: 'some-other-key', taken_at: '2099-01-01', copy: 1 });
+  assert.deepEqual(await mine(space), { own: true });
+  // A device let into one space can't change the picture in the others.
+  await picture(a, other.space, other.me);
+  env.DB.raw.prepare('UPDATE devices SET scope = ? WHERE account_id = (SELECT account_id FROM people WHERE id = ?)').run(JSON.stringify([space]), yael);
+  await picture(a, space, yael);
+  assert.equal((await mine(space)).own, true);
+  await a.del(`/api/spaces/${space}/people/${yael}/picture?all=1`);
+  assert.equal(env.PHOTOS.m.size, 2, 'the other space keeps its picture');
+  void b; void riley;
+});
+
+test('profile pictures: an admin hides one from the space, and can\'t choose it', async () => {
+  const { a, b, space, yael, riley } = await couple();
+  const path = (id) => `/api/spaces/${space}/people/${id}/picture/hidden`;
+  await picture(a, space, yael);
+  let pic = await picture(b, space, riley);
+  assert.equal((await b.post(path(yael), { on: true })).status, 403, 'only an admin');
+  const before = (await a.get(`/api/spaces/${space}/sync?since=0`)).body.rev;
+  assert.equal((await a.post(path(riley), { on: true })).status, 200);
+  const s = (await a.get(`/api/spaces/${space}/sync?since=${before}`)).body;
+  assert.equal(s.people.find((p) => p.id === riley).picture, null);
+  assert.equal(s.person_photos.find((p) => p.id === pic.id).deleted, true, 'phones drop it');
+  assert.deepEqual(s.pictures_hidden, [riley]);
+  assert.equal((await a.get(`/api/spaces/${space}/photos/${pic.id}`)).status, 404);
+  assert.equal((await b.get(`/api/spaces/${space}/photos/${pic.id}`)).status, 200, 'its owner still sees it');
+  pic = await picture(b, space, riley);
+  assert.equal((await who(a, space, riley)).picture, null, 'a new one stays hidden');
+  assert.deepEqual((await b.get(`/api/spaces/${space}/sync?since=0`)).body.pictures_hidden, [riley], 'and they know');
+  assert.equal((await b.post(path(riley), { on: false })).status, 403);
+  assert.equal((await a.post(path(riley), { on: false })).status, 200);
+  assert.equal((await who(a, space, riley)).picture, pic.id);
+  assert.equal((await picture(a, space, riley)).status, 403);
 });

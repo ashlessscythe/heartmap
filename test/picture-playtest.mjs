@@ -1,5 +1,5 @@
 // Profile pictures playtest, against `npx wrangler dev` (default http://127.0.0.1:8787): Yael crops and sets a picture,
-// in both spaces at once, Riley sees it and can't change it, Yael picks one for a kid who doesn't use Heartmap, and the
+// which goes to the other space by itself, Riley sees it and can't change it, Yael picks one for a kid who doesn't use Heartmap, and the
 // pictures change over when the space turns private. Run: node test/picture-playtest.mjs [base-url] [screenshot-dir]
 import { createRequire } from 'node:module';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
@@ -63,10 +63,15 @@ const b = await Y.locator('.crop').boundingBox();
 await Y.mouse.move(b.x + 140, b.y + 140); await Y.mouse.down(); await Y.mouse.move(b.x + 200, b.y + 170, { steps: 4 }); await Y.mouse.up();
 ok(await px() !== middle, 'the photo moves under the circle');
 await shot(Y, 'p1-crop');
-await Y.check('.space-menu [name=everywhere]');
+ok(!(await Y.isChecked('.space-menu [name=only]')), 'it goes to all spaces unless asked not to');
 await Y.click('[data-act="picture-save"]');
 await Y.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
 ok(!(await Y.locator('.space-menu').count()), 'saved, and it shows on the page at once');
+await until(Y, async (S, id) => { const r = await S.api('GET', '/api/me'); const [x, y] = r.spaces.map((s) => s.picture); return x.key && x.key === y.key; });
+// A space started later gets it too, on its own.
+await store(Y, async (S) => { await S.api('POST', '/api/spaces', { me: { name: 'Yael' }, name: 'Club' }); await S.refreshSpaces(); });
+await until(Y, async (S) => { const r = await S.api('GET', '/api/me'); return r.spaces.length === 3 && new Set(r.spaces.map((s) => s.picture.key)).size === 1; });
+ok(true, 'the other space has it, and so does one started afterwards');
 await shot(Y, 'p2-me');
 
 // Bo doesn't use Heartmap: whoever added them picks.
@@ -80,13 +85,29 @@ await R.goto(`${BASE}/app#/us`);
 await R.waitForSelector('.item:has-text("Yael") .avatar img[src^="blob:"]');
 await R.waitForSelector('.item:has-text("Bo") .avatar img[src^="blob:"]');
 await shot(R, 'p4-us');
-for (const id of [ids.me, ids.bo]) {
+// The kid's other parent can change it too.
+await R.goto(`${BASE}/app#/person/${ids.bo}`);
+await R.waitForSelector('#sheet:has-text("Change picture")');
+{ const id = ids.me;
   await R.goto(`${BASE}/app#/person/${id}`);
   await R.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
   ok(!(await R.locator('#sheet [data-act="pick-picture"], #sheet [data-act="picture-remove"]').count()), 'Riley has no buttons to change it');
 }
 await R.goto(`${BASE}/app#/person/${await store(R, (S) => S.state.meId)}`);
-await R.waitForSelector('#sheet:has-text("Add a picture")');
+await R.setInputFiles('#sheet [data-act="pick-picture"]', photo);
+await R.click('[data-act="picture-save"]');
+await R.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
+// Yael runs the family, and hides it there.
+await Y.goto(`${BASE}/app#/person/${await store(R, (S) => S.state.meId)}`);
+await Y.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
+await Y.click('[data-act="picture-hide"]');
+await Y.waitForSelector('#sheet:has-text("Hidden from everyone")');
+ok(!(await Y.locator('#sheet .avatar.xl img').count()), 'hidden, the letter shows instead');
+await shot(Y, 'p5-hidden');
+await R.waitForSelector('#sheet:has-text("An admin hid it")');
+await shot(R, 'p6-hidden-own');
+await Y.click('[data-act="picture-hide"]');
+await Y.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
 
 // Turning private: the pictures change over too, and both phones still show them.
 for (const p of [Y, R]) { await store(p, (S) => S.sync()); await store(p, (S) => S.votePrivacy('on')); }
@@ -102,8 +123,18 @@ await Y.waitForSelector('text=Picture saved');
 await Y.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
 ok(await store(Y, (S) => S.pictureOf(S.me()).e2e), 'a new one is encrypted from the start');
 
-// The other space has its own copy; taking it away here leaves that one.
+// Going without one here leaves the others, and the usual one can come back.
 await Y.click('[data-act="picture-remove"]');
+await Y.waitForSelector('[data-act="picture-drop"]');
+await shot(Y, 'p7-remove');
+await Y.click('[data-act="picture-drop"][data-how="here"]');
+await Y.waitForSelector('#sheet:has-text("Add a picture")');
+await Y.waitForSelector('#sheet:has-text("you go without one")');
+await Y.click('[data-act="picture-back"]');
+await Y.waitForSelector('#sheet .avatar.xl img[src^="blob:"]');
+ok(await store(Y, (S) => S.pictureOf(S.me()).e2e), 'the usual one came back, encrypted for this space');
+await Y.click('[data-act="picture-remove"]');
+await Y.click('[data-act="picture-drop"][data-how="here"]');
 await Y.waitForSelector('#sheet:has-text("Add a picture")');
 await store(Y, (S, id) => S.switchSpace(id), ids.other);
 await until(Y, (S) => S.sync().then(() => !!S.pictureOf(S.me())));
