@@ -11,6 +11,8 @@
 //  - Private spaces' keys are also kept in the iOS Keychain (KeychainPlugin.swift), which outlives the web view's storage.
 //  - Notifications come from Apple (@capacitor/push-notifications). What they say is encrypted for this phone;
 //    NotifyExtension decrypts it with the key put in the Keychain here. Tapping one opens the page it names.
+//  - Home Screen widgets (ios/App/Widgets) show what public/js/widget.js hands them through WidgetPlugin.swift; tapping
+//    one opens the app at heartmap://in/<space>/moment/<id>, which becomes the route #/in/….
 //  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -23,6 +25,7 @@ const Share = registerPlugin('Share');
 const Keychain = registerPlugin('Keychain');
 const Biometric = registerPlugin('Biometric');
 const PushNotifications = registerPlugin('PushNotifications');
+const Widget = registerPlugin('Widget');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -61,6 +64,12 @@ PushNotifications.addListener('pushNotificationActionPerformed', ({ notification
   if (typeof to === 'string' && /^#\/(in\/[\w-]+\/)?[a-z]+$/.test(to)) location.hash = to;
 }).catch(() => {});
 
+// A tap on a widget. Only iOS hands these over (the app registers no web address or scheme for others to use).
+App.addListener('appUrlOpen', ({ url }) => {
+  const to = /^heartmap:\/\/(in\/[\w-]+\/(?:home|moment\/[\w-]+))$/.exec(url || '');
+  if (to) location.hash = `#/${to[1]}`;
+}).catch(() => {});
+
 const BACKUPS = 'Backups';
 const backup = {
   label: 'Files › On My iPhone › Heartmap › Backups',
@@ -92,6 +101,7 @@ globalThis.HeartmapNative = {
   saveFile,
   backup,
   push: { enable: enablePush },
+  widget: Capacitor.getPlatform() === 'ios' ? { photos: async () => (await Widget.photos()).ids, set: (v) => Widget.set(v), clear: () => Widget.clear() } : null,
   keychain: {
     get: async (key) => (await Keychain.get({ key })).value ?? null,
     set: (key, value) => Keychain.set({ key, value }),

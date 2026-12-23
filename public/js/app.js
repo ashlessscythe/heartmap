@@ -14,6 +14,7 @@ import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLoc
 import { useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
+import * as W from './widget.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -49,7 +50,7 @@ const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {
 
 function parse() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
-  return { name: parts[0] || 'home', arg: decodeURIComponent(parts[1] || ''), sub: parts[2] || '' };
+  return { name: parts[0] || 'home', arg: decodeURIComponent(parts[1] || ''), sub: parts[2] || '', id: parts[3] || '' };
 }
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
@@ -63,7 +64,7 @@ async function route() {
     ui.shape = S.state.spaces.some((s) => s.family) ? 'two' : 'family';
     return setupScreen(r.arg === 'join' ? 'invite' : 'start');
   }
-  if (r.name === 'in') return openIn(r.arg, TABS[r.sub] ? r.sub : 'home');
+  if (r.name === 'in') return openIn(r.arg, TABS[r.sub] ? r.sub : 'home', r.sub === 'moment' ? r.id : '');
   tabs.hidden = false;
   if (r.name === 'replay') {
     if (!app.querySelector('.page, .mapwrap')) renderTab();
@@ -86,11 +87,12 @@ async function route() {
 }
 addEventListener('hashchange', route);
 
-/** #/in/<space>/<tab>: where a notification leads, so tapping one opens the space it came from. */
-async function openIn(id, next) {
+/** #/in/<space>/<tab>: where a notification leads, so tapping one opens the space it came from. A Home Screen widget
+ *  leads to a moment: #/in/<space>/moment/<id>. */
+async function openIn(id, next, moment = '') {
   history.replaceState(null, '', `#/${next}`);
   if (!S.state.spaces.some((s) => s.id === id)) await S.refreshSpaces();
-  await openSpace(id);
+  if (await openSpace(id) && moment && S.isShown(S.state.moments[moment])) history.replaceState(null, '', `#/moment/${moment}`);
   route();
 }
 /** Opens another space. Not while presenting: whoever is looking at the phone would see it. */
@@ -1087,6 +1089,7 @@ function viewUs() {
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
     </div>
     ${backupCard()}
+    ${widgetCard()}
     ${bioName() || bioOn() ? `<div class="card"><h3>${bioName() || 'Face ID'} lock</h3>
       <label class="switch"><span>Lock Heartmap with ${bioName() || 'Face ID'}<small class="d" style="display:block;font-weight:600">Asks when you open the app and after a minute away. If it doesn't recognise you, ${lockOn() ? 'your Heartmap passcode' : 'your iPhone passcode'} works.</small></span><input type="checkbox" data-act="lock-bio" ${bioOn() ? 'checked' : ''}></label></div>` : ''}
     <div class="card"><h3>App lock</h3>
@@ -1106,6 +1109,14 @@ function viewUs() {
 }
 
 /** Automatic backups: only in the iPhone app, which can save into its own folder in Files. */
+/** The iPhone app's Home Screen widgets: how to add one, and what it may show. */
+function widgetCard() {
+  if (!W.available()) return '';
+  return `<div class="card" id="widget-card"><h3>Home Screen widgets</h3>
+    <p class="small muted">See what's next and what happened on this day without opening Heartmap. Touch and hold your Home Screen, tap Edit, then Add Widget, and search for Heartmap.${S.many() ? ' To choose which space one shows, touch and hold it and tap Edit Widget.' : ''}</p>
+    <label class="switch"><span>Show titles and photos<small class="d" style="display:block;font-weight:600">${lockActive() ? 'Off unless you turn it on, because you lock Heartmap. ' : ''}When off, widgets show only the countdown and how long ago.</small></span><input type="checkbox" data-act="widget-words" ${W.wordsOn() ? 'checked' : ''}></label>
+    <p class="small muted">Moments you hide when presenting, and ones only some people can see, never show on a widget.</p></div>`;
+}
 function backupCard() {
   if (!B.available()) return '';
   const b = B.settings();
@@ -1120,6 +1131,8 @@ function backupCard() {
     <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
   </div>`;
 }
+/** Turning a lock on or off changes what widgets may show. */
+function lockChanged() { W.lockChanged(); const c = $('#widget-card'); if (c) c.outerHTML = widgetCard(); }
 const refreshBackupCard = () => { const c = $('#backup-card'); if (c) c.outerHTML = backupCard(); };
 
 // ---------- a person: little things and gift ideas ----------
@@ -1997,7 +2010,7 @@ document.addEventListener('click', async (e) => {
       if (!confirm(`Delete this moment and its photos ${links.length ? `here? ${S.presenting() ? 'It stays in your other space.' : `It stays in ${spacesText(links)}.`}` : S.isCircle() ? 'for everyone in this space?' : 'for both of you?'}`)) return;
       await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
     }
-    case 'theme': applyTheme(el.dataset.t); renderTab(); break;
+    case 'theme': applyTheme(el.dataset.t); W.refreshSoon(0); renderTab(); break;
     case 'select-start': ui.select = new Set(); ui.gallery = 'month'; renderTab(); break;
     case 'select-done': ui.select = null; renderTab(); break;
     case 'select-hide': case 'select-show': {
@@ -2268,12 +2281,15 @@ document.addEventListener('change', async (e) => {
     B.saveSettings(act === 'backup-every' ? { every: el.value } : { keep: Number(el.value) || 5 });
     if (act === 'backup-every' && el.value !== 'off') { B.watch(refreshBackupCard); await B.backUpIfDue(); toast(`Backups on. Find them in ${B.folderLabel()}.`, 4000); }
     refreshBackupCard();
+  } else if (act === 'widget-words') {
+    W.setWords(el.checked);
+    toast(el.checked ? 'Widgets show titles and photos' : 'Widgets show only the countdown and how long ago');
   } else if (act === 'long-distance') {
     try { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { long_distance: el.checked }); await S.sync(); toast(el.checked ? 'Long distance is on. See Home.' : 'Long distance is off'); }
     catch (err) { el.checked = !el.checked; toast(err.message); }
   } else if (act === 'lock-bio') {
     const name = bioName() || 'Face ID';
-    if (await setBio(el.checked)) toast(el.checked ? `${name} lock is on` : `${name} lock is off`);
+    if (await setBio(el.checked)) { toast(el.checked ? `${name} lock is on` : `${name} lock is off`); lockChanged(); }
     else if (!el.checked) { el.checked = true; toast(`${name} lock is still on.`); }
     else { el.checked = false; toast(bioName() ? `${name} wasn't confirmed, so it's still off.` : `Heartmap can't use ${name}. Allow it in iOS Settings › Heartmap.`, 4000); if (tab === 'us') renderTab(); }
   } else if (act === 'push') {
@@ -2363,6 +2379,7 @@ document.addEventListener('submit', async (e) => {
         if (code !== d.get('again')) throw new Error('The two don\'t match.');
         await setLock(code); toast('App lock is on');
       }
+      W.lockChanged();
       renderTab();
     }
     if (kind === 'add-person') {
@@ -2417,6 +2434,7 @@ document.addEventListener('submit', async (e) => {
   if (withKid()) { await lockScreen({ ...forgot, handBack: true }); kidDone(); } else await lockScreen(forgot);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();
+  W.start();
   if (S.state.token) {
     S.loadMe().then(() => {
       // Apple can give the phone a new address, and permission can be switched off in Settings: check at every start.

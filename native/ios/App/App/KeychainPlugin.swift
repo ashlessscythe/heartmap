@@ -70,5 +70,6 @@ class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(KeychainPlugin())
         bridge?.registerPluginInstance(BiometricPlugin())
+        bridge?.registerPluginInstance(WidgetPlugin())
     }
 }

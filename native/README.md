@@ -14,6 +14,13 @@ website, the public mirror and the store apps: change `public/` and every one of
   token, never a cookie.
 - Notifications come from Apple (web push doesn't run in the app): the worker's `src/apns.js` sends them with the words
   encrypted for that phone, and `ios/App/NotifyExtension` (`info.tonysapps.heartmap.notify`) decrypts them there.
+- Home Screen widgets (`ios/App/Widgets`, `info.tonysapps.heartmap.widgets`, iOS 17+): Countdown, On this day, and one
+  with both. They never go online. `public/js/widget.js` works out what each of the next 45 days should say, per space,
+  and `WidgetPlugin.swift` leaves that and a week of small photos in the shared Keychain group (`WidgetStore.swift`; no
+  App Group to set up). Never included: anything hidden when presenting, moments only some people can see, and with an
+  app lock on, titles and photos (unless switched on in Us). A tap opens `heartmap://in/<space>/moment/<id>`, which only
+  iOS can hand to the app. `tools/widget-preview` draws them all to one picture on a Mac; CI does it on every build
+  (artifact `heartmap-widgets`).
 - Not in the app yet: Sign in with Apple, and
   opening invite links straight in the app (universal links). Invites still work: "I have an invite code".
 

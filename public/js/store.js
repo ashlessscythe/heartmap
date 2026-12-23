@@ -826,6 +826,15 @@ async function photoBlob(p, size, space) {
   }
   return new Blob([await E.openBytes(await spaceKey(space), await res.arrayBuffer())], { type: 'image/jpeg' });
 }
+/** A photo's small version as base64, for the iPhone's Home Screen widgets. */
+export async function photoData(p, space) {
+  let blob = await photoBlob(p, p.url ? 'link' : 't', space);
+  if (p.url) blob = (await shrinkPhoto(blob)).thumb;
+  const u8 = new Uint8Array(await blob.arrayBuffer());
+  let s = '';
+  for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode(...u8.subarray(i, i + 8192));
+  return btoa(s);
+}
 /** An URL an <img> can show: a blob from this phone, or the photo fetched once and cached. A photo that is a link to
  *  another site is fetched through Heartmap's server (same for every size), so that site never sees this device. */
 export function photoUrl(p, size = 't') {
@@ -942,6 +951,7 @@ async function dropSpace(id) {
 }
 /** Everything about the account this device was signed in to. */
 async function forgetAll() {
+  await globalThis.HeartmapNative?.widget?.clear().catch(() => {}); // nothing of theirs stays on the Home Screen
   // With a kid on screen only their space is listed; the parent's others are in the saved state.
   const saved = (await kvGet('state').catch(() => null))?.spaces || [];
   for (const id of new Set([state.spaceId, ...state.spaces.map((s) => s.id), ...saved.map((s) => s.id)])) if (id) await forgetSpace(id);

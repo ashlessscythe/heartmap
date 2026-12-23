@@ -14,8 +14,8 @@ test('the app id and name match the iOS project', () => {
   assert.equal(cfg.appName, 'Heartmap');
   assert.equal(cfg.webDir, 'www');
   const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
-  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => m[1] !== cfg.appId && m[1] !== `${cfg.appId}.notify`).length, 0);
-  assert.equal(new Set([...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1])).size, 1, 'the app and its extension share a version');
+  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => ![cfg.appId, `${cfg.appId}.notify`, `${cfg.appId}.widgets`].includes(m[1])).length, 0);
+  assert.equal(new Set([...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1])).size, 1, 'the app and its extensions share a version');
   assert.match(read(here, 'ios', 'App', 'App', 'Info.plist'), /<key>CFBundleDisplayName<\/key>\s*<string>Heartmap<\/string>/);
 });
 
@@ -107,4 +107,17 @@ test('notifications: the extension is embedded and both sides agree on the Keych
   assert.match(ext, /kSecAttrAccount as String: "push"/);
   assert.match(entry, /setShared\(\{ key: 'push'/);
   assert.match(read(ios, 'App', 'AppDelegate.swift'), /capacitorDidRegisterForRemoteNotifications/);
+});
+
+test('widgets: embedded, reading the same Keychain group the app writes, and their links open a moment', () => {
+  const ios = path.join(here, 'ios', 'App');
+  const pbx = read(ios, 'App.xcodeproj', 'project.pbxproj');
+  assert.equal(pbx.match(/Widgets\.appex in Embed Foundation Extensions/g)?.length, 2);
+  assert.equal(pbx.match(/WidgetStore\.swift in Sources/g)?.length, 4, 'built into the app and the widgets');
+  assert.match(read(ios, 'App', 'KeychainPlugin.swift'), /registerPluginInstance\(WidgetPlugin\(\)\)/);
+  assert.match(read(ios, 'App', 'WidgetPlugin.swift'), /jsName = "Widget"/);
+  assert.match(read(ios, 'Widgets', 'Info.plist'), /<key>HeartmapSharedKeychain<\/key>\s*<string>\$\(AppIdentifierPrefix\)info\.tonysapps\.heartmap\.shared<\/string>/);
+  assert.ok(read(ios, 'Widgets', 'Widgets.entitlements').includes('$(AppIdentifierPrefix)info.tonysapps.heartmap.shared'));
+  assert.match(read(ios, 'Widgets', 'WidgetData.swift'), /heartmap:\/\/in\//);
+  assert.match(read(here, 'native-entry.js'), /appUrlOpen/);
 });
