@@ -503,11 +503,12 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
 }
 
 const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-/** Birthdays: at 8 in the morning, each person's own time, to everyone in the space but the person themselves. */
+/** Birthdays: on the day and a week before, at 8 in the morning, each person's own time, to everyone in the space but
+ * the person themselves. */
 async function sendBirthdays(env, now, fetchImpl) {
-  const mds = [-1, 0, 1].map((o) => new Date(now + o * 86400e3).toISOString().slice(5, 10));
+  const mds = [-1, 0, 1, 6, 7, 8].map((o) => new Date(now + o * 86400e3).toISOString().slice(5, 10));
   const born = await all(env, `SELECT id, space_id, display_name, birthday, account_id FROM people
-    WHERE deleted = 0 AND gone = 0 AND (birthday IN (?, ?, ?) OR birthday = '02-29')`, ...mds);
+    WHERE deleted = 0 AND gone = 0 AND (birthday IN (?, ?, ?, ?, ?, ?) OR birthday = '02-29')`, ...mds);
   let sent = 0;
   for (const b of born) {
     const people = await all(env, 'SELECT account_id, timezone FROM people WHERE space_id = ? AND deleted = 0 AND id != ? AND account_id IS NOT NULL', b.space_id, b.id);
@@ -515,11 +516,13 @@ async function sendBirthdays(env, now, fetchImpl) {
     const who = b.account_id ? (await sha256(`heartmap-bday:${b.account_id}`)).slice(0, 24) : b.id;
     for (const p of people) {
       const { date, hour } = localNow(validTimezone(p.timezone) ? p.timezone : 'UTC', now);
-      const md = b.birthday === '02-29' && !isLeap(Number(date.slice(0, 4))) ? '02-28' : b.birthday;
-      if (hour !== 8 || date.slice(5) !== md || p.account_id === b.account_id) continue;
-      sent += await notify(env, [p.account_id], {
-        id: `bday:${who}:${date.slice(0, 4)}`, space_id: b.space_id, kind: 'reminder', title: `It's ${b.display_name}'s birthday today 🎂`, body: 'Send them some love.',
-      }, fetchImpl);
+      if (hour !== 8 || p.account_id === b.account_id) continue;
+      const falls = (day) => day.slice(5) === (b.birthday === '02-29' && !isLeap(Number(day.slice(0, 4))) ? '02-28' : b.birthday);
+      const week = new Date(Date.parse(`${date}T00:00:00Z`) + 7 * 86400e3), later = week.toISOString().slice(0, 10);
+      const note = falls(date) ? { id: `bday:${who}:${date.slice(0, 4)}`, title: `It's ${b.display_name}'s birthday today 🎂`, body: 'Send them some love.' }
+        : falls(later) ? { id: `bday7:${who}:${later.slice(0, 4)}`, title: `${b.display_name}'s birthday is in a week 🎁`,
+          body: `${week.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })}. Time to plan something nice.` } : null;
+      if (note) sent += await notify(env, [p.account_id], { ...note, space_id: b.space_id, kind: 'reminder' }, fetchImpl);
     }
   }
   return sent;

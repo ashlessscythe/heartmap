@@ -1579,6 +1579,32 @@ test('birthdays: a reminder at 8 for the others, once even when two spaces are s
   assert.deepEqual(await titles(b), []);
 });
 
+test('birthdays: a heads-up a week before, across a new year and for Feb 29, once even when two spaces are shared', async () => {
+  const { env, a, b, space, riley } = await couple();
+  const s2 = (await a.post('/api/spaces', { family: true, me: { name: 'Yael', timezone: 'America/Denver' }, others: [{ name: 'Riley' }] })).body;
+  const r2 = (await join(b, s2.invite, a, s2.space)).body.me;
+  const set = async (birthday) => { await a.put(`/api/spaces/${space}/people/${riley}`, { birthday }); await a.put(`/api/spaces/${s2.space}/people/${r2}`, { birthday }); };
+  const got = async (c) => (await c.get('/api/notices')).body.filter((n) => /birthday/.test(n.title)).map((n) => [n.title, n.body]);
+  await set('01-03');
+  await sendReminders(env, Date.parse('2026-12-26T15:05:00Z')); // eight days before
+  await sendReminders(env, Date.parse('2026-12-27T14:05:00Z')); // 7 in Denver
+  await sendReminders(env, Date.parse('2026-12-27T15:05:00Z')); // 8 in Denver, a week before
+  await sendReminders(env, Date.parse('2026-12-27T15:35:00Z')); // the same hour again
+  await sendReminders(env, Date.parse('2027-01-03T15:05:00Z')); // the day itself
+  await set('02-29');
+  await sendReminders(env, Date.parse('2029-02-21T15:05:00Z')); // a week before Feb 28, which stands in
+  await sendReminders(env, Date.parse('2029-02-22T15:05:00Z'));
+  await sendReminders(env, Date.parse('2029-02-21T07:05:00Z')); // 8 in Berlin, where Riley is
+  const sent = [];
+  for (let l; (l = await got(a)).length;) sent.push(...l); // fetching marks them seen
+  assert.deepEqual(sent.map((x) => x.join(' | ')).sort(), [
+    "It's Riley's birthday today 🎂 | Yael & Riley · Send them some love.",
+    "Riley's birthday is in a week 🎁 | Yael & Riley · Sunday, January 3. Time to plan something nice.",
+    "Riley's birthday is in a week 🎁 | Yael & Riley · Wednesday, February 28. Time to plan something nice.",
+  ]);
+  assert.deepEqual(await got(b), []);
+});
+
 test('family: whoever starts it runs it and picks admins, who can remove people but not the one who started it', async () => {
   const env = fresh(), a = client(env), m = client(env), d = client(env);
   await a.signUp(); await m.signUp(); await d.signUp();
