@@ -31,7 +31,7 @@ cd native
 npm ci
 npm run sync           # build www/ and copy it into ios/
 npx cap open ios       # Xcode (Mac only)
-node tools/icons.cjs   # app icon and splash from ../public/icon.svg (Playwright)
+node tools/icons.cjs   # app icon, splash and website PNGs from ../public/icon.svg (Playwright)
 node --test test/*.test.mjs
 ```
 
