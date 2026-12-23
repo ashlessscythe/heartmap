@@ -235,7 +235,20 @@ function deviceLabel() {
 // ---------- several spaces ----------
 
 export const many = () => state.spaces.length > 1;
-export const spaceName = (id) => state.spaces.find((s) => s.id === id)?.name || '';
+/** What to call a space: your own name for it if you gave it one, else the one everyone sees. Presenting shows only
+ *  that one: a private name isn't for the people you're showing your phone to. */
+export const spaceName = (id = state.spaceId) => { const s = state.spaces.find((x) => x.id === id); return (!presenting() && s?.nick) || s?.name || ''; };
+export const nickOf = (id = state.spaceId) => state.spaces.find((s) => s.id === id)?.nick || '';
+/** Saves the name everyone sees (if it changed) and your own one for the space on screen. */
+export async function nameSpace(name, nick) {
+  const id = state.spaceId, s = state.spaces.find((x) => x.id === id);
+  if (name !== s?.name) { await api('PATCH', `/api/spaces/${id}`, { name }); if (s) s.name = name; if (state.spaceId === id && state.space) state.space.name = name; }
+  const r = await api('PUT', `/api/spaces/${id}/nick`, { nick });
+  const now = state.spaces.find((x) => x.id === id);
+  if (now) now.nick = r.nick;
+  persist();
+  sync();
+}
 
 // When each space was last on screen, by the server's clock: something newer in it is news.
 const seenKey = (id) => `heartmap-seen:${id}`;
@@ -391,11 +404,11 @@ export async function markDiscreet(ids, on) {
 }
 export const requests = () => (state.requests || []).filter((r) => r.expires_at > Date.now());
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
-export async function acceptInvite(code, spaceTitle = '', ofAge = false) {
+export async function acceptInvite(code, spaceTitle = '', ofAge = false, nick = '') {
   await newAccount(ofAge);
   const d = await deviceKeys();
-  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel(), pub: d.pub });
-  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite', title: spaceTitle });
+  const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { nick, timezone: timezone(), label: deviceLabel(), pub: d.pub });
+  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite', title: nick || spaceTitle });
 }
 
 // ---------- sync ----------
@@ -444,7 +457,7 @@ export function sync() {
       state.edits ??= {}; state.comments ??= {}; state.notes ??= {}; state.posts ??= {}; state.reactions ??= {};
       state.space = r.space;
       const listed = state.spaces.find((s) => s.id === space);
-      if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e });
+      if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e, nick: r.nick ?? null });
       state.removals = r.removals || [];
       state.requests = r.requests || [];
       state.kids = r.kids || []; state.view = r.view || '';

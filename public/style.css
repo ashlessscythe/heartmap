@@ -314,6 +314,8 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .space-menu .list button, .space-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px; border: none; border-radius: 14px; background: none; color: var(--ink); text-align: left; font-weight: 700; overflow-wrap: anywhere; }
 .space-menu .list button[aria-checked="true"], .space-list button[aria-checked="true"] { background: var(--pink); }
 .space-menu .new, .space-list .new { font-size: 12px; font-weight: 800; padding: 2px 10px; border-radius: 12px; background: var(--rose); color: var(--on-rose); }
+.f small { font-weight: 600; }
+#space-names:empty { display: none; }
 .in-space { display: block; font: 700 13px var(--font-body); color: var(--muted); }
 .tap-burst .from { display: block; font: 700 15px var(--font-body); color: var(--muted); }
 

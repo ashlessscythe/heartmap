@@ -37,6 +37,8 @@ solo profiles can switch on later without a migration.
   photos. Switch at the top of every tab; start one or join with a code any time from there or from Us. The phone keeps
   each space's copy (`space:<id>` in IndexedDB) and a live socket per space; notifications name the space and open it.
   A sign-in link opens only the space of whoever approved it (`devices.scope`), never the person's other spaces.
+  Each person can give a space **their own name** (`people.nick`, sealed), when joining or with the pencil on Us: only
+  they see it, in the switcher and their notifications; presenting shows the shared name.
 - **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.

@@ -100,7 +100,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '21';
+const SCHEMA_VERSION = '22';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -382,15 +382,31 @@ async function pushTo(env, d, notice, keys, fetchImpl) {
   return ok;
 }
 
-/** For someone in several spaces, a notice says which one it's from (unless its title already does). */
+// A person's own name for a space. It is theirs alone: it goes out in /api/me, their own sync and their own notices,
+// never in the people everyone gets, an export or an answer to anyone else.
+const nickAad = (space, personId) => `nick:${space}:${personId}`;
+const NAME_MAX = 60;
+/** What to store for a name someone typed: null when it's empty or just the name everyone sees. */
+async function sealNick(env, space, personId, text) {
+  const nick = cleanText(text, NAME_MAX);
+  if (!nick || nick === (await first(env, 'SELECT name FROM spaces WHERE id = ?', space))?.name) return null;
+  return sealText(env, nickAad(space, personId), nick);
+}
+const openNick = (env, space, personId, v) => (v ? openText(env, nickAad(space, personId), v) : null);
+
+/** For someone in several spaces, a notice says which one it's from, by their own name for it if they gave it one
+ *  (unless its title already does). */
 async function naming(env, notice) {
   if (!notice.space_id) return () => notice;
   const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', notice.space_id);
   const many = new Set((await all(env, `SELECT account_id FROM people WHERE deleted = 0 AND account_id IN
     (SELECT account_id FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL) GROUP BY account_id HAVING COUNT(*) > 1`, notice.space_id)).map((r) => r.account_id));
+  const nicks = new Map(await Promise.all((await all(env, 'SELECT id, account_id, nick FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL AND nick IS NOT NULL', notice.space_id))
+    .map(async (p) => [p.account_id, await openNick(env, notice.space_id, p.id, p.nick)])));
   return (account) => {
     if (!s || !many.has(account)) return notice;
-    const named = notice.title.includes(s.name) ? notice.body : [s.name, notice.body].filter(Boolean).join(' · ');
+    const name = nicks.get(account) || s.name;
+    const named = notice.title.includes(name) ? notice.body : [name, notice.body].filter(Boolean).join(' · ');
     return { ...notice, body: named, space: notice.space_id };
   };
 }
@@ -611,7 +627,7 @@ async function removePerson(env, ctx, space, p, how, by) {
   const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, quiet = 0, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
+    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, quiet = 0, nick = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
     q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
@@ -627,7 +643,7 @@ async function removePerson(env, ctx, space, p, how, by) {
   if (how === 'left') {
     await notify(env, rest, { space_id: space, kind: 'left', title: `${p.display_name} left ${s.name}` }, fetch, ctx);
   } else {
-    if (p.account_id) await notify(env, [p.account_id], { space_id: null, kind: 'removed', title: `You're no longer in ${s.name}`, body: how }, fetch, ctx);
+    if (p.account_id) await notify(env, [p.account_id], { space_id: null, kind: 'removed', title: `You're no longer in ${await openNick(env, space, p.id, p.nick) || s.name}`, body: how }, fetch, ctx);
     await notify(env, rest, { space_id: space, kind: 'removed', title: `${p.display_name} was removed from ${s.name}`, body: how }, fetch, ctx);
   }
   await settleVotes(env, ctx, space);
@@ -1041,7 +1057,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     // `view` changes when what this person can see does: the app then fetches everything again, so what they can no
     // longer see leaves their device too.
     view: kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : '',
-    kids, removals, hides, reports, quiet: !!me.quiet,
+    kids, removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
     posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     post_comments: postComments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
@@ -1167,14 +1183,14 @@ async function geo(url, env, accountId) {
 // ---------- asking to get in ----------
 
 /** Records a device asking to join or sign back in as person `p`, and asks everyone already in the space. */
-async function askToJoin(env, ctx, space, p, kind, accountId, label, pub) {
+async function askToJoin(env, ctx, space, p, kind, accountId, label, pub, nick = null) {
   // With a public key (for a private space's key), the check number comes from it, so a swapped key would show a
   // different number on the approving phone, which works it out for itself.
   const key = typeof pub === 'string' && PUB_RE.test(pub) ? pub : null;
   const id = uid(), secret = randomToken(), check = key ? await pubCheck(key) : String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
   const now = Date.now();
-  await run(env, `INSERT INTO join_requests (id, space_id, person_id, kind, account_id, secret_hash, label, check_code, pub, created_at, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, key, now, now + REQUEST_TTL);
+  await run(env, `INSERT INTO join_requests (id, space_id, person_id, kind, account_id, secret_hash, label, check_code, pub, nick, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, space, p.id, kind, accountId, await sha256(secret), cleanText(label, 60) || 'A device', check, key, nick, now, now + REQUEST_TTL);
   const rev = await bump(env, space);
   poke(env, ctx, space, { type: 'changed', rev });
   // A kid is let in by their parents; anyone else by anyone in the space.
@@ -1555,9 +1571,9 @@ async function api(request, env, ctx, url) {
     : undefined);
 
   if (path === '/api/me' && method === 'GET') {
-    const mine = await all(env, `SELECT s.id, s.name, s.shape, s.family, s.e2e, p.id AS me FROM people p JOIN spaces s ON s.id = p.space_id
+    const mine = await all(env, `SELECT s.id, s.name, s.shape, s.family, s.e2e, p.id AS me, p.nick FROM people p JOIN spaces s ON s.id = p.space_id
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
-    const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async (s) => ({ ...s, family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
+    const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async (s) => ({ ...s, nick: await openNick(env, s.id, s.me, s.nick), family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
     return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces, limited: !!me.scope });
   }
@@ -1617,7 +1633,7 @@ async function api(request, env, ctx, url) {
     await widen(env, me, [c.space_id]); // it opens nothing until someone approves and the person is this account's
     if (validTimezone(b.timezone)) await run(env, 'UPDATE people SET timezone = ? WHERE id = ?', b.timezone, p.id);
     const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
-    return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label, b.pub), 202);
+    return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label, b.pub, await sealNick(env, c.space_id, p.id, b.nick)), 202);
   }
 
   if (path === '/api/spaces' && method === 'POST') {
@@ -1690,6 +1706,12 @@ async function api(request, env, ctx, url) {
     await run(env, 'UPDATE spaces SET name = ?, long_distance = ?, remove_rule = ? WHERE id = ?', name, ld, rule, space);
     if (rule !== s.remove_rule) await settleVotes(env, ctx, space);
     return changed(rev);
+  }
+  // Your own name for this space; empty goes back to the one everyone sees. Nobody else is told, so nothing is poked.
+  if (rest[0] === 'nick' && rest.length === 1 && method === 'PUT') {
+    const sealed = await sealNick(env, space, person.id, (await body(request)).nick);
+    await run(env, 'UPDATE people SET nick = ? WHERE id = ?', sealed, person.id);
+    return json({ nick: await openNick(env, space, person.id, sealed) });
   }
   if (rest[0] === 'people' && rest[1] && method === 'PUT') {
     const b = await body(request);
@@ -1850,7 +1872,7 @@ async function api(request, env, ctx, url) {
       q(env, "UPDATE join_requests SET status = 'approved', decided_by = ?, wrapped = ?, scope = ? WHERE id = ?", person.id,
         r.pub && typeof b.wrapped === 'string' && b.wrapped.length < 2000 ? b.wrapped : null,
         r.account_id === me.accountId ? me.scope && JSON.stringify(me.scope) : JSON.stringify([space]), r.id),
-      ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, local = 0, kid = 0, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id), reshape(env, space)] : []),
+      ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, local = 0, kid = 0, nick = ?, rev = ?, updated_at = ? WHERE id = ?', r.account_id, r.nick, rev, Date.now(), p.id), reshape(env, space)] : []),
     ]);
     if (r.kind === 'invite') {
       const others = (await otherAccounts(env, space, r.account_id)).filter((a) => a !== me.accountId);

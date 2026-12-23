@@ -39,7 +39,7 @@ async function letIn(joiner, approver) {
 async function pick(p, name) {
   await p.click('.space-pill');
   await p.click(`.space-menu [data-act="open-space"]:has-text("${name}")`);
-  await until(p, (S, n) => S.spaceName(S.state.spaceId) === n && !S.state.syncing && S.state.space?.name === n, name);
+  await until(p, (S, n) => S.spaceName(S.state.spaceId) === n && !S.state.syncing && S.state.space?.id === S.state.spaceId, name);
 }
 async function log(p, title, withPhoto) {
   await p.click('.fab');
@@ -199,6 +199,7 @@ await R.click('.space-menu a:has-text("Join with a code")');
 await R.fill('input[name=code]', dan);
 await R.click('form[data-form="invite"] button');
 await R.waitForSelector('text=becomes another space');
+await R.fill('input[name=nick]', 'Her family');
 await shot(R, 's7-join');
 ok(!(await R.locator('input[name=of_age]').count()), 'someone already signed in isn’t asked their age again');
 await R.click('text=Join as Dan');
@@ -208,10 +209,38 @@ await shot(R, 's8-waiting');
 await Y.goto(`${BASE}/app#/home`);
 await store(Y, (S) => S.sync());
 await Y.click('.request [data-act="req-approve"]');
-await R.waitForSelector("text=You're in Family", { timeout: 15000 });
+await R.waitForSelector("text=You're in Her family", { timeout: 15000 });
 ok((await store(R, (S) => S.spaceName(S.state.spaceId))) === 'Diary', 'joining in the background does not pull you out of the open space');
-await pick(R, 'Family');
+await R.click('.space-pill');
+await R.waitForSelector('.space-menu button:has-text("Her family") small:text-is("Family")');
+await shot(R, 's9-menu-own-name');
+await R.click('.space-menu', { position: { x: 5, y: 600 } });
+await pick(R, 'Her family');
 await R.waitForSelector('text=Sunday lunch');
+
+// Your own name for a space: changed on Us, seen by nobody else, and out of sight while presenting.
+await R.goto(`${BASE}/app#/us`);
+await R.waitForSelector('h2:has-text("Her family")');
+await shot(R, 's10-us-own-name');
+await R.click('[data-act="rename-space"]');
+ok(await R.inputValue('form[data-form="space-names"] input[name=name]') === 'Family' && await R.inputValue('input[name=nick]') === 'Her family', 'the pencil shows both names');
+await shot(R, 's11-names');
+await R.fill('input[name=nick]', 'The in-laws');
+await store(R, (S) => S.sync());
+ok(await R.inputValue('input[name=nick]') === 'The in-laws', 'a sync does not wipe what is being typed');
+await R.click('form[data-form="space-names"] >> text=Save');
+await R.waitForSelector('.space-pill:has-text("The in-laws")');
+await R.reload();
+await R.waitForSelector('h2:has-text("The in-laws")');
+await store(M, (S) => S.sync());
+ok(await store(M, (S) => !JSON.stringify(S.state).match(/in-laws|Her family/) && S.spaceName() === 'Family'), 'nobody else sees it');
+await store(R, (S) => S.setPresenting(true));
+await R.reload();
+await R.waitForSelector('.presenting');
+ok(!(await R.locator('#app').innerText()).includes('in-laws'), 'presenting shows the shared name');
+await store(R, (S) => S.setPresenting(false));
+await R.reload();
+await R.waitForSelector('h2:has-text("The in-laws")');
 
 // Leaving one, and being the only one in another.
 await R.goto(`${BASE}/app#/us`);

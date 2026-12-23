@@ -247,7 +247,7 @@ S.on((type, data) => {
     if (!sheetRoute || viewing) {
       const y = scrollY;
       const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
-      if (app.querySelector('.page, .mapwrap') && !typing && !$('.writer-menu', app) && !$('#person-edit form, #add-person form', app)) { renderTab(); scrollTo(0, y); }
+      if (app.querySelector('.page, .mapwrap') && !typing && !$('.writer-menu', app) && !$('#person-edit form, #add-person form, #space-names form', app)) { renderTab(); scrollTo(0, y); }
     }
   }
   if (type === 'net') updateStatus();
@@ -313,7 +313,7 @@ function updatePill() {
   if (card) card.innerHTML = spaceRows();
 }
 const spaceRows = () => S.state.spaces.map((s) => `<button role="menuitemradio" aria-checked="${s.id === S.state.spaceId}" data-act="open-space" data-id="${esc(s.id)}">
-  <span class="grow">${esc(s.name)}${s.e2e ? ' 🔒' : ''}</span>${S.hasNews(s.id) ? '<b class="new">New</b>' : ''}</button>`).join('');
+  <span class="grow">${esc(S.spaceName(s.id))}${s.e2e ? ' 🔒' : ''}${s.nick ? `<small class="in-space">${esc(s.name)}</small>` : ''}</span>${S.hasNews(s.id) ? '<b class="new">New</b>' : ''}</button>`).join('');
 function spaceMenu() {
   const el = document.createElement('div');
   el.className = 'space-menu';
@@ -1028,7 +1028,7 @@ function notifyCard() {
       ${pushOk ? `<label class="switch"><span>Hearts, notes, posts, comments and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios && !nativePush() ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
         : `<p class="small muted">${nativePush() ? "iPhone notifications aren't ready yet." : ios ? 'On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn notifications on there.' : "This browser can't show notifications."} Hearts and notes you miss wait for you on Home.</p>`}
-      ${solo() ? '' : `<label class="switch"><span>Mute ${esc(S.state.space?.name || 'this space')}<small class="d" style="display:block;font-weight:600">No notifications from this space, on any of your devices. Hearts still wait for you on Home.</small></span><input type="checkbox" data-act="quiet" ${S.state.quiet ? 'checked' : ''}></label>`}
+      ${solo() ? '' : `<label class="switch"><span>Mute ${esc(S.spaceName() || 'this space')}<small class="d" style="display:block;font-weight:600">No notifications from this space, on any of your devices. Hearts still wait for you on Home.</small></span><input type="checkbox" data-act="quiet" ${S.state.quiet ? 'checked' : ''}></label>`}
     </div>`;
 }
 function inviteHtml(p) {
@@ -1037,10 +1037,19 @@ function inviteHtml(p) {
     : `<button class="btn primary" data-act="invite" data-id="${esc(p.id)}">Get an invite link</button>`;
 }
 
+/** Us, the pencil: the name everyone sees and your own one. Presenting, your own one stays out of sight. */
+const nickField = (now = '') => `<label class="f">Your name for this space (optional)<input type="text" name="nick" maxlength="60" value="${esc(now)}" placeholder="What do you want to call it?" autocomplete="off"><small>Only you see this. Everyone else keeps seeing the shared name.</small></label>`;
+const namesForm = () => `<form class="card" data-form="space-names">
+  <label class="f">Name everyone sees<input type="text" name="name" maxlength="60" value="${esc(S.state.space?.name || '')}" required autocomplete="off"></label>
+  ${S.presenting() ? '' : nickField(S.nickOf())}
+  <p class="err" role="alert"></p>
+  <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="rename-space">Cancel</button></div></form>`;
+
 function viewUs() {
   const partner = S.partner(), helps = (p) => p.joined;
   return `<section class="page">
-    <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
+    <header class="top"><h2>${esc(S.spaceName() || 'Us')}${S.nickOf() && !S.presenting() ? `<small class="in-space">${esc(S.state.space?.name)} to everyone else</small>` : ''}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
+    <div id="space-names"></div>
     <div class="card"><h3>People</h3>${peopleList()}
     <p class="small muted">Tap someone for their little things${S.others().length ? ' and your secret gift ideas' : ''}.</p>
     ${S.people().length < MAX_PEOPLE ? `<div id="add-person"></div><div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
@@ -1071,7 +1080,7 @@ function viewUs() {
       <div class="chips">
         <button class="btn ghost" data-act="template">Download template</button>
         <label class="btn ghost">Import a file<input type="file" accept=".json,application/json,.zip,application/zip,image/*" multiple data-act="import-file" class="sr"></label>
-        <button class="btn ghost" data-act="export">${S.many() ? `Export ${esc(S.state.space?.name || 'this space')}` : 'Export everything'}</button>
+        <button class="btn ghost" data-act="export">${S.many() ? `Export ${esc(S.spaceName() || 'this space')}` : 'Export everything'}</button>
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
     </div>
@@ -1088,8 +1097,8 @@ function viewUs() {
       ${globalThis.HeartmapNative ? '' : `<p class="small">Enjoying it? You can <a href="${KOFI_URL}" target="_blank" rel="noopener">support Heartmap on Ko-fi</a>.</p>`}
       <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
       <button class="btn quiet" data-act="delete-me" style="align-self:flex-start;min-height:44px">Delete my data</button>
-      ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.state.space?.name || 'this space')}</button>`
-    : S.many() ? `<button class="btn quiet" data-act="leave" data-erase style="align-self:flex-start;min-height:44px">Delete ${esc(S.state.space?.name || 'this space')}</button>` : ''}
+      ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.spaceName() || 'this space')}</button>`
+    : S.many() ? `<button class="btn quiet" data-act="leave" data-erase style="align-self:flex-start;min-height:44px">Delete ${esc(S.spaceName() || 'this space')}</button>` : ''}
     </div>
   </section>`;
 }
@@ -1156,7 +1165,7 @@ function viewPerson(p) {
       <p class="small muted">${self ? 'You' : p.kid ? kidLine(p) : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${S.isAdmin(p.id) && S.isCircle() ? ' · Admin' : ''}${p.home_name ? ` · ${esc(p.home_name)}` : ''}${bday ? `<br>🎂 ${esc(fmtBirthday(p))}${bday.days === 0 ? ' · today!' : bday.days <= 60 ? ` · in ${plural(bday.days, 'day')}` : ''}` : ''}</p></div></div>
     <div id="person-edit"></div>
     <div class="card"><h3>${icon('heart', 18)} Little things</h3>
-      <p class="small muted">${self ? 'Things about you worth remembering.' : `The things to remember about ${esc(p.display_name)}.`} Everyone in ${esc(S.state.space?.name || 'this space')} can see and add to these.</p>
+      <p class="small muted">${self ? 'Things about you worth remembering.' : `The things to remember about ${esc(p.display_name)}.`} Everyone in ${esc(S.spaceName() || 'this space')} can see and add to these.</p>
       ${things.map((n) => (ui.editNote === n.id ? thingForm(p, n) : `<div class="row note" style="align-items:flex-start">
         <div class="grow">${n.label ? `<p class="small" style="color:var(--rose-deep)"><b>${esc(n.label)}</b></p>` : ''}<p>${noteText(n.body)}</p>
         <p class="small muted">Added by ${esc(by(n))}${n.pending ? ' · saving' : ''}</p></div>
@@ -1486,7 +1495,7 @@ let pendingFiles = null;
 
 /** Who else could be kept from seeing a moment: offered once there's a circle, or a kid. */
 function whoSees(f) {
-  const space = S.state.space?.name || 'your space', co = S.coparents(), me = S.me();
+  const space = S.spaceName() || 'your space', co = S.coparents(), me = S.me();
   const parents = f.sees === 'parents' || (S.isParent() && S.actingId() === S.state.meId && (!f.by || f.by === S.state.meId || co.some((p) => p.id === f.by)));
   if (!parents && !S.isCircle() && !S.people().some((p) => p.kid)) return '';
   const opt = (v, title, text) => `<label class="radio"><input type="radio" name="sees" value="${v}" ${(f.sees || 'all') === v ? 'checked' : ''}><span class="grow">${title}<small>${text}</small></span>${v === 'all' ? '' : icon('lock', 18)}</label>`;
@@ -1515,7 +1524,7 @@ function viewForm() {
         : `<label class="f">Time (optional)<input type="time" name="time" value="${esc(f.time)}"></label>`}</div>
     ${f.kind === 'trip' ? '' : `<label class="switch"><span>More than one day</span><input type="checkbox" name="multi" data-act="multi" ${f.multi ? 'checked' : ''}></label>`}
     ${f.kind === 'milestone' ? `<label class="switch"><span>Repeats every year<small class="d" style="display:block;font-weight:600">Counts down on Home and reminds you both on the day</small></span><input type="checkbox" name="yearly" ${f.yearly ? 'checked' : ''}></label>` : ''}
-    <label class="switch"><span>Hide when presenting<small class="d" style="display:block;font-weight:600">It and its photos stay out of view in presentation mode, for everyone in ${esc(S.state.space?.name || 'your space')}</small></span><input type="checkbox" name="discreet" ${f.discreet ? 'checked' : ''}></label>
+    <label class="switch"><span>Hide when presenting<small class="d" style="display:block;font-weight:600">It and its photos stay out of view in presentation mode, for everyone in ${esc(S.spaceName() || 'your space')}</small></span><input type="checkbox" name="discreet" ${f.discreet ? 'checked' : ''}></label>
     ${S.people().length > 1 ? `<fieldset class="f"><legend>Who was there?</legend><div class="chips">${S.people().map((p) =>
       `<button type="button" class="chip" data-act="with" data-id="${esc(p.id)}" aria-pressed="${f.with.includes(p.id)}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.id === S.state.meId ? `${p.display_name} (you)` : p.display_name)}</button>`).join('')}</div></fieldset>` : ''}
     ${whoSees(f)}
@@ -1782,6 +1791,7 @@ async function joinScreen(code) {
       <h1 class="wordmark" style="font-size:34px">heartmap</h1>
       <h1>${esc(inv.from)} invited you</h1>
       <p class="muted">Join <b>${esc(inv.space)}</b> as <b>${esc(inv.as)}</b> to share your calendar, photos and map of places together.${S.state.spaceId ? ' It becomes another space next to the ones you have. Nobody in it can see those.' : ''}</p>
+      ${nickField()}
       ${ageCheck()}
       <p class="err" role="alert"></p>
       <button class="btn primary block" data-act="accept" data-code="${esc(code)}" data-title="${esc(inv.space)}">Join as ${esc(inv.as)}</button>
@@ -2036,7 +2046,7 @@ document.addEventListener('click', async (e) => {
     case 'accept': {
       if (!ageOk()) { $('.err', app).textContent = AGE_FIRST; break; }
       el.disabled = true;
-      try { await S.acceptInvite(el.dataset.code, el.dataset.title, ageOk()); history.replaceState(null, '', S.state.spaceId ? '#/wait' : '#/home'); waitScreen(); }
+      try { await S.acceptInvite(el.dataset.code, el.dataset.title, ageOk(), $('input[name=nick]', app)?.value.trim()); history.replaceState(null, '', S.state.spaceId ? '#/wait' : '#/home'); waitScreen(); }
       catch (err) { el.disabled = false; $('.err', app).textContent = err.message; }
       break;
     }
@@ -2056,7 +2066,7 @@ document.addEventListener('click', async (e) => {
     case 'add-person-cancel': $('#add-person').innerHTML = ''; break;
     case 'set-admin': {
       const p = S.state.people[el.dataset.id], on = !!el.dataset.on;
-      if (!confirm(on ? `Make ${p.display_name} an admin of ${S.state.space?.name || 'this space'}?` : `Stop ${p.display_name} being an admin?`)) break;
+      if (!confirm(on ? `Make ${p.display_name} an admin of ${S.spaceName() || 'this space'}?` : `Stop ${p.display_name} being an admin?`)) break;
       try { await S.api('POST', `/api/spaces/${S.state.spaceId}/people/${p.id}/admin`, { admin: on }); $('#person-edit', sheet).innerHTML = ''; await S.sync(); renderSheet(); toast(on ? `${p.display_name} is an admin now` : 'Done'); } catch (err) { toast(err.message); }
       break;
     }
@@ -2113,8 +2123,8 @@ document.addEventListener('click', async (e) => {
       break;
     case 'leave':
       if ('erase' in el.dataset) {
-        if (!confirm(`Delete ${S.state.space?.name || 'this space'}? Nobody else has joined it, so its moments, photos and comments are erased for good. Your other spaces stay as they are.`)) break;
-      } else if (!confirm(`Leave ${S.state.space?.name || 'this space'}? It disappears from all your devices. Your moments and comments stay with the others. To come back, someone has to add and invite you again.`)) break;
+        if (!confirm(`Delete ${S.spaceName() || 'this space'}? Nobody else has joined it, so its moments, photos and comments are erased for good. Your other spaces stay as they are.`)) break;
+      } else if (!confirm(`Leave ${S.spaceName() || 'this space'}? It disappears from all your devices. Your moments and comments stay with the others. To come back, someone has to add and invite you again.`)) break;
       try { await S.leaveSpace(); toast('erase' in el.dataset ? 'Deleted.' : 'You left.'); } catch (err) { toast(err.message); }
       break;
     case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
@@ -2142,7 +2152,7 @@ document.addEventListener('click', async (e) => {
     case 'note-cancel': ui.editNote = null; renderSheet(); break;
     case 'note-delete': {
       const n = S.state.notes[el.dataset.id];
-      if (!n || !confirm(n.kind === 'gift' ? 'Delete this gift idea?' : `Delete this for everyone in ${S.state.space?.name || 'this space'}?`)) break;
+      if (!n || !confirm(n.kind === 'gift' ? 'Delete this gift idea?' : `Delete this for everyone in ${S.spaceName() || 'this space'}?`)) break;
       ui.editNote = null;
       await S.deleteNote(n.id);
       break;
@@ -2155,8 +2165,10 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'rename-space': {
-      const name = prompt('Name this space', S.state.space?.name || '');
-      if (name?.trim()) { await S.api('PATCH', `/api/spaces/${S.state.spaceId}`, { name: name.trim() }).catch((err) => toast(err.message)); S.sync(); }
+      const box = $('#space-names');
+      if ($('form', box)) { box.innerHTML = ''; break; }
+      box.innerHTML = namesForm();
+      $('input', box).focus();
       break;
     }
     case 'template': {
@@ -2347,6 +2359,14 @@ document.addEventListener('submit', async (e) => {
       if (!local) { const code = (await S.api('POST', `/api/spaces/${space}/invite`, { person: r.id })).code; if (space === S.state.spaceId) ui.codes[r.id] = code; }
       if (tab === 'us') renderTab();
       toast(how === 'kid' ? `${name} is part of your story now ♥` : local ? `${name} can write here now. Tap the name at the top of Home to switch.` : `Now invite ${name} ♥`, 4000);
+    }
+    if (kind === 'space-names') {
+      const name = String(d.get('name') || '').trim();
+      if (!name) throw new Error('Give your space a name.');
+      await S.nameSpace(name, d.has('nick') ? String(d.get('nick')).trim() : S.nickOf());
+      form.remove();
+      if (tab === 'us') renderTab();
+      toast('Saved ♥');
     }
     if (kind === 'person') {
       const p = S.state.people[form.dataset.id];

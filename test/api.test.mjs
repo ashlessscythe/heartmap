@@ -1467,6 +1467,52 @@ test('several spaces: notifications name the space for whoever is in more than o
   assert.deepEqual(sent.ab, { title: 'Today: Dinner', body: 'at 19:00', route: '#/calendar' });
 });
 
+test('your own name for a space: only you see it, in your list, sync and notifications', async () => {
+  const { env, a, b, mum, space, fam, yaelInFam } = await twoSpaces();
+  const mine = async (c, id) => (await c.get('/api/me')).body.spaces.find((s) => s.id === id).nick;
+  const rev = (await mum.get(`/api/spaces/${fam}/sync?since=0`)).body.rev;
+  assert.equal(await mine(a, fam), null);
+  assert.deepEqual((await a.put(`/api/spaces/${fam}/nick`, { nick: '  The zoo ' })).body, { nick: 'The zoo' });
+  assert.equal(await mine(a, fam), 'The zoo');
+  assert.equal((await a.get(`/api/spaces/${fam}/sync?since=0`)).body.nick, 'The zoo');
+  assert.deepEqual(await names(a), ['Yael & Riley', 'Family'], 'the shared name stays');
+  // Nobody else gets it, or even hears that something changed.
+  const theirs = (await mum.get(`/api/spaces/${fam}/sync?since=0`)).body;
+  assert.equal(theirs.rev, rev);
+  assert.equal(theirs.nick, null);
+  assert.ok(!JSON.stringify([theirs, (await mum.get('/api/me')).body, (await mum.get(`/api/spaces/${fam}/export`)).body]).includes('zoo'));
+  assert.equal((await b.put(`/api/spaces/${fam}/nick`, { nick: 'x' })).status, 403);
+  if (env.HEARTMAP_DATA_KEY) assert.match(env.DB.raw.prepare('SELECT nick FROM people WHERE id = ?').get(yaelInFam).nick, /^hm2:/, 'sealed at rest');
+  // Notifications: mine say my name for it. Someone else's, about the same thing, never do.
+  await b.post('/api/spaces', { name: 'Diary', me: { name: 'Riley' }, others: [] });
+  await a.put(`/api/spaces/${space}/nick`, { nick: 'My love' });
+  await a.get('/api/notices'); await b.get('/api/notices');
+  const accts = await Promise.all([a, b].map(async (c) => (await c.get('/api/me')).body.account));
+  await notify(env, accts, { space_id: space, kind: 'reminder', title: 'Today: Dinner', body: 'at 19:00' });
+  assert.equal((await a.get('/api/notices')).body[0].body, 'My love · at 19:00');
+  assert.equal((await b.get('/api/notices')).body[0].body, 'Yael & Riley · at 19:00');
+  // Empty, or the same as the shared name: back to the shared one.
+  for (const nick of ['', 'Family', null]) {
+    await a.put(`/api/spaces/${fam}/nick`, { nick: 'The zoo' });
+    assert.equal((await a.put(`/api/spaces/${fam}/nick`, { nick })).body.nick, null);
+  }
+  // It goes when you leave.
+  await a.put(`/api/spaces/${fam}/nick`, { nick: 'The zoo' });
+  await a.post(`/api/spaces/${fam}/leave`);
+  assert.equal(env.DB.raw.prepare('SELECT nick FROM people WHERE id = ?').get(yaelInFam).nick, null);
+});
+
+test('your own name for a space can be given while joining, and is yours once someone lets you in', async () => {
+  const { a, b, mum, fam } = await twoSpaces();
+  const dan = (await a.get(`/api/spaces/${fam}/sync?since=0`)).body.people.find((p) => p.display_name === 'Dan').id;
+  const { code } = (await a.post(`/api/spaces/${fam}/invite`, { person: dan })).body;
+  const ask = (await b.post(`/api/invites/${code}/accept`, { nick: 'Her family' })).body;
+  assert.ok(!JSON.stringify((await mum.get(`/api/spaces/${fam}/sync?since=0`)).body).includes('Her family'), 'the one letting them in does not see it');
+  assert.equal((await mum.post(`/api/spaces/${fam}/requests/${ask.request}`, { approve: true })).status, 200);
+  assert.equal((await b.get('/api/me')).body.spaces.find((s) => s.id === fam).nick, 'Her family');
+  assert.ok(!JSON.stringify((await a.get(`/api/spaces/${fam}/sync?since=0`)).body).includes('Her family'));
+});
+
 test('a sign-in link approved by someone in one space never opens the person\'s other spaces', async () => {
   const { env, a, b, mum, space, fam, yaelInFam, yael } = await twoSpaces();
   // Mum makes a link for Yael and lets the device in herself.

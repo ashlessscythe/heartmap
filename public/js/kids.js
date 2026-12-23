@@ -83,7 +83,7 @@ export async function kidAct(act, el) {
       await S.kidPost(p.id, 'parents', { person: S.state.meId, on: false });
       h.redraw(); break;
     case 'kid-remove': {
-      if (!confirm(`Remove ${name} from ${S.state.space?.name || 'this space'}?`)) break;
+      if (!confirm(`Remove ${name} from ${S.spaceName() || 'this space'}?`)) break;
       const n = S.moments().filter((m) => m.written_by === p.id).length + S.posts().filter((x) => x.person_id === p.id).length;
       const all = confirm(`Also delete everything saved under ${name}’s name${n ? ` (${plural(n, 'moment or post', 'moments and posts')})` : ''}, with comments and photos?\n\nOK deletes it for good. Cancel keeps it here under ${name}’s name.`);
       await S.removeKid(p.id, all);

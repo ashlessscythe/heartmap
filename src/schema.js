@@ -191,4 +191,8 @@ export const MIGRATIONS = [
   'UPDATE people SET can = NULL WHERE can IS NOT NULL',
   'UPDATE devices SET handed = 0 WHERE handed = 1',
   'DROP TABLE IF EXISTS kid_asks',
+  // What this person calls the space (sealed, see nickAad in worker.js): only they ever see it. On a join request:
+  // what they typed when joining, kept until someone lets them in.
+  'ALTER TABLE people ADD COLUMN nick TEXT',
+  'ALTER TABLE join_requests ADD COLUMN nick TEXT',
 ];
