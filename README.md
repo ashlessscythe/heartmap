@@ -49,7 +49,7 @@ solo profiles can switch on later without a migration.
   so that works offline too.
 - **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
-  one-time 10-minute code. Sign in with Apple comes with the iPhone shell.
+  one-time 10-minute code. Sign in with Apple (optional, `src/apple.js`) brings every space back on a new phone.
 - **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
   without a pin), day and time (trips get an end day), who was there, a sticker, photos (shrunk on the phone to 1600px
   plus a 480px thumbnail) and a note. Future days default to "plan".
@@ -114,6 +114,7 @@ node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
+node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, against a stand-in for Apple (no wrangler dev needed)
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode

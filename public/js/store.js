@@ -46,7 +46,7 @@ const blank = () => ({
   locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], view: '',
 });
 export const state = {
-  token: null, account: null, spaces: [], limited: false, spaceId: null, ...blank(),
+  token: null, account: null, spaces: [], limited: false, apple: null, spaceId: null, ...blank(),
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
@@ -66,8 +66,8 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view } = state;
-  const saved = [kvSet('state', { account, spaces, limited, spaceId })];
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view } = state;
+  const saved = [kvSet('state', { account, spaces, limited, apple, spaceId })];
   if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
@@ -221,11 +221,36 @@ async function useAccount({ account, token, same }) {
 async function newAccount(ofAge) {
   if (state.token) return;
   await useAccount(await api('POST', '/api/account', { label: deviceLabel(), of_age: ofAge === true }));
+  await linkAppleTicket();
 }
 export async function claimLink(code) {
   await useAccount(await api('POST', '/api/link/claim', { code, label: deviceLabel() }));
+  await linkAppleTicket();
   await loadMe();
 }
+// ---- Sign in with Apple (apple.js has the button and the trip to Apple) ----
+
+// From an Apple Account nobody has linked yet: links it once this device is in. Kept only until the page closes, so it
+// can't end up on someone else who signs in here later.
+let appleTicket = null;
+export const appleWaiting = () => !!appleTicket;
+export const dropAppleTicket = () => { appleTicket = null; };
+async function linkAppleTicket() {
+  const ticket = appleTicket;
+  appleTicket = null;
+  if (ticket) await api('POST', '/api/apple/link', { ticket }).catch(() => {}); // Us still offers it
+}
+/** Signs this device in as whoever linked this Apple Account: 'in', or 'unknown' when nobody has. */
+export async function appleSignIn(proof) {
+  const r = await api('POST', '/api/apple/signin', { ...proof, label: deviceLabel() });
+  if (r.unknown) { appleTicket = r.ticket; return 'unknown'; }
+  await useAccount(r);
+  await loadMe();
+  return 'in';
+}
+export async function linkApple(proof) { state.apple = (await api('POST', '/api/apple/link', proof)).apple; persist(); }
+export async function unlinkApple() { await api('DELETE', '/api/apple'); state.apple = null; persist(); }
+
 function deviceLabel() {
   const ua = navigator.userAgent;
   const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Browser';
@@ -275,6 +300,7 @@ function takeMe(r) {
   state.push = r.push;
   state.apns = !!r.apns;
   state.limited = !!r.limited;
+  state.apple = r.apple || null;
   for (const s of r.spaces) if (!known.has(s.id)) {
     if (!localStorage.getItem(seenKey(s.id))) localStorage.setItem(seenKey(s.id), String(s.news_at || 1));
     if (!tapsAt(s.id)) localStorage.setItem(`${TAPS_AT}:${s.id}`, String(s.news_at || 1));
@@ -377,7 +403,7 @@ export async function checkPending(open = true) {
     if (d.pub === r.key.pub) pendingKey = await E.unwrap(r.key.wrapped, d.privateKey, d.pub).catch(() => null);
     if (pendingKey) await kvSet('e2e-offer', pendingKey).catch(() => {});
   }
-  if (p.kind === 'rejoin') await useAccount(r);
+  if (p.kind === 'rejoin') { await useAccount(r); await linkAppleTicket(); }
   // Someone already using Heartmap here isn't pulled away from what they're doing: the new space waits in the list.
   if (state.spaceId && !open) await refreshSpaces(); else await loadMe(r.space);
   approved = r.space || null;

@@ -94,6 +94,12 @@ button { cursor: pointer; }
 .btn.quiet { background: none; color: var(--rose-deep); min-height: 44px; padding: 0 8px; }
 .btn.danger { background: none; color: var(--danger); border: 2px solid var(--danger-line); }
 .btn.block { width: 100%; }
+/* Sign in with Apple: black, or white on dark themes; no other colours (Apple's rules). The logo file is as tall as the button. */
+.btn.apple { background: #000; color: #FFF; min-height: 50px; height: 50px; padding: 0 16px; gap: 0; font: 600 21px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; letter-spacing: 0; text-transform: none; }
+.btn.apple svg { height: 50px; width: auto; flex-shrink: 0; margin-right: 4px; }
+:is([data-theme="night"], [data-theme="neon"], [data-theme="mainframe"], [data-theme="arcade"], [data-theme="spellbook"]) .btn.apple { background: #FFF; color: #000; }
+.apple-setup { display: flex; flex-direction: column; gap: 8px; }
+.apple-setup[hidden], #apple-card[hidden] { display: none; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 .icon-btn { width: 44px; height: 44px; border-radius: 50%; border: none; background: var(--white); display: grid; place-items: center; color: var(--ink); box-shadow: var(--shadow); flex-shrink: 0; }
 .icon-btn.rose { background: var(--rose); color: var(--on-rose); }

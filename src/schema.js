@@ -102,7 +102,12 @@ CREATE INDEX IF NOT EXISTS reports_space ON reports(space_id);
 CREATE TABLE IF NOT EXISTS guardians (kid_id TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (kid_id, person_id));
 CREATE INDEX IF NOT EXISTS guardians_person ON guardians(person_id);
--- Worker settings it makes itself (the VAPID key pair).
+-- Sign in with Apple (see apple.js), one per account. sub_hash: Apple's ID for the person, hashed. refresh (sealed) is
+-- only kept to take the link back at Apple. scope: which spaces it opens, as on devices. Without an account_id it is
+-- waiting: for someone new to finish setting up (ticket_hash, until expires_at), or to be taken back at Apple.
+CREATE TABLE IF NOT EXISTS apple_links (sub_hash TEXT PRIMARY KEY, account_id TEXT UNIQUE, client TEXT NOT NULL, refresh TEXT NOT NULL,
+  scope TEXT, ticket_hash TEXT, created_at INTEGER NOT NULL, expires_at INTEGER);
+-- Worker settings it makes itself (the VAPID key pair) or remembers (whether Apple accepts our key).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
 
@@ -201,4 +206,6 @@ export const MIGRATIONS = [
   'ALTER TABLE photos ADD COLUMN link TEXT',
   'CREATE INDEX IF NOT EXISTS moments_link ON moments(link) WHERE link IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS moments_linked ON moments(space_id, link) WHERE link IS NOT NULL',
+  // 1 on a device that linked Apple or signed in with it: what it is let into later, Apple opens too (see widen).
+  'ALTER TABLE devices ADD COLUMN apple INTEGER NOT NULL DEFAULT 0',
 ];

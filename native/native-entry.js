@@ -13,6 +13,7 @@
 //    NotifyExtension decrypts it with the key put in the Keychain here. Tapping one opens the page it names.
 //  - Home Screen widgets (ios/App/Widgets) show what public/js/widget.js hands them through WidgetPlugin.swift; tapping
 //    one opens the app at heartmap://in/<space>/moment/<id>, which becomes the route #/in/….
+//  - Sign in with Apple (AppleSignInPlugin.swift) shows iOS's own sheet; the server checks what Apple answers.
 //  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -26,6 +27,7 @@ const Keychain = registerPlugin('Keychain');
 const Biometric = registerPlugin('Biometric');
 const PushNotifications = registerPlugin('PushNotifications');
 const Widget = registerPlugin('Widget');
+const AppleSignIn = registerPlugin('AppleSignIn');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -102,6 +104,10 @@ globalThis.HeartmapNative = {
   backup,
   push: { enable: enablePush },
   widget: Capacitor.getPlatform() === 'ios' ? { photos: async () => (await Widget.photos()).ids, set: (v) => Widget.set(v), clear: () => Widget.clear() } : null,
+  apple: Capacitor.getPlatform() === 'ios' ? {
+    /** Shows Apple's sheet. Resolves { id_token, code }, or null if it was closed. `nonce` is already hashed. */
+    signIn: async (nonce) => { const r = await AppleSignIn.signIn({ nonce }); return r.cancelled ? null : { id_token: r.idToken, code: r.code }; },
+  } : null,
   keychain: {
     get: async (key) => (await Keychain.get({ key })).value ?? null,
     set: (key, value) => Keychain.set({ key, value }),

@@ -15,6 +15,7 @@ import { useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.j
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import * as W from './widget.js';
+import { appleCard, showAppleCard, showAppleSetup, resumeApple, appleAct } from './apple.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -131,6 +132,7 @@ function renderTab() {
   if (tab !== 'map' && tab !== 'us' && tab !== 'search' && tab !== 'wall') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
   if (S.presenting()) app.insertAdjacentHTML('afterbegin', `<div class="presenting" role="status">${icon('eye', 16)} Presenting<button class="btn quiet" data-act="present-exit">Stop</button></div>`);
   if (tab !== 'map' && tab !== 'search') $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
+  if (tab === 'us') showAppleCard();
   hydratePhotos(app);
   document.title = `${TABS[tab] || 'Search'} · Heartmap`;
 }
@@ -334,7 +336,7 @@ function spacesCard() {
     <p class="small muted">${S.many() ? 'Each space has its own people, moments, map and photos. To put a moment in two of them, open it and share it into the other.' : 'You can be in more than one: say, one for the two of you and one with your family. Each has its own people, moments, map and photos, and nobody sees a space they\'re not in.'}</p>
     ${S.many() ? `<div class="list space-list" role="menu" aria-label="Your spaces">${spaceRows()}</div>` : ''}
     <div class="chips"><a class="btn ghost" href="#/new">${icon('plus', 18)} Start a space</a><a class="btn ghost" href="#/new/join">Join with a code</a></div>
-    ${S.state.limited ? `<p class="small muted">This device was let in by someone in ${S.many() ? 'these spaces' : 'this space'}, so it opens only ${S.many() ? 'these' : 'this one'}. In others too? Get a device code from another device of yours, or a sign-in link from someone in that space.</p>
+    ${S.state.limited ? `<p class="small muted">This device was let in by someone in ${S.many() ? 'these spaces' : 'this space'}, so it opens only ${S.many() ? 'these' : 'this one'}. In others too? Get a device code from another device of yours, or a sign-in link from someone in that space.${S.state.apple && !S.state.apple.some ? ' Or sign out here, then sign in with Apple.' : ''}</p>
       <button class="btn quiet" data-act="have-link" style="align-self:flex-start">I have a device code</button>` : ''}</div>`;
 }
 function pendingCard() {
@@ -1079,6 +1081,7 @@ function viewUs() {
       <div id="devices"></div>
       <button class="btn quiet" data-act="devices" style="align-self:flex-start">Show signed-in devices</button>
     </div>
+    ${appleCard()}
     <div class="card"><h3>Import and export</h3>
       <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first. To bring photos too, pick the file and the photos together, or a .zip of them all.</p>
       <div class="chips">
@@ -1757,6 +1760,7 @@ function setupScreen(step = 'start') {
     : `<h1 class="wordmark" style="font-size:34px">heartmap</h1>
       <h1>Who is this for?</h1>
       <p class="muted">Keep a shared log of your time together: where you went, when, and what it was like. As a calendar, a gallery and a map of every place you've been.</p>`}
+      ${more ? '' : '<div id="apple-setup" class="apple-setup" hidden></div>'}
       <div class="list" style="gap:10px" role="group" aria-label="Shape">
         ${SHAPES.map(([k, title, text, colors]) => `<button class="shape" data-act="shape" data-shape="${k}" aria-pressed="${ui.shape === k}"><span class="avatars">${colors.map((c, i) => `<span class="avatar" style="background:${c}">${'ABC'[i]}</span>`).join('')}</span><span><b>${title}</b><br><span class="small muted">${text}</span></span></button>`).join('')}
       </div>
@@ -1793,6 +1797,7 @@ function setupScreen(step = 'start') {
         <p class="err" role="alert"></p><button class="btn primary block">Continue</button></form>
     </section>`;
   }
+  if (step === 'start') showAppleSetup();
   if (step !== 'start') $('input', app)?.focus(); // on the first step, the question comes before the keyboard
 }
 
@@ -1945,7 +1950,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -2248,7 +2253,7 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'signout':
-      if (confirm('Sign out of Heartmap on this device? Your moments stay safe; to come back, use a device code from another device or your partner\'s invite.')) S.signOutHere();
+      if (confirm(`Sign out of Heartmap on this device? Your moments stay safe; to come back, use ${S.state.apple ? 'Sign in with Apple, or ' : ''}a device code from another device or a sign-in link from someone in your space.`)) S.signOutHere();
       break;
   }
 });
@@ -2427,13 +2432,14 @@ document.addEventListener('submit', async (e) => {
 
 (async () => {
   if ('serviceWorker' in navigator && !globalThis.HeartmapNative) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  const forgot = { onForgot: () => { if (confirm('Forgot the passcode? Sign out of Heartmap on this device to reset it. Your moments stay safe; sign back in with a device code from another device or a sign-in link from someone in your space.')) { clearLock(); kidDone(); S.signOutHere(); } } };
+  const forgot = { onForgot: () => { if (confirm('Forgot the passcode? Sign out of Heartmap on this device to reset it. Your moments stay safe; sign back in with Apple (if you linked it), a device code from another device or a sign-in link from someone in your space.')) { clearLock(); kidDone(); S.signOutHere(); } } };
   watchLock(forgot);
   await initBio();
   // Updated while a kid had the phone (apps up to 1.23): only a parent's passcode opens it, once.
   if (withKid()) { await lockScreen({ ...forgot, handBack: true }); kidDone(); } else await lockScreen(forgot);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();
+  await resumeApple();
   W.start();
   if (S.state.token) {
     S.loadMe().then(() => {

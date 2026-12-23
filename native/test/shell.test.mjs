@@ -121,3 +121,16 @@ test('widgets: embedded, reading the same Keychain group the app writes, and the
   assert.match(read(ios, 'Widgets', 'WidgetData.swift'), /heartmap:\/\/in\//);
   assert.match(read(here, 'native-entry.js'), /appUrlOpen/);
 });
+
+test('Sign in with Apple: allowed for the app, built, registered, asking for no name or email', () => {
+  const app = path.join(here, 'ios', 'App', 'App');
+  assert.match(read(app, 'App.entitlements'), /<key>com\.apple\.developer\.applesignin<\/key>\s*<array>\s*<string>Default<\/string>/);
+  assert.equal(read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj').match(/AppleSignInPlugin\.swift in Sources/g)?.length, 2, 'in the build phase and its file list');
+  assert.match(read(app, 'KeychainPlugin.swift'), /registerPluginInstance\(AppleSignInPlugin\(\)\)/);
+  const swift = read(app, 'AppleSignInPlugin.swift');
+  assert.match(swift, /jsName = "AppleSignIn"/);
+  assert.match(swift, /requestedScopes = \[\]/);
+  assert.match(read(here, 'native-entry.js'), /registerPlugin\('AppleSignIn'\)/);
+  assert.match(read(pub, 'js', 'apple.js'), /HeartmapNative\?\.apple/);
+  assert.ok(read(here, '..', 'src', 'apple.js').includes("app: 'info.tonysapps.heartmap'"));
+});

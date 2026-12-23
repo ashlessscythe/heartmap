@@ -6,6 +6,7 @@ import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
 import { apnsReady, apnsJwt, sendApns, validApns, validPushKey, APNS_PREFIX, JWT_FRESH } from './apns.js';
+import { APPLE_CLIENTS, appleConfigured, probe, tradeCode, revoke, openToken } from './apple.js';
 import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey, sealText, openText, isSealed } from './seal.js';
 import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
 import { MIN_AGE, NOT_FOR_KIDS, ageOf } from './kids.js';
@@ -100,7 +101,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '23';
+const SCHEMA_VERSION = '24';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -115,7 +116,7 @@ function ensureSchema(env) {
   })().catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
-export const resetSchemaCache = () => { schemaReady = null; keyChecked = null; };
+export const resetSchemaCache = () => { schemaReady = null; keyChecked = null; appleSeen = null; };
 
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const first = (env, sql, ...args) => q(env, sql, ...args).first();
@@ -131,11 +132,11 @@ async function bump(env, spaceId) {
 async function auth(request, env, token) {
   token ??= (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token || token.length > 100) fail(401, 'Sign in first.');
-  const d = await first(env, 'SELECT id, account_id, last_used, scope FROM devices WHERE token_hash = ?', await sha256(token));
+  const d = await first(env, 'SELECT id, account_id, last_used, scope, apple FROM devices WHERE token_hash = ?', await sha256(token));
   if (!d) fail(401, 'This device is signed out.');
   const now = Date.now();
   if (now - d.last_used > 3600e3) await run(env, 'UPDATE devices SET last_used = ? WHERE id = ?', now, d.id);
-  return { deviceId: d.id, accountId: d.account_id, scope: readScope(d.scope) };
+  return { deviceId: d.id, accountId: d.account_id, scope: readScope(d.scope), apple: !!d.apple };
 }
 
 // Which of the account's spaces a device may open: null is all of them, else a list. Someone in one space can let a
@@ -144,12 +145,16 @@ async function auth(request, env, token) {
 // starts or joins. A device code passes on what the device that made it can open.
 const readScope = (v) => { if (v == null) return null; try { const l = JSON.parse(v); return Array.isArray(l) ? l : []; } catch { return []; } };
 const inScope = (scope, space) => !scope || scope.includes(space);
+const scopeText = (scope) => (scope ? JSON.stringify(scope) : null);
 const joinScopes = (a, b) => (a && b ? [...new Set([...a, ...b])] : null);
 /** Lets this device open more of its account's spaces. */
 async function widen(env, me, scope) {
   if (!me.scope) return;
   me.scope = joinScopes(me.scope, scope);
   await run(env, 'UPDATE devices SET scope = ? WHERE id = ?', me.scope && JSON.stringify(me.scope), me.deviceId);
+  if (!me.apple) return;
+  const link = await first(env, 'SELECT scope FROM apple_links WHERE account_id = ?', me.accountId);
+  if (link?.scope) await run(env, 'UPDATE apple_links SET scope = ? WHERE account_id = ?', scopeText(joinScopes(readScope(link.scope), scope)), me.accountId);
 }
 /** Who is asking, on routes that also work signed out; null when nobody (or a stale sign-in) is. */
 const maybeAuth = (request, env) => (request.headers.get('authorization') ? auth(request, env).catch((e) => { if (e instanceof HttpError) return null; throw e; }) : null);
@@ -162,11 +167,11 @@ async function member(env, { accountId, scope }, spaceId) {
   return p;
 }
 
-async function newDevice(env, accountId, label, scope = null) {
+async function newDevice(env, accountId, label, scope = null, apple = false) {
   const token = randomToken();
   const now = Date.now();
-  await run(env, 'INSERT INTO devices (id, account_id, token_hash, label, created_at, last_used, scope) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    uid(), accountId, await sha256(token), cleanText(label, 60) || 'A device', now, now, scope && JSON.stringify(scope));
+  await run(env, 'INSERT INTO devices (id, account_id, token_hash, label, created_at, last_used, scope, apple) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    uid(), accountId, await sha256(token), cleanText(label, 60) || 'A device', now, now, scope && JSON.stringify(scope), apple ? 1 : 0);
   return token;
 }
 
@@ -249,6 +254,7 @@ export const QUOTA = {
   postsPerHour: 120,       // new posts and wall comments from one account
   photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
   geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
+  applePerHour: 60,        // Sign in with Apple tries from one network
   linksPerHour: 600,       // photo links fetched for an account that weren't cached
 };
 const HOUR = 3600e3;
@@ -576,6 +582,7 @@ async function wipeSpace(env, space) {
 /** "Delete my data": a space nobody else joined is erased; from a shared space the person leaves and their comments
  *  go (moments stay: they're part of the others' story too). Then the account, its devices and notices are erased. */
 async function deleteAccount(env, ctx, accountId) {
+  await unlinkApple(env, ctx, accountId);
   const mine = await all(env, 'SELECT * FROM people WHERE account_id = ? AND deleted = 0', accountId);
   for (const p of mine) {
     const others = await first(env, `SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND id != ? AND deleted = 0 AND gone = 0
@@ -1240,6 +1247,161 @@ async function geo(url, env, accountId) {
   }).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
 }
 
+// ---------- Sign in with Apple (src/apple.js) ----------
+
+const APPLE_TICKET_TTL = 86400e3;
+const appleAad = (subHash) => `apple:${subHash}`;
+let appleSeen = null;
+/** { app, web }: where Sign in with Apple can be offered. Apple is asked whether it takes our key: again after a day
+ *  once it does, after 5 minutes until then, so it switches itself on when the key is set up. */
+async function appleReady(env, now = Date.now()) {
+  if (!appleConfigured(env)) return { app: false, web: false };
+  const fresh = (v) => v && now - v.at < (v.app && v.web ? 86400e3 : 5 * 60e3);
+  if (!fresh(appleSeen)) {
+    const saved = await first(env, "SELECT v FROM config WHERE k = 'apple_ready'");
+    appleSeen = saved ? JSON.parse(saved.v) : null;
+  }
+  if (!fresh(appleSeen)) {
+    try {
+      const [app, web] = await Promise.all([probe(env, APPLE_CLIENTS.app), probe(env, APPLE_CLIENTS.web)]);
+      appleSeen = { app, web, at: now };
+    } catch (e) {
+      console.error(`apple check: ${e?.message}`);
+      const { app = false, web = false } = appleSeen || {};
+      appleSeen = { app, web, at: app && web ? now - 86400e3 + 5 * 60e3 : now }; // as it was; asked again in 5 minutes
+    }
+    await run(env, "INSERT OR REPLACE INTO config (k, v) VALUES ('apple_ready', ?)", JSON.stringify(appleSeen));
+  }
+  return { app: appleSeen.app, web: appleSeen.web };
+}
+
+/** Who Apple says is asking: { subHash, client, code }. The nonce ties Apple's answer to the device that asked for it. */
+async function applePerson(request, env, b) {
+  await rateLimit(env, `apple:${await netKey(request)}`, QUOTA.applePerHour, 'Too many tries from this network. Try again in an hour.');
+  const kind = b.client === 'web' ? 'web' : 'app', client = APPLE_CLIENTS[kind];
+  if (!(await appleReady(env))[kind]) fail(409, "Sign in with Apple isn't ready yet. Use a code for now.");
+  const no = 'Apple didn\u2019t confirm that. Try again.';
+  if (typeof b.nonce !== 'string' || b.nonce.length < 20 || b.nonce.length > 100 || typeof b.code !== 'string' || !b.code || b.code.length > 2000) fail(400, no);
+  const who = await openToken(b.id_token, [client]).catch((e) => { console.error(`apple keys: ${e?.message}`); fail(503, "Apple isn't answering. Try again in a minute."); });
+  if (!who?.sub || !who.exp || who.nonce !== await sha256(b.nonce)) fail(401, no);
+  return { sub: who.sub, subHash: await sha256(`heartmap-apple:${who.sub}`), client, code: b.code };
+}
+/** Trades the code (once we know it is wanted) and returns the refresh token, sealed for storing. */
+async function appleToken(env, who) {
+  const t = await tradeCode(env, who.client, who.code, who.client === APPLE_CLIENTS.web ? `${env.PUBLIC_ORIGIN}/app` : null)
+    .catch((e) => { console.error(`apple trade: ${e?.message}`); fail(503, "Apple isn't answering. Try again in a minute."); });
+  const same = t && await openToken(t.id_token, [who.client]).catch(() => null);
+  if (same?.sub !== who.sub) fail(401, 'Apple didn\u2019t confirm that. Try again.');
+  return sealText(env, appleAad(who.subHash), t.refresh_token);
+}
+const saveApple = (env, r) => run(env, `INSERT OR REPLACE INTO apple_links (sub_hash, account_id, client, refresh, scope, ticket_hash, created_at, expires_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.sub_hash, r.account_id ?? null, r.client, r.refresh, r.scope ?? null, r.ticket_hash ?? null, r.created_at ?? Date.now(), r.expires_at ?? null);
+/** Ties an Apple Account to the caller's account. It opens what this device opens, so a device that someone else let
+ *  into one space can't use Apple to get into the others. */
+async function linkApple(env, me, row) {
+  await saveApple(env, { ...row, account_id: me.accountId, scope: scopeText(me.scope), ticket_hash: null, created_at: Date.now(), expires_at: null });
+  await run(env, 'UPDATE devices SET apple = 1 WHERE id = ?', me.deviceId);
+}
+/** Whether this device may unlink Apple: it opens everything Apple opens. */
+const overApple = (me, link) => !me.scope || (!!link.scope && readScope(link.scope).every((s) => me.scope.includes(s)));
+const appleState = async (env, me) => {
+  const l = await first(env, 'SELECT scope, created_at FROM apple_links WHERE account_id = ?', me.accountId);
+  return l ? { at: l.created_at, some: !!l.scope, mine: overApple(me, l) } : null;
+};
+/** Forgets the account's Apple link at once, then tells Apple. If Apple can't be reached, the hourly job tries again. */
+async function unlinkApple(env, ctx, accountId) {
+  const row = await first(env, 'UPDATE apple_links SET account_id = NULL, ticket_hash = NULL, scope = NULL, expires_at = ? WHERE account_id = ? RETURNING *', Date.now(), accountId);
+  if (!row) return;
+  await run(env, 'UPDATE devices SET apple = 0 WHERE account_id = ?', accountId);
+  const job = takeBackApple(env, row);
+  if (ctx?.waitUntil) ctx.waitUntil(job); else await job;
+}
+async function takeBackApple(env, row) {
+  let done = false;
+  try { done = await revoke(env, row.client, await openText(env, appleAad(row.sub_hash), row.refresh)); } catch (e) { console.error(`apple revoke: ${e?.message}`); }
+  // Given up after a week. Only this row: signing in with Apple again meanwhile replaces it.
+  if (done || Date.now() - row.expires_at > 7 * 86400e3) await run(env, 'DELETE FROM apple_links WHERE sub_hash = ? AND account_id IS NULL AND refresh = ?', row.sub_hash, row.refresh);
+}
+/** Hourly: links nobody finished setting up, and ones Apple hasn't been told about yet. */
+export async function cleanApple(env, now = Date.now()) {
+  if (!appleConfigured(env)) return;
+  await ensureSchema(env);
+  for (const row of await all(env, 'SELECT * FROM apple_links WHERE account_id IS NULL AND expires_at < ? LIMIT 20', now)) await takeBackApple(env, row);
+}
+
+async function appleApi(request, env, ctx, act) {
+  const method = request.method;
+  if (!act && method === 'GET') {
+    const r = await appleReady(env);
+    return json({ app: r.app, web: r.web ? APPLE_CLIENTS.web : null });
+  }
+  // Apple tells us when someone stops using their Apple Account with Heartmap, or deletes it: the link goes, their
+  // Heartmap and its devices stay.
+  if (act === 'events' && method === 'POST') {
+    const c = await openToken((await body(request, 16e3)).payload, Object.values(APPLE_CLIENTS));
+    if (!c) fail(400, 'Not from Apple.');
+    let ev = c.events;
+    try { if (typeof ev === 'string') ev = JSON.parse(ev); } catch { ev = null; }
+    if (['consent-revoked', 'account-deleted', 'account-delete'].includes(ev?.type) && ev.sub) {
+      const h = await sha256(`heartmap-apple:${ev.sub}`);
+      const l = await first(env, 'SELECT account_id, created_at FROM apple_links WHERE sub_hash = ?', h);
+      // A late notice about an earlier link must not undo one made since.
+      const when = Number(ev.event_time) || Number(c.iat) || 0;
+      if (l && l.created_at <= (when > 1e12 ? when : when * 1000 + 999)) {
+        if (l.account_id) await run(env, 'UPDATE devices SET apple = 0 WHERE account_id = ?', l.account_id);
+        await run(env, 'DELETE FROM apple_links WHERE sub_hash = ?', h);
+      }
+    }
+    return json({ ok: true });
+  }
+  if (act === 'signin' && method === 'POST') {
+    const b = await body(request), who = await applePerson(request, env, b);
+    const link = await first(env, 'SELECT * FROM apple_links WHERE sub_hash = ?', who.subHash);
+    const refresh = await appleToken(env, who);
+    if (!link?.account_id) {
+      // Nobody's yet. The ticket links it once this device has started or joined a space (or signed in another way).
+      const ticket = randomToken();
+      await saveApple(env, { sub_hash: who.subHash, client: who.client, refresh, ticket_hash: await sha256(ticket), expires_at: Date.now() + APPLE_TICKET_TTL });
+      return json({ unknown: true, ticket });
+    }
+    await run(env, 'UPDATE apple_links SET refresh = ?, client = ? WHERE sub_hash = ? AND account_id = ?', refresh, who.client, who.subHash, link.account_id);
+    const me = await maybeAuth(request, env), scope = readScope(link.scope);
+    if (me?.accountId === link.account_id) {
+      await widen(env, me, scope);
+      await run(env, 'UPDATE devices SET apple = 1 WHERE id = ?', me.deviceId);
+      return json({ account: link.account_id, same: true });
+    }
+    return json({ account: link.account_id, token: await newDevice(env, link.account_id, b.label, scope, true) }, 201);
+  }
+  const me = await auth(request, env);
+  if (act === 'link' && method === 'POST') {
+    const b = await body(request);
+    const ticket = typeof b.ticket === 'string' ? await sha256(b.ticket) : null;
+    const who = ticket ? null : await applePerson(request, env, b);
+    const row = ticket ? await first(env, 'SELECT * FROM apple_links WHERE ticket_hash = ? AND account_id IS NULL AND expires_at > ?', ticket, Date.now())
+      : await first(env, 'SELECT * FROM apple_links WHERE sub_hash = ?', who.subHash);
+    if (ticket && !row) fail(404, 'That took too long. Link Apple again.');
+    if (row?.account_id && row.account_id !== me.accountId) fail(409, 'That Apple Account already opens another Heartmap. To use it here, unlink it there first.');
+    const mine = await first(env, 'SELECT * FROM apple_links WHERE account_id = ?', me.accountId);
+    if (mine && mine.sub_hash !== (row?.sub_hash ?? who.subHash)) fail(409, 'Another Apple Account is linked already. Unlink it first.');
+    if (mine) {
+      // Linked before by the same person: what they can open here and there adds up.
+      await widen(env, me, readScope(mine.scope));
+      const scope = joinScopes(readScope(mine.scope), me.scope);
+      await run(env, 'UPDATE apple_links SET scope = ?, refresh = ?, client = ? WHERE account_id = ?', scopeText(scope), await appleToken(env, who), who.client, me.accountId);
+      await run(env, 'UPDATE devices SET apple = 1 WHERE id = ?', me.deviceId);
+    } else await linkApple(env, me, ticket ? row : { sub_hash: who.subHash, client: who.client, refresh: await appleToken(env, who) });
+    return json({ apple: await appleState(env, me) });
+  }
+  if (!act && method === 'DELETE') {
+    const l = await first(env, 'SELECT scope FROM apple_links WHERE account_id = ?', me.accountId);
+    if (l && !overApple(me, l)) fail(403, 'Apple opens more spaces than this device can. Unlink it from a device that has them all.');
+    await unlinkApple(env, ctx, me.accountId);
+    return json({ apple: null });
+  }
+  fail(404, 'Not found.');
+}
+
 // ---------- asking to get in ----------
 
 /** Records a device asking to join or sign back in as person `p`, and asks everyone already in the space. */
@@ -1568,6 +1730,7 @@ async function api(request, env, ctx, url) {
     await run(env, 'INSERT INTO accounts (id, created_at) VALUES (?, ?)', id, Date.now());
     return json({ account: id, token: await newDevice(env, id, b.label) }, 201);
   }
+  if (seg[0] === 'apple' && seg.length <= 2) return appleApi(request, env, ctx, seg[1]);
   if (path === '/api/link/claim' && method === 'POST') {
     const b = await body(request);
     const c = await takeCode(env, 'link', b.code, { ip: clientIp(request) });
@@ -1635,7 +1798,7 @@ async function api(request, env, ctx, url) {
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
     const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async (s) => ({ ...s, nick: await openNick(env, s.id, s.me, s.nick), family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
-    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces, limited: !!me.scope });
+    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces, limited: !!me.scope, apple: await appleState(env, me) });
   }
   if (path === '/api/me' && method === 'DELETE') {
     // A device let into some of the spaces can't erase the others, which it isn't shown in full.
@@ -2255,5 +2418,6 @@ export default {
     ctx.waitUntil(sendReminders(env, event.scheduledTime || Date.now()));
     ctx.waitUntil(env.DB.prepare('DELETE FROM hits WHERE at < ?').bind(Date.now() - HOUR).run().catch(() => {}));
     ctx.waitUntil(sealOldData(env));
+    ctx.waitUntil(cleanApple(env).catch((e) => console.error(`apple cleanup: ${e?.message}`)));
   },
 };

@@ -21,8 +21,9 @@ website, the public mirror and the store apps: change `public/` and every one of
   app lock on, titles and photos (unless switched on in Us). A tap opens `heartmap://in/<space>/moment/<id>`, which only
   iOS can hand to the app. `tools/widget-preview` draws them all to one picture on a Mac; CI does it on every build
   (artifact `heartmap-widgets`).
-- Not in the app yet: Sign in with Apple, and
-  opening invite links straight in the app (universal links). Invites still work: "I have an invite code".
+- Sign in with Apple (`AppleSignInPlugin.swift`, `../public/js/apple.js`, `../src/apple.js`) is an optional way back in on a
+  new phone. The buttons stay hidden until Apple accepts the worker's key (step 5 below).
+- Not in the app yet: opening invite links straight in the app (universal links). Invites still work: "I have an invite code".
 
 ## Build
 ```
@@ -55,3 +56,14 @@ node --test test/*.test.mjs
    scoped) and download the .p8, or reuse the team's existing APNs key (the one Deadrop uses). Then add three secrets to
    the `heartmap` Worker (Cloudflare dashboard, Settings, Variables and Secrets, type Secret): `APNS_KEY` (everything in
    the .p8 file), `APNS_KEY_ID` and `APNS_TEAM_ID`. They take effect at once; no new app build is needed.
+5. Sign in with Apple, at developer.apple.com, Certificates, Identifiers & Profiles:
+   - Identifiers, `info.tonysapps.heartmap`: **Sign in with Apple** ticked, as a primary App ID. Under Edit, the
+     server-to-server notification endpoint is `https://heartmap.tonysapps.info/api/apple/events` (optional: Apple says
+     when someone stops using it).
+   - Keys, the key from step 4, Edit: tick **Sign in with Apple**, Configure, primary App ID `info.tonysapps.heartmap`, Save.
+     The secrets stay the same. (With a separate key instead, add it to the Worker as `APPLE_KEY` and `APPLE_KEY_ID`.)
+   - For the website: Identifiers, "+", Services IDs, identifier `info.tonysapps.heartmap.web`; tick Sign in with Apple,
+     Configure, primary App ID as above, domain `heartmap.tonysapps.info`, return URL `https://heartmap.tonysapps.info/app`.
+
+   The worker asks Apple every few minutes whether the key works and shows the buttons once it does
+   (`https://heartmap.tonysapps.info/api/apple` says where it's on).

@@ -2,28 +2,11 @@
 // stub hub. Run: node --test test/
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+import { fakeD1 } from './fake-d1.mjs';
 import { readFileSync } from 'node:fs';
 import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath, safeLinkUrl, fetchLinkPhoto } from '../src/worker.js';
 import { generateVapid } from '../src/push.js';
 
-function fakeD1() {
-  const db = new DatabaseSync(':memory:');
-  const stmt = (sql, args = []) => ({
-    bind: (...a) => stmt(sql, a),
-    async first() { return db.prepare(sql).get(...args) ?? null; },
-    async all() { return { results: db.prepare(sql).all(...args) }; },
-    async run() { const r = db.prepare(sql).run(...args); return { meta: { changes: Number(r.changes) } }; },
-  });
-  return {
-    prepare: (sql) => stmt(sql),
-    async batch(list) {
-      db.exec('BEGIN');
-      try { const out = []; for (const s of list) out.push(await s.run()); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
-    },
-    raw: db,
-  };
-}
 function fakeR2() {
   const m = new Map();
   return {
@@ -1164,7 +1147,7 @@ test('join requests: the waiting device polls with its secret in a header, or in
 
 test('logs: errors never carry headers, query strings or codes; invocation logs (which record headers) are off', async () => {
   const src = readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/seal.js', import.meta.url), 'utf8')
-    + readFileSync(new URL('../src/hub.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/push.js', import.meta.url), 'utf8');
+    + readFileSync(new URL('../src/hub.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/push.js', import.meta.url), 'utf8') + readFileSync(new URL('../src/apple.js', import.meta.url), 'utf8');
   const calls = src.match(/console\.(log|warn|error|info|debug)\([^\n]*/g) || [];
   assert.ok(calls.length >= 1);
   for (const c of calls) assert.doesNotMatch(c, /headers|request\.url|searchParams|url\.search|\burl\b(?!\.pathname)|token|secret|authorization/i, c);

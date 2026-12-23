@@ -97,7 +97,9 @@ None: this is the first submission, so App Store Connect doesn't ask for it.
   > No account or password is needed. Open the app, choose "Just us two", enter any two names and tap "Start our
   > story". To see it with data, choose "Just me" and use Us → Import with any JSON from
   > https://heartmap.tonysapps.info/import-template.md. Invites need a second device: open the invite link there and tap
-  > "Let in" on the first device when the numbers match.
+  > "Let in" on the first device when the numbers match. Sign in with Apple is optional and only for getting back in: on
+  > first use it says the Apple Account isn't linked yet and links it once you start a space. "Us, Delete my data" deletes
+  > the account and revokes the Apple token.
 - Contact: Tony's name, phone and email (fill in App Store Connect; not stored here).
 
 ## Age rating answers
@@ -129,7 +131,7 @@ Data linked to you, all for **App Functionality** only:
 | Location → Precise Location | Yes | Pins on moments you log (and home cities for long distance), only when you add them |
 | User Content → Photos or Videos | Yes | Photos added to moments |
 | User Content → Other User Content | Yes | Moment titles, notes, comments, edit history, little things, gift ideas |
-| Identifiers → User ID | Yes | Random account ID per person |
+| Identifiers → User ID | Yes | Random account ID per person; Apple's ID for them (hashed) if they link Sign in with Apple |
 
 In a private space (end-to-end encrypted) photos and words can't be read by Heartmap, which Apple counts as not
 collected; the label above still lists them because Standard, the default, can be read by the server.
