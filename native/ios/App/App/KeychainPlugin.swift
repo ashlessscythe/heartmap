@@ -72,5 +72,6 @@ class MainViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(BiometricPlugin())
         bridge?.registerPluginInstance(WidgetPlugin())
         bridge?.registerPluginInstance(AppleSignInPlugin())
+        bridge?.registerPluginInstance(BackupFolderPlugin())
     }
 }

@@ -134,3 +134,14 @@ test('Sign in with Apple: allowed for the app, built, registered, asking for no 
   assert.match(read(pub, 'js', 'apple.js'), /HeartmapNative\?\.apple/);
   assert.ok(read(here, '..', 'src', 'apple.js').includes("app: 'info.tonysapps.heartmap'"));
 });
+
+test('backups can go to a folder picked in Files, and the plugin for it is built and registered', () => {
+  const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
+  assert.match(pbx, /BackupFolderPlugin\.swift in Sources \*\/,/);
+  assert.match(read(here, 'ios', 'App', 'App', 'KeychainPlugin.swift'), /registerPluginInstance\(BackupFolderPlugin\(\)\)/);
+  const swift = read(here, 'ios', 'App', 'App', 'BackupFolderPlugin.swift');
+  assert.match(swift, /jsName = "BackupFolder"/);
+  for (const m of ['pick', 'info', 'clear', 'write', 'finish', 'abort', 'list', 'remove']) assert.match(swift, new RegExp(`@objc func ${m}\\(`), m);
+  const entry = read(here, 'native-entry.js');
+  assert.match(entry, /registerPlugin\('BackupFolder'\)/);
+});

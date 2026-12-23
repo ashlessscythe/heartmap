@@ -14,7 +14,8 @@
 //  - Home Screen widgets (ios/App/Widgets) show what public/js/widget.js hands them through WidgetPlugin.swift; tapping
 //    one opens the app at heartmap://in/<space>/moment/<id>, which becomes the route #/in/….
 //  - Sign in with Apple (AppleSignInPlugin.swift) shows iOS's own sheet; the server checks what Apple answers.
-//  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
+//  - Automatic backups (public/js/backup.js) go to a folder chosen in the Files picker (BackupFolderPlugin.swift),
+//    or else to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
@@ -25,6 +26,7 @@ const Filesystem = registerPlugin('Filesystem');
 const Share = registerPlugin('Share');
 const Keychain = registerPlugin('Keychain');
 const Biometric = registerPlugin('Biometric');
+const BackupFolder = registerPlugin('BackupFolder');
 const PushNotifications = registerPlugin('PushNotifications');
 const Widget = registerPlugin('Widget');
 const AppleSignIn = registerPlugin('AppleSignIn');
@@ -73,27 +75,54 @@ App.addListener('appUrlOpen', ({ url }) => {
 }).catch(() => {});
 
 const BACKUPS = 'Backups';
+// The app's own folder (Files › On My iPhone › Heartmap › Backups), through the Filesystem plugin.
+const appFolder = {
+  write: (name, data, append) => (append
+    ? Filesystem.appendFile({ path: `${BACKUPS}/.${name}.part`, data, directory: 'DOCUMENTS' })
+    : Filesystem.writeFile({ path: `${BACKUPS}/.${name}.part`, data, directory: 'DOCUMENTS', recursive: true })),
+  finish: async (name) => {
+    await Filesystem.deleteFile({ path: `${BACKUPS}/${name}`, directory: 'DOCUMENTS' }).catch(() => {});
+    await Filesystem.rename({ from: `${BACKUPS}/.${name}.part`, to: `${BACKUPS}/${name}`, directory: 'DOCUMENTS', toDirectory: 'DOCUMENTS' });
+  },
+  abort: (name) => Filesystem.deleteFile({ path: `${BACKUPS}/.${name}.part`, directory: 'DOCUMENTS' }),
+  list: async () => (await Filesystem.readdir({ path: BACKUPS, directory: 'DOCUMENTS' })).files.map((f) => (typeof f === 'string' ? f : f.name)),
+  remove: (name) => Filesystem.deleteFile({ path: `${BACKUPS}/${name}`, directory: 'DOCUMENTS' }),
+};
+// A folder the person chose in the Files picker (BackupFolderPlugin.swift): iCloud Drive, On My iPhone, a drive…
+const pickedFolder = {
+  write: (name, data, append) => BackupFolder.write({ name, data, append }),
+  finish: (name) => BackupFolder.finish({ name }),
+  abort: (name) => BackupFolder.abort({ name }),
+  list: async () => (await BackupFolder.list()).files,
+  remove: (name) => BackupFolder.remove({ name }),
+};
+const target = (where) => (where === 'picked' ? pickedFolder : appFolder);
 const backup = {
   label: 'Files › On My iPhone › Heartmap › Backups',
-  /** Writes the Blobs from `parts` (an async iterable) one after another, then renames the file into place. */
-  async write(name, parts) {
-    const tmp = `${BACKUPS}/.${name}.part`;
+  /** Writes the Blobs from `parts` (an async iterable) one after another into a .part file, then renames it into
+   *  place, so a backup that fails halfway leaves nothing that looks finished. `where`: 'app' or 'picked'. */
+  async write(name, parts, where = 'app') {
+    const t = target(where);
     let started = false;
     try {
       for await (const blob of parts) {
-        const data = await base64(blob);
-        if (!started) await Filesystem.writeFile({ path: tmp, data, directory: 'DOCUMENTS', recursive: true });
-        else await Filesystem.appendFile({ path: tmp, data, directory: 'DOCUMENTS' });
+        await t.write(name, await base64(blob), started);
         started = true;
       }
-      await Filesystem.rename({ from: tmp, to: `${BACKUPS}/${name}`, directory: 'DOCUMENTS', toDirectory: 'DOCUMENTS' });
+      await t.finish(name);
     } catch (e) {
-      if (started) await Filesystem.deleteFile({ path: tmp, directory: 'DOCUMENTS' }).catch(() => {});
+      if (started) await t.abort(name).catch(() => {});
       throw e;
     }
   },
-  list: async () => (await Filesystem.readdir({ path: BACKUPS, directory: 'DOCUMENTS' })).files.map((f) => (typeof f === 'string' ? f : f.name)),
-  remove: (name) => Filesystem.deleteFile({ path: `${BACKUPS}/${name}`, directory: 'DOCUMENTS' }),
+  list: (where = 'app') => target(where).list(),
+  remove: (name, where = 'app') => target(where).remove(name),
+  /** The folder chosen in Files: { name } (null if none). pick() shows the picker; resolves { name } or null. */
+  folder: Capacitor.getPlatform() === 'ios' ? {
+    info: async () => (await BackupFolder.info()).name || null,
+    pick: async () => { const r = await BackupFolder.pick(); return r.cancelled ? null : { name: r.name }; },
+    clear: () => BackupFolder.clear(),
+  } : null,
 };
 
 globalThis.HeartmapNative = {

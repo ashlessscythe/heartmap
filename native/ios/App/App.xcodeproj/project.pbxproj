@@ -15,6 +15,7 @@
 		7A1C0E2B2F00000000000002 /* KeychainPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000001 /* KeychainPlugin.swift */; };
 		7A1C0E2B2F00000000000004 /* BiometricPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000003 /* BiometricPlugin.swift */; };
 		7A1C0E2B2F00000000000304 /* AppleSignInPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000303 /* AppleSignInPlugin.swift */; };
+		7A1C0E2B2F00000000000402 /* BackupFolderPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000401 /* BackupFolderPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -71,6 +72,7 @@
 		7A1C0E2B2F00000000000001 /* KeychainPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainPlugin.swift; sourceTree = "<group>"; };
 		7A1C0E2B2F00000000000003 /* BiometricPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricPlugin.swift; sourceTree = "<group>"; };
 		7A1C0E2B2F00000000000303 /* AppleSignInPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSignInPlugin.swift; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000401 /* BackupFolderPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupFolderPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -147,6 +149,7 @@
 				7A1C0E2B2F00000000000001 /* KeychainPlugin.swift */,
 				7A1C0E2B2F00000000000003 /* BiometricPlugin.swift */,
 				7A1C0E2B2F00000000000303 /* AppleSignInPlugin.swift */,
+				7A1C0E2B2F00000000000401 /* BackupFolderPlugin.swift */,
 				7A1C0E2B2F00000000000204 /* WidgetStore.swift */,
 				7A1C0E2B2F00000000000205 /* WidgetPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
@@ -330,6 +333,7 @@
 				7A1C0E2B2F00000000000002 /* KeychainPlugin.swift in Sources */,
 				7A1C0E2B2F00000000000004 /* BiometricPlugin.swift in Sources */,
 				7A1C0E2B2F00000000000304 /* AppleSignInPlugin.swift in Sources */,
+				7A1C0E2B2F00000000000402 /* BackupFolderPlugin.swift in Sources */,
 				7A1C0E2B2F00000000000215 /* WidgetStore.swift in Sources */,
 				7A1C0E2B2F00000000000216 /* WidgetPlugin.swift in Sources */,
 			);
@@ -512,7 +516,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -535,7 +539,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -558,7 +562,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -582,7 +586,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -606,7 +610,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -630,7 +634,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.30;
+				MARKETING_VERSION = 1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

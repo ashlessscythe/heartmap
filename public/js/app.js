@@ -1125,11 +1125,15 @@ function backupCard() {
   const b = B.settings();
   const when = b.last ? new Date(b.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
   return `<div class="card" id="backup-card"><h3>Automatic backup</h3>
-    <p class="small muted">Saves a .zip of everything, photos included, to ${esc(B.folderLabel())}, keeping the newest few.${S.many() ? ' Each of your spaces gets its own file.' : ''} A backup that's due is made when you open Heartmap. To restore, use Import a file and pick the zip.</p>
+    <p class="small muted">Saves a .zip of everything, photos included, keeping the newest few.${S.many() ? ' Each of your spaces gets its own file.' : ''} A backup that's due is made when you open Heartmap. To restore, use Import a file and pick the zip.</p>
     <div class="chips">
       <label class="f">How often<select data-act="backup-every"><option value="off">Off</option>${Object.entries(B.EVERY).map(([k, v]) => `<option value="${k}" ${b.every === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="f">Keep<select data-act="backup-keep">${B.KEEP.map((n) => `<option value="${n}" ${b.keep === n ? 'selected' : ''}>Newest ${n}</option>`).join('')}</select></label>
     </div>
+    <p class="small"><b>Saves to</b> ${esc(B.folderLabel(b))}</p>
+    ${B.canPick() ? `<div class="chips"><button class="btn ghost" data-act="backup-folder">${b.folder ? 'Choose another folder' : 'Choose a folder'}</button>${b.folder ? '<button class="btn quiet" data-act="backup-app-folder">Use On My iPhone › Heartmap</button>' : ''}</div>
+    <p class="small muted">Any folder in Files works, iCloud Drive included, so backups can live off this phone.</p>` : ''}
+    ${b.warning && !b.error ? `<p class="small">${esc(b.warning)}</p>` : ''}
     <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}${b.photos != null ? `, with ${plural(b.photos, 'photo')}` : ''}.${b.missing ? ` ${plural(b.missing, 'photo')} couldn't be fetched and ${b.missing === 1 ? 'was' : 'were'} left out.` : ''}` : 'No backup yet.'}</p>
     <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
   </div>`;
@@ -2227,6 +2231,12 @@ document.addEventListener('click', async (e) => {
       el.disabled = false;
       break;
     }
+    case 'backup-folder': {
+      try { const b = await B.pickFolder(); if (b) { toast(`Backups will go to ${b.folder}`); refreshBackupCard(); } }
+      catch (err) { toast(err.message || 'Could not use that folder.', 4000); }
+      break;
+    }
+    case 'backup-app-folder': await B.useAppFolder(); toast('Backups will go to On My iPhone › Heartmap'); refreshBackupCard(); break;
     case 'backup-now': {
       el.disabled = true;
       const b = await B.backUp();
