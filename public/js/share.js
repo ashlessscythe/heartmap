@@ -17,11 +17,22 @@ const photoKey = (p) => p.link || p.id;
 /** On an open moment: where else it is. Not while presenting: it names your other spaces. */
 export function linkLines(m) {
   if (S.presenting()) return '';
-  return S.linksOf(m.id).map((l) => `<div class="row">${icon('link', 20)}<span class="grow">Also in ${esc(nameOf(l.space))}</span><button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-id="${esc(l.moment)}" style="min-height:28px">Open</button></div>`).join('');
+  return S.goingTo(m.id).map((id) => `<div class="row">${icon('cloud', 20)}<span class="grow">On its way to ${esc(nameOf(id))}</span></div>`).join('') + S.linksOf(m.id).filter((l) => !S.goingTo(m.id).includes(l.space)).map((l) => `<div class="row">${icon('link', 20)}<span class="grow">Also in ${esc(nameOf(l.space))}</span><button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-id="${esc(l.moment)}" style="min-height:28px">Open</button></div>`).join('');
 }
 export function shareButton(m) {
-  if (!S.many() || S.presenting() || !S.canRead() || m.pending) return '';
+  if (!S.many() || S.presenting() || !S.canRead() || m.pending || S.goingTo(m.id).length) return '';
   return `<button class="btn ghost" data-act="share" data-id="${esc(m.id)}">${icon('link', 20)} Share into another space</button>`;
+}
+/** In the form of a new moment: other spaces it goes into as well. None is picked to begin with. */
+export function intoFields(f) {
+  if (f.forId || !S.many() || S.presenting() || !S.canRead()) return '';
+  if ((f.sees || 'all') !== 'all') return '<p class="small muted">Only some people here can see this moment, so it can’t go into another space.</p>';
+  const others = S.state.spaces.filter((s) => s.id !== S.state.spaceId), picked = others.filter((s) => f.into.includes(s.id));
+  const open = S.state.space?.e2e ? picked.filter((s) => !s.e2e) : [];
+  return `<fieldset class="f"><legend>Put it in another space too?</legend><div class="chips">${others.map((s) => `<button type="button" class="chip" data-act="into" data-id="${esc(s.id)}" aria-pressed="${f.into.includes(s.id)}">${esc(nameOf(s.id))}${s.e2e ? ' 🔒' : ''}</button>`).join('')}</div>
+    ${picked.length ? `<p class="small muted" style="margin:0">Everyone in ${esc(spacesText(picked.map((s) => ({ space: s.id }))))} will see the title, day, place and photos. Comments and reactions stay in each space.</p>
+      <label class="switch"><span>Share the note too</span><input type="checkbox" name="into-note" ${f.intoNote ? 'checked' : ''}></label>` : ''}
+    ${open.length ? `<p class="small notice">${icon('eye', 16)} This space is Private and ${esc(spacesText(open.map((s) => ({ space: s.id }))))} isn’t. What goes there is not end-to-end encrypted.</p>` : ''}</fieldset>`;
 }
 /** In the edit form of a shared moment: which of the other spaces get the change too. */
 export function alsoFields(f) {

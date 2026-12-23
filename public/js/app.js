@@ -13,7 +13,7 @@ import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
-import { useShare, shareAct, linkLines, shareButton, alsoFields, spacesText } from './share.js';
+import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -1415,7 +1415,7 @@ function newForm(m) {
     also: S.linksOf(m.id).map((l) => l.space), files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
-    with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), removed: [], kindTouched: !!kind,
+    with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), into: [], intoNote: false, removed: [], kindTouched: !!kind,
   };
 }
 const droppedFiles = (list) => {
@@ -1541,7 +1541,7 @@ function viewForm() {
       <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
     </div></fieldset>
     <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="${notePrompt(f)}">${esc(f.note)}</textarea></label>
-    ${alsoFields(f)}
+    ${alsoFields(f)}${intoFields(f)}
     <p class="err" id="f-err" role="alert"></p>
     <button class="btn primary block" style="min-height:56px;font-size:17px">${editing ? 'Save changes' : 'Save to our story'}</button>
     ${editing ? `<button type="button" class="btn danger block" data-act="delete" data-id="${esc(f.id)}">${icon('trash', 18)} Delete this moment</button>` : ''}
@@ -1577,6 +1577,7 @@ function readForm() {
   f.note = d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
   if ($('input[name=also]', form)) f.also = d.getAll('also');
+  if ($('input[name=into-note]', form)) f.intoNote = d.has('into-note');
   if (d.has('sees')) f.sees = d.get('sees');
   if ($('input[name=discreet]', form)) f.discreet = d.has('discreet');
 }
@@ -1710,9 +1711,12 @@ async function saveForm() {
   ui.form = null;
   history.replaceState(null, '', `#/moment/${encodeURIComponent(id)}`);
   route();
-  toast(old ? 'Saved' : 'Added to your story ♥');
-  for (const file of files) { await S.addPhoto(id, file.file, file.id, where).catch(() => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
+  const into = old || f.sees === 'there' || f.sees === 'parents' ? [] : f.into || [];
+  toast(old ? 'Saved' : into.length ? `Added, and on its way to ${spacesText(into.map((space) => ({ space })))} ♥` : 'Added to your story ♥');
+  const added = [];
+  for (const file of files) { await S.addPhoto(id, file.file, file.id, where).then((p) => added.push(p), () => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
   if (order.join() !== asIs.join()) await S.orderPhotos(id, where.space === S.state.spaceId ? order.filter((pid) => S.state.photos[pid]) : order, where);
+  if (into.length) await S.shareNew(id, into, { home: where.space, note: f.intoNote, photos: added });
 }
 
 // ---------- setup, pairing ----------
@@ -1960,6 +1964,7 @@ document.addEventListener('click', async (e) => {
     case 'show-on-map': focusMoment(el.dataset.id); ui.mapFilter = 'all'; closeSheet(); go('#/map'); break;
     case 'kind': f.kind = el.dataset.k; f.kindTouched = true; rerenderForm(); break;
     case 'with': f.with = f.with.includes(el.dataset.id) ? f.with.filter((x) => x !== el.dataset.id) : [...f.with, el.dataset.id]; el.setAttribute('aria-pressed', f.with.includes(el.dataset.id)); break;
+    case 'into': f.into = f.into.includes(el.dataset.id) ? f.into.filter((x) => x !== el.dataset.id) : [...f.into, el.dataset.id]; rerenderForm(); $(`[data-act="into"][data-id="${CSS.escape(el.dataset.id)}"]`, sheet)?.focus({ preventScroll: true }); break;
     case 'sticker': f.sticker = f.sticker === el.dataset.s ? null : el.dataset.s; $$('[data-act="sticker"]', sheet).forEach((b) => b.setAttribute('aria-pressed', b.dataset.s === f.sticker)); break;
     case 'form-cover': f.order = [el.dataset.id, ...f.order.filter((x) => x !== el.dataset.id)]; rerenderForm(); break;
     case 'rm-photo': f.removed.push(el.dataset.id); f.order = f.order.filter((x) => x !== el.dataset.id); rerenderForm(); break;
@@ -2254,7 +2259,7 @@ document.addEventListener('change', async (e) => {
     toast(`Adding ${plural(files.length, 'photo')}…`);
     const where = { space: S.state.spaceId, as: S.actingId() };
     for (const file of files) await S.addPhoto(el.dataset.id, file, undefined, where).catch(() => toast('One photo could not be read.'));
-  } else if (act === 'multi') {
+  } else if (act === 'multi' || (el.name === 'sees' && ui.form && !ui.form.forId)) {
     rerenderForm();
   } else if (act === 'import-file' && el.files[0]) {
     await previewImport([...el.files]);

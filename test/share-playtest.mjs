@@ -177,6 +177,37 @@ ok((await Y.textContent('.share-menu')).includes('no longer end-to-end encrypted
 await shot(Y, 'sh6-private');
 await Y.click('[data-act="share-close"]');
 
+// Picked while logging, offline: into the family and the private diary at once.
+await open(Y, 'Yael & Riley');
+await Y.goto(`${BASE}/app#/home`);
+await Y.click('.fab');
+await Y.fill('#f-title', 'Beach day');
+await Y.setInputFiles('input[data-act="pick-photos"]', [png('icon-512.png', 'a.png'), png('icon-192.png', 'b.png')]);
+await Y.fill('textarea[name=note]', 'Sand everywhere.');
+ok(await Y.locator('[data-act="into"][aria-pressed="true"]').count() === 0, 'no other space is picked to begin with');
+await Y.click('[data-act="into"]:has-text("Family")');
+await Y.click('[data-act="into"]:has-text("Diary")');
+ok(await Y.inputValue('#f-title') === 'Beach day' && await Y.inputValue('textarea[name=note]') === 'Sand everywhere.', 'picking keeps what was typed');
+await Y.locator('[data-act="into"]').first().scrollIntoViewIfNeeded();
+await shot(Y, 'sh7-log');
+await Y.context().setOffline(true);
+await Y.click('text=Save to our story');
+await Y.waitForSelector('text=On its way to Family');
+const beach = await find(Y, 'Beach day');
+await until(Y, (S, id) => S.goingTo(id).length === 2, beach);
+await store(Y, (S, id) => S.saveMoment({ ...S.state.moments[id], title: 'Beach day!' }), beach);
+await Y.context().setOffline(false);
+await store(Y, (S) => S.flush());
+await until(M, (S) => { const m = S.moments().find((x) => x.title === 'Beach day!'); return m && S.photosOf(m.id).length === 2; });
+ok(await store(M, (S) => { const m = S.moments().find((x) => x.title === 'Beach day!'); return !m.note && m.with.length === 1; }), 'it reached the family with its photos and the later title, not the note');
+await settled(Y);
+await Y.waitForSelector('text=Also in Diary');
+ok(await store(Y, (S, id) => S.linksOf(id).length === 2 && !S.goingTo(id).length, beach), 'and the private diary');
+await open(Y, 'Diary');
+await until(Y, (S) => { const m = S.moments().find((x) => x.title === 'Beach day!'); return m?.e2e && S.photosOf(m.id).length === 2; });
+await store(M, (S) => S.deleteMoment(S.moments().find((x) => x.title === 'Beach day!').id));
+await settled(M);
+
 // Taking it out of the family leaves the couple's.
 await open(Y, 'Yael & Riley');
 await Y.goto(`${BASE}/app#/moment/${tripId}`);
@@ -185,7 +216,7 @@ await Y.waitForSelector('.share-menu .radio');
 await Y.click('.share-menu .radio:has-text("Family")');
 await Y.click('[data-act="share-undo"]');
 await until(M, (S) => S.moments().length === 0);
-ok(await find(Y, 'Lisbon forever') && await store(Y, (S) => S.allPhotos().length === 3), 'taken out of the family; the couple keeps it and its photos');
+ok(await find(Y, 'Lisbon forever') && await store(Y, (S, id) => S.photosOf(id).length === 3, tripId), 'taken out of the family; the couple keeps it and its photos');
 
 ok(!errors.length, `no page errors${errors.length ? ': ' + errors.join('; ') : ''}`);
 await browser.close();

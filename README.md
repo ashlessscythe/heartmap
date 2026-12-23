@@ -45,7 +45,8 @@ solo profiles can switch on later without a migration.
   carrying later changes of the title, day, place, kind and sticker across, is done by that person's phone, since the
   server can't read private spaces: a change by someone in only one space stays there. Deleting is per space. The first
   space's history says it was shared, not where; only people in both (on a device that opens both) see the link.
-  Moments only some people can see can't be shared.
+  Moments only some people can see can't be shared. Picked while logging a moment, it goes through the outbox (`share`),
+  so that works offline too.
 - **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.

@@ -495,12 +495,17 @@ async function queue(op) {
   op.as ??= actingId();
   await outboxAdd(op);
   state.pending++;
+  if (op.type === 'share') state.going = [...(state.going || []), { space: op.space, moment: op.moment }];
   persist();
   emit('change');
   flush();
 }
 
-const countPending = async () => { state.pending = (await outboxAll().catch(() => [])).length; };
+const countPending = async () => {
+  const ops = await outboxAll().catch(() => []);
+  state.pending = ops.length;
+  state.going = ops.filter((o) => o.type === 'share').map((o) => ({ space: o.space, moment: o.moment }));
+};
 /** Where a change's row is kept. */
 const ROWS = { moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes', post: 'posts', reaction: 'reactions' };
 let flushing = null;
@@ -520,7 +525,7 @@ export function flush() {
         } catch (e) {
           if (e instanceof NoKeyYet) { waiting.add(op.space); continue; }
           if (e.status === 0 || e.status >= 500 || e.status === 429) return; // offline or busy: try again later
-          emit('error', `Couldn't save a change: ${e.message}`);
+          emit('error', op.type === 'share' ? `Couldn't put it all in ${spaceName(op.space) || 'the other space'}: ${e.message}` : `Couldn't save a change: ${e.message}`);
           // For a space that isn't on screen, its saved copy is fetched afresh when it's opened.
           if (op.space !== state.spaceId) await kvDel(`space:${op.space}`).catch(() => {});
           else if (op.type === 'photoOrder') startOver = true;
@@ -529,6 +534,7 @@ export function flush() {
         // Only the kid's copy had this row (see dropKidCopies): fetch it, now it's sent.
         if (op.moved) { if (op.space === state.spaceId) startOver = true; else await kvDel(`space:${op.space}`).catch(() => {}); }
         await outboxDel(op.seq);
+        if (op.type === 'share') state.going = (state.going || []).filter((g) => g.space !== op.space || g.moment !== op.moment);
         state.pending = Math.max(0, state.pending - 1);
         const row = ROWS[op.type] && state[ROWS[op.type]][op.id];
         if (row) row.pending = false;
@@ -544,6 +550,7 @@ export function flush() {
 
 async function send(op) {
   if (op.type === 'linked') return sendLinked(op);
+  if (op.type === 'share') return sendShare(op);
   op = await sealOut(op);
   const base = `/api/spaces/${op.space}`;
   const o = { as: op.as };
@@ -624,6 +631,49 @@ async function sendLinked(op) {
 }
 /** For each other space this device opens: [{space, moment (there already) or null, photos (keys there), with: [{here, there}]}]. */
 export const shareInfo = async (id) => (await api('GET', `/api/spaces/${state.spaceId}/moments/${id}/share`)).spaces;
+/** Sends a change to another space, once more if that space may have just turned private (or back). */
+const sendTwice = (op) => send(op).catch(async (e) => { if (e.status !== 409) throw e; await refreshSpaces(); return send(op); });
+/** Copies one photo of a moment in `home` onto its copy `mid` in `to`. Resolves the new photo's id. */
+async function copyPhoto(p, home, to, mid) {
+  const made = p.url ? await shrinkPhoto(await photoBlob(p, 'link', home)) : { full: await photoBlob(p, 'f', home), thumb: await photoBlob(p, 't', home), width: p.width, height: p.height };
+  const id = uid();
+  await sendTwice({ type: 'photo', space: to, as: '', id, body: { id, moment_id: mid, width: made.width, height: made.height, taken_at: p.taken_at, link: p.link || p.id }, full: made.full, thumb: made.thumb });
+  return id;
+}
+/** Picked while logging a moment: it goes into these spaces too, once it and its photos are sent. `photos` are the
+ *  ones addPhoto resolved. */
+export async function shareNew(id, spaces, { home, note = false, photos = [] }) {
+  for (const space of spaces) await queue({ type: 'share', space, as: '', id: `share-${id}`, home, moment: id, note, photos });
+}
+/** Spaces a new moment is still on its way to. */
+export const goingTo = (id) => (state.going || []).filter((g) => g.moment === id).map((g) => g.space);
+/** Sends a 'share'. It can be cut off anywhere and tried again: what's there already isn't sent twice. */
+async function sendShare(op) {
+  const { home, space: to, moment } = op, base = `/api/spaces/${home}/moments/${moment}`;
+  const later = (await outboxAll()).filter((o) => o.seq > op.seq && o.space === home && o.id === moment);
+  if (later.some((o) => o.type === 'deleteMoment')) return;
+  let info, m;
+  try {
+    info = (await api('GET', `${base}/share`)).spaces.find((i) => i.space === to);
+    m = await api('GET', base);
+  } catch (e) { if (e.status === 404 || e.status === 403) return; throw e; } // it's gone, or you are
+  if (!info) return;
+  const key = await spaceKey(home);
+  m = await E.openRow(key, 'moment', m);
+  if (!m) throw new NoKeyYet();
+  m = { ...m, ...later.at(-1)?.body }; // edited again before this was sent
+  const mid = info.moment || uid();
+  if (!info.moment) {
+    const body = momentBody({ ...m, note: op.note ? m.note : null, favorite: false, with: info.with.map((p) => p.there) });
+    await send({ type: 'moment', space: to, as: '', id: mid, body: { ...body, from: { space: home, moment } } });
+  }
+  const had = new Set(info.photos);
+  for (const p of op.photos) {
+    if (had.has(p.id)) continue;
+    // One that was deleted meanwhile, or can't be read, doesn't hold up the rest.
+    await copyPhoto(p, home, to, mid).catch((e) => { if (e instanceof ApiError && e.status !== 404) throw e; });
+  }
+}
 /**
  * Shares a moment into another space (`info` is its row from shareInfo), or, if it's there already, more of its photos.
  * It goes straight out rather than through the outbox: photos have to be fetched and, in a private space, opened first.
@@ -636,21 +686,18 @@ export async function shareMoment(id, info, { note = false, photos = [], step = 
   const m = state.moments[id];
   if (home !== state.spaceId || !m || m.deleted) throw new Error('That moment is gone.');
   if (m.pending) throw new ApiError(0, 'You seem to be offline.');
-  const out = (op) => send(op).catch(async (e) => { if (e.status !== 409) throw e; await refreshSpaces(); return send(op); }); // it may have just turned private
   let mid = info.moment;
   if (!mid) {
     mid = uid();
     const body = momentBody({ ...m, note: note ? m.note : null, favorite: false, private: false, parents: false, with: info.with.map((p) => p.there) });
-    await out({ type: 'moment', space: to, as: '', id: mid, body: { ...body, from: { space: home, moment: id } } });
+    await sendTwice({ type: 'moment', space: to, as: '', id: mid, body: { ...body, from: { space: home, moment: id } } });
   }
   let sent = 0, error = null;
   const hide = [];
   for (const p of list) {
     step(sent + 1);
     try {
-      const made = p.url ? await shrinkPhoto(await photoBlob(p, 'link', home)) : { full: await photoBlob(p, 'f', home), thumb: await photoBlob(p, 't', home), width: p.width, height: p.height };
-      const pid = uid();
-      await out({ type: 'photo', space: to, as: '', id: pid, body: { id: pid, moment_id: mid, width: made.width, height: made.height, taken_at: p.taken_at, link: p.link || p.id }, full: made.full, thumb: made.thumb });
+      const pid = await copyPhoto(p, home, to, mid);
       if (p.discreet) hide.push(pid);
       sent++;
     } catch (e) { error = e instanceof ApiError ? e.message : null; if (e.status) break; } // full, or too many at once: the rest would fail too
@@ -744,13 +791,14 @@ export async function hidePerson(pid, on) { await api('PUT', `/api/spaces/${stat
 export async function report(kind, id) { const r = await api('POST', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); return r.to; }
 export async function keepReported(kind, id) { await api('DELETE', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); }
 export async function setQuiet(on) { const id = state.spaceId; await api('POST', `/api/spaces/${id}/quiet`, { on }); if (id === state.spaceId) { state.quiet = on; persist(); } }
+/** Adds a photo to a moment. Resolves what shareNew needs to know about it. */
 export async function addPhoto(momentId, file, id = uid(), { space = state.spaceId, as = actingId() } = {}) {
   const s = await shrinkPhoto(file);
   if (space === state.spaceId) state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
   localBlobs.set(id + 't', URL.createObjectURL(s.thumb));
   localBlobs.set(id + 'f', URL.createObjectURL(s.full));
   await queue({ type: 'photo', space, as, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
-  return id;
+  return { id, width: s.width, height: s.height, taken_at: s.taken_at };
 }
 /** Puts a moment's photos in this order (ids, first = cover), here at once and for everyone once it's sent. */
 export async function orderPhotos(momentId, ids, { space = state.spaceId, as = actingId() } = {}) {
