@@ -82,6 +82,9 @@ solo profiles can switch on later without a migration.
   no counts, no "seen by", no endless scroll, and each person can mute a space. Hide a person, report a post or comment
   (it goes to whoever runs the space, who keeps or removes it), and a small list of blocked words. In sync, wall photos
   and comments come as `post_photos` and `post_comments`, which older apps ignore.
+- **Profile pictures** (`public/js/picture.js`): dragged and zoomed into a circle, then stored as a photo with a
+  `person_id`, one per person and space. Only you set yours; for someone who doesn't use Heartmap, whoever added them does
+  (`people.added_by`; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they come as `person_photos`.
 - **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device. Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
@@ -115,6 +118,7 @@ node test/playtest.mjs                # two-phone Playwright playtest against wr
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
 node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, against a stand-in for Apple (no wrangler dev needed)
+node test/picture-playtest.mjs        # profile pictures: cropping, who can set whose, two spaces, turning private
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode

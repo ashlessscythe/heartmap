@@ -72,7 +72,7 @@ export function toPrune(names, keep) {
 }
 
 /** The photos/<id>.jpg names the export lists (photos stored in Heartmap; links stay links). */
-export const photoFiles = (data) => [...new Set([...(data.moments || []), ...(data.wall || [])].flatMap((m) => m.photos || []).filter((p) => /^photos\/[\w-]+\.jpg$/.test(p)))];
+export const photoFiles = (data) => [...new Set([...[...(data.moments || []), ...(data.wall || [])].flatMap((m) => m.photos || []), ...(data.people || []).map((p) => p.picture)].filter((p) => /^photos\/[\w-]+\.jpg$/.test(p)))];
 
 /**
  * The backup zip as Blobs of about `chunk` bytes, so the app writes it a piece at a time instead of holding it all.

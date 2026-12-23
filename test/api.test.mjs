@@ -2128,3 +2128,91 @@ test('sharing: one reminder in the morning for someone in both spaces, also when
     assert.deepEqual([(await titles(c.a)).length, (await titles(c.mum)).length], [1, 1], `muted: ${mute}`);
   }
 });
+
+// ---------- profile pictures ----------
+
+let shotN = 0;
+/** Sends a profile picture for `person`; resolves { id, status, body }. */
+async function picture(cl, space, person, { fill = 1, headers = {}, ...fields } = {}) {
+  const f = new FormData(), id = fields.id || `pic-000${++shotN}-0000`;
+  for (const [k, v] of Object.entries({ id, person_id: person, width: 640, height: 640, ...fields })) f.set(k, String(v));
+  for (const k of ['full', 'thumb']) f.set(k, new Blob([jpg(40, fill)], { type: 'image/jpeg' }), `${k}.jpg`);
+  return { id, ...(await cl.req('POST', `/api/spaces/${space}/photos`, f, headers)) };
+}
+const who = async (cl, space, id) => (await cl.get(`/api/spaces/${space}/sync?since=0`)).body.people.find((p) => p.id === id);
+
+test('profile pictures: only you set yours; a new one replaces the old, and everyone in the space sees it', async () => {
+  const { env, a, b, space, yael: me, riley: partner } = await couple();
+  const one = await picture(a, space, me);
+  assert.equal(one.status, 200, JSON.stringify(one.body));
+  assert.equal((await who(b, space, me)).picture, one.id);
+  assert.equal((await b.get(`/api/spaces/${space}/photos/${one.id}?size=t`)).status, 200);
+  assert.equal((await picture(a, space, partner)).status, 403, 'not someone else\'s');
+  assert.equal((await b.del(`/api/spaces/${space}/people/${me}/picture`)).status, 403);
+  // Nor by sending something else under the picture's id.
+  const m = (await a.put(`/api/spaces/${space}/moments/moment-pic-1`, { kind: 'date', title: 'Tea', starts_at: '2026-01-02', with: [] }));
+  assert.equal(m.status, 200);
+  assert.equal((await picture(b, space, partner, { id: one.id })).status, 403);
+  const f = new FormData(); f.set('id', one.id); f.set('moment_id', 'moment-pic-1');
+  for (const k of ['full', 'thumb']) f.set(k, new Blob([jpg(40, 9)], { type: 'image/jpeg' }), 'x.jpg');
+  assert.equal((await b.req('POST', `/api/spaces/${space}/photos`, f)).status, 403);
+  assert.equal((await picture(b, space, me, { id: one.id, reseal: 1 })).status, 200, 'nothing to change over: accepted and ignored');
+  assert.deepEqual(new Uint8Array((await a.get(`/api/spaces/${space}/photos/${one.id}`)).body), jpg(40, 1));
+
+  const before = (await b.get(`/api/spaces/${space}/sync?since=0`)).body.rev;
+  const two = await picture(a, space, me, { fill: 2 });
+  const s = (await b.get(`/api/spaces/${space}/sync?since=${before}`)).body;
+  assert.equal(s.people.find((p) => p.id === me).picture, two.id);
+  assert.equal(s.person_photos.find((p) => p.id === one.id).deleted, true);
+  assert.ok(![...s.photos, ...s.post_photos].length, 'older apps are not told about it');
+  assert.equal((await b.get(`/api/spaces/${space}/photos/${one.id}`)).status, 404);
+  assert.equal([...env.PHOTOS.m.keys()].length, 2, 'the old one is erased');
+
+  assert.equal((await a.del(`/api/spaces/${space}/people/${me}/picture`)).status, 200);
+  assert.equal((await who(b, space, me)).picture, null);
+  assert.equal(env.PHOTOS.m.size, 0);
+  // Leaving takes it along.
+  await picture(b, space, partner);
+  assert.equal(env.PHOTOS.m.size, 2);
+  await b.post(`/api/spaces/${space}/leave`);
+  assert.equal((await who(a, space, partner)).picture, null);
+  assert.equal(env.PHOTOS.m.size, 0);
+  // Someone not in the space sees none of it.
+  const c = client(env); await c.signUp();
+  assert.equal((await picture(c, space, me)).status, 403);
+});
+
+test('profile pictures: whoever added someone who doesn\'t use Heartmap sets theirs, not the other parent', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const ids = { Yael: yael, Riley: riley };
+  const kid = (await a.post(`/api/spaces/${space}/people`, { name: 'Bo', kid: true, parents: [ids.Yael, ids.Riley], birthday: '2010-01-02' })).body.id;
+  const sets = async (cl) => (await cl.get(`/api/spaces/${space}/sync?since=0`)).body.pictures;
+  assert.deepEqual(await sets(a), [ids.Yael, kid]);
+  assert.deepEqual(await sets(b), [ids.Riley]);
+  assert.equal((await picture(b, space, kid)).status, 403);
+  assert.equal((await picture(a, space, kid)).status, 200);
+  // Someone invited picks their own once they've joined.
+  const anna = (await a.post(`/api/spaces/${space}/people`, { name: 'Anna' })).body.id;
+  assert.equal((await picture(a, space, anna)).status, 403);
+  // Added before this was recorded: whoever keeps the page, here both parents.
+  env.DB.raw.prepare('UPDATE people SET added_by = NULL WHERE id = ?').run(kid);
+  assert.deepEqual(await sets(b), [ids.Riley, kid]);
+  env.DB.raw.prepare('UPDATE people SET added_by = ? WHERE id = ?').run(ids.Yael, kid);
+  // Once they join, it's theirs alone.
+  const code = (await a.post(`/api/spaces/${space}/invite`, { person: kid })).body.code;
+  const k = client(env); await k.signUp();
+  await join(k, code, a, space);
+  assert.ok((await who(a, space, kid)).picture, 'it stays until they change it');
+  assert.equal((await picture(a, space, kid)).status, 403);
+  assert.equal((await picture(k, space, kid)).status, 200);
+  // In a backup, by file name.
+  const file = (await a.get(`/api/spaces/${space}/export?files=1`)).body;
+  assert.match(file.people.find((p) => p.name === 'Bo').picture, /^photos\/pic-.*\.jpg$/);
+  assert.equal((await a.get(`/api/spaces/${space}/export`)).body.people.find((p) => p.name === 'Bo').picture, undefined);
+  // When whoever added a kid leaves, whoever keeps the page takes over.
+  const eve = (await a.post(`/api/spaces/${space}/people`, { name: 'Eve', kid: true, parents: [ids.Yael, ids.Riley] })).body.id;
+  await a.post(`/api/spaces/${space}/leave`);
+  assert.equal((await picture(b, space, eve)).status, 200);
+  await b.del(`/api/spaces/${space}/people/${eve}`);
+  assert.equal(env.PHOTOS.m.size, 2, 'removing someone erases theirs');
+});

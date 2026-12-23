@@ -81,3 +81,7 @@ test('the plain export still lists only photo links', () => {
     photos: [{ id: 'p1', moment_id: 'm1', r2_key: 's/p1.jpg' }] });
   assert.equal(data.moments[0].photos, undefined);
 });
+
+test('profile pictures go into the backup too', () => {
+  assert.deepEqual(B.photoFiles({ moments: [{ photos: ['photos/p1.jpg'] }], people: [{ name: 'Yael', picture: 'photos/pic.jpg' }, { name: 'Bo' }] }), ['photos/p1.jpg', 'photos/pic.jpg']);
+});

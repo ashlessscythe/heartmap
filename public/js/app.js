@@ -14,6 +14,7 @@ import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLoc
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
+import { pickPicture, pictureButtons, pictureAct } from './picture.js';
 import * as W from './widget.js';
 import { appleCard, showAppleCard, showAppleSetup, resumeApple, appleAct } from './apple.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
@@ -269,14 +270,19 @@ function hydratePhotos(root) {
   for (const img of $$('img[data-photo]', root)) {
     const p = S.state.photos[img.dataset.photo];
     if (!p) continue;
-    S.photoUrl(p, img.dataset.size || 't').then((u) => { if (u) img.src = u; });
+    S.photoUrl(p, img.dataset.size || 't').then((u) => { if (u && img.getAttribute('src') !== u) img.src = u; });
   }
 }
 const photoImg = (p, size = 't', alt = '') => `<img data-photo="${esc(p.id)}" data-size="${size}" alt="${esc(alt)}" decoding="async">`;
 
 // ---------- small pieces ----------
 
-const avatar = (p, cls = '') => p ? `<span class="avatar ${cls}" style="background:${esc(p.color)}" aria-hidden="true">${esc(p.display_name[0]?.toUpperCase() || '?')}</span>` : '';
+/** Someone's circle: their picture, over their colour and first letter (which show while it loads, or without one). */
+const avatar = (p, cls = '') => {
+  if (!p) return '';
+  const pic = S.pictureOf(p), now = pic && S.photoNow(pic);
+  return `<span class="avatar ${cls}" style="background:${esc(p.color)}" aria-hidden="true">${esc(p.display_name[0]?.toUpperCase() || '?')}${pic ? `<img data-photo="${esc(pic.id)}" ${now ? `src="${now}"` : ''} alt="">` : ''}</span>`;
+};
 /** Everyone's circles, up to `max`, then how many more. */
 const avatarRow = (list, max = 5) => { const n = list.length > max ? max - 1 : max; return `<span class="avatars">${list.slice(0, n).map((p) => avatar(p)).join('')}${list.length > max ? `<span class="avatar more" aria-label="and ${list.length - n} more">+${list.length - n}</span>` : ''}</span>`; };
 const nameOf = (id) => S.state.people[id]?.display_name || 'Someone';
@@ -1183,8 +1189,9 @@ function viewPerson(p) {
       <button class="icon-btn" data-act="note-edit" data-id="${esc(g.id)}" aria-label="Edit">${icon('edit', 16)}</button></div>`);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
       ${!p.kid || dec ? `<button class="btn quiet" data-act="person" data-id="${esc(p.id)}">${icon('edit', 16)} Edit details</button>` : ''}</header>
-    <div class="row">${avatar(p, 'lg')}<div class="grow"><h2 style="font-size:30px">${esc(p.display_name)}${relTag(p)}</h2>
+    <div class="row">${avatar(p, 'xl')}<div class="grow"><h2 style="font-size:30px">${esc(p.display_name)}${relTag(p)}</h2>
       <p class="small muted">${self ? 'You' : p.kid ? kidLine(p) : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${S.isAdmin(p.id) && S.isCircle() ? ' · Admin' : ''}${p.home_name ? ` · ${esc(p.home_name)}` : ''}${bday ? `<br>🎂 ${esc(fmtBirthday(p))}${bday.days === 0 ? ' · today!' : bday.days <= 60 ? ` · in ${plural(bday.days, 'day')}` : ''}` : ''}</p></div></div>
+    ${pictureButtons(p)}
     <div id="person-edit"></div>
     <div class="card"><h3>${icon('heart', 18)} Little things</h3>
       <p class="small muted">${self ? 'Things about you worth remembering.' : `The things to remember about ${esc(p.display_name)}.`} Everyone in ${esc(S.spaceName() || 'this space')} can see and add to these.</p>
@@ -1960,7 +1967,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -2133,6 +2140,7 @@ document.addEventListener('click', async (e) => {
       const open = $('.writer-menu');
       if (open) { open.remove(); if (!sheetRoute) renderTab(); break; } // redraws held back while it was open
       el.insertAdjacentHTML('afterend', writerMenu());
+      hydratePhotos(el.parentElement);
       break;
     }
     case 'spaces': spaceMenu(); break;
@@ -2288,6 +2296,10 @@ document.addEventListener('change', async (e) => {
     $('input', box).checked = el.value === 'Kid';
   } else if (act === 'quiet') {
     try { await S.setQuiet(el.checked); toast(el.checked ? 'Muted' : 'Unmuted'); } catch (err) { el.checked = !el.checked; toast(err.message); }
+  } else if (act === 'pick-picture') {
+    const file = el.files[0];
+    el.value = '';
+    if (file) pickPicture(S.state.people[el.dataset.id], file);
   } else if (act === 'pick-photos') {
     formAddFiles([...el.files]);
   } else if (act === 'add-photos') {

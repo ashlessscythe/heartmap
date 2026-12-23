@@ -208,4 +208,9 @@ export const MIGRATIONS = [
   'CREATE INDEX IF NOT EXISTS moments_linked ON moments(space_id, link) WHERE link IS NOT NULL',
   // 1 on a device that linked Apple or signed in with it: what it is let into later, Apple opens too (see widen).
   'ALTER TABLE devices ADD COLUMN apple INTEGER NOT NULL DEFAULT 0',
+  // Profile pictures: a photo with person_id set (moment_id is '' and post_id NULL), one per person. added_by is who
+  // added someone to the space: they pick the picture of someone who doesn't use Heartmap (NULL for people from before).
+  'ALTER TABLE photos ADD COLUMN person_id TEXT',
+  'CREATE INDEX IF NOT EXISTS photos_person ON photos(person_id) WHERE person_id IS NOT NULL',
+  'ALTER TABLE people ADD COLUMN added_by TEXT',
 ];

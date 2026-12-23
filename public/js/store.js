@@ -43,7 +43,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // still going when the person switches ends up where it started.
 const blank = () => ({
   meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], quiet: false,
-  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], view: '',
+  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], view: '',
 });
 export const state = {
   token: null, account: null, spaces: [], limited: false, apple: null, spaceId: null, ...blank(),
@@ -51,7 +51,7 @@ export const state = {
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
 // didn't know (it synced past them), so a copy saved in an older format is fetched again from the start.
-const FORMAT = 3;
+const FORMAT = 4;
 const listeners = new Set();
 export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
@@ -66,9 +66,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view } = state;
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, view } = state;
   const saved = [kvSet('state', { account, spaces, limited, apple, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -486,7 +486,7 @@ export function sync() {
       if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e, nick: r.nick ?? null });
       state.removals = r.removals || [];
       state.requests = r.requests || [];
-      state.kids = r.kids || []; state.view = r.view || '';
+      state.kids = r.kids || []; state.pictures = r.pictures || []; state.view = r.view || '';
       for (const p of r.people) state.people[p.id] = p;
       for (const m of r.moments) if (!pendingIds.has(m.id)) state.moments[m.id] = m;
       for (const p of r.photos) if (!pendingIds.has(p.id)) state.photos[p.id] = ordering.has(p.moment_id) ? { ...p, pos: state.photos[p.id]?.pos } : p;
@@ -495,6 +495,7 @@ export function sync() {
       for (const n of r.notes || []) if (!pendingIds.has(n.id)) state.notes[n.id] = n;
       for (const p of r.posts || []) if (!pendingIds.has(p.id)) state.posts[p.id] = p;
       for (const p of r.post_photos || []) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
+      for (const p of r.person_photos || []) state.photos[p.id] = p;
       for (const c of r.post_comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const x of r.reactions || []) { const id = `${x.target}:${x.person}`; if (!pendingIds.has(id)) state.reactions[id] = x; }
       state.hides = r.hides || []; state.reports = r.reports || []; state.links = r.links || []; state.quiet = !!r.quiet;
@@ -594,7 +595,7 @@ async function send(op) {
   if (op.type === 'reaction') return api('PUT', `${base}/reactions/${op.kind}/${op.target}`, op.body, o);
   if (op.type === 'photo') {
     const f = new FormData();
-    for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at', 'link']) if (op.body[k] != null) f.set(k, op.body[k]);
+    for (const k of ['id', 'moment_id', 'post_id', 'person_id', 'width', 'height', 'taken_at', 'link']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
     const r = await api('POST', `${base}/photos`, f, o);
@@ -837,9 +838,36 @@ export async function deletePhoto(id) {
   await queue({ type: 'deletePhoto', space: state.spaceId, id });
 }
 
+// ---------- profile pictures ----------
+
+/** Someone's picture (a photo row), or null: they have none, or you chose not to see what they post. */
+export function pictureOf(p) {
+  const x = p?.picture && !p.gone && !isHidden(p.id) && state.photos[p.picture];
+  return x && !x.deleted ? x : null;
+}
+/** You set this person's picture: your own, or that of someone you added who doesn't use Heartmap. */
+export const picksPicture = (p) => (state.pictures || []).includes(p.id) && (p.id === state.meId || p.local);
+/** You can take this person's picture away. */
+export const dropsPicture = (p) => !!p.picture && (state.pictures || []).includes(p.id);
+/**
+ * Sets someone's picture from a cropped { full, thumb, width, height }. It goes straight out rather than through the
+ * outbox. With `everywhere`, your own one goes into your other spaces too. Resolves the names of spaces it didn't reach.
+ */
+export async function setPicture(personId, shot, { everywhere = false } = {}) {
+  const space = state.spaceId, missed = [];
+  const put = (to, person) => { const id = uid(); return sendTwice({ type: 'photo', space: to, as: '', id, body: { id, person_id: person, width: shot.width, height: shot.height }, full: shot.full, thumb: shot.thumb }); };
+  await put(space, personId);
+  if (everywhere && personId === state.meId) for (const s of state.spaces) if (s.id !== space) await put(s.id, s.me).catch(() => missed.push(spaceName(s.id)));
+  await sync();
+  return missed;
+}
+export async function removePicture(personId) { await api('DELETE', `/api/spaces/${state.spaceId}/people/${personId}/picture`); await sync(); }
+
 // ---------- photos on screen ----------
 
 const localBlobs = new Map();
+/** The URL of a photo that's already open on this device, to show it without a flicker. */
+export const photoNow = (p, size = 't') => localBlobs.get(p.id + size) || '';
 const photoKey = (id, size, space = state.spaceId) => `/api/spaces/${space}/photos/${id}${size === 'link' ? '/link' : size === 't' ? '?size=t' : ''}`;
 const inflight = new Map();
 /** A photo's bytes, readable: from this device's cache or the server, opened if its space is private. */
@@ -1254,7 +1282,7 @@ async function convert() {
       const [full, thumb] = await Promise.all([get('f'), get('t')]);
       const blob = async (b) => (on ? new Blob([await E.sealBytes(key, b)], { type: 'application/octet-stream' }) : new Blob([b], { type: 'image/jpeg' }));
       const f = new FormData();
-      for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at']) if (p[k] != null) f.set(k, p[k]);
+      for (const k of ['id', 'moment_id', 'post_id', 'person_id', 'width', 'height', 'taken_at']) if (p[k] != null) f.set(k, p[k]);
       f.set('full', await blob(full), 'photo.jpg');
       f.set('thumb', await blob(thumb), 'thumb.jpg');
       f.set('reseal', '1');

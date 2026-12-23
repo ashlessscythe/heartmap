@@ -188,8 +188,9 @@ export const photoFile = (id) => `photos/${id}.jpg`;
  */
 export function toExport({ space, people, moments, photos, comments = [], notes = [], posts = [] }, { files = false } = {}) {
   const nameOf = new Map(people.map((p) => [p.id, p.display_name]));
-  const photosOf = new Map();
+  const photosOf = new Map(), pictureOf = new Map();
   for (const ph of photos) {
+    if (ph.person_id) { if (files && ph.r2_key) pictureOf.set(ph.person_id, photoFile(ph.id)); continue; }
     const ref = ph.url || (files && ph.r2_key && ph.id ? photoFile(ph.id) : null);
     if (ref && ph.post_id) (photosOf.get(ph.post_id) || photosOf.set(ph.post_id, []).get(ph.post_id)).push(ref);
     if (ref && ph.moment_id) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ref);
@@ -200,7 +201,8 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
     exported_at: new Date().toISOString(),
     space: { name: space.name, shape: space.shape },
     people: people.map((p) => ({ name: p.display_name, color: p.color, ...(p.relation && { relation: p.relation }),
-      ...(p.birthday && { birthday: p.birth_year ? `${p.birth_year}-${p.birthday}` : p.birthday }) })),
+      ...(p.birthday && { birthday: p.birth_year ? `${p.birth_year}-${p.birthday}` : p.birthday }),
+      ...(pictureOf.has(p.id) && { picture: pictureOf.get(p.id) }) })), // not read back by import: people set their own
     moments: moments.map((m) => {
       const [date, time] = m.starts_at.split('T');
       const o = { date };
