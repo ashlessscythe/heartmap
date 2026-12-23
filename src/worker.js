@@ -6,7 +6,7 @@ import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
 import { apnsReady, apnsJwt, sendApns, validApns, validPushKey, APNS_PREFIX, JWT_FRESH } from './apns.js';
-import { APPLE_CLIENTS, appleConfigured, probe, tradeCode, revoke, openToken } from './apple.js';
+import { APPLE_CLIENTS, appleConfigured, appleReady, tradeCode, revoke, openToken } from './apple.js';
 import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey, sealText, openText, isSealed } from './seal.js';
 import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
 import { MIN_AGE, NOT_FOR_KIDS, ageOf } from './kids.js';
@@ -116,7 +116,7 @@ function ensureSchema(env) {
   })().catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
 }
-export const resetSchemaCache = () => { schemaReady = null; keyChecked = null; appleSeen = null; };
+export const resetSchemaCache = () => { schemaReady = null; keyChecked = null; };
 
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const first = (env, sql, ...args) => q(env, sql, ...args).first();
@@ -1251,35 +1251,12 @@ async function geo(url, env, accountId) {
 
 const APPLE_TICKET_TTL = 86400e3;
 const appleAad = (subHash) => `apple:${subHash}`;
-let appleSeen = null;
-/** { app, web }: where Sign in with Apple can be offered. Apple is asked whether it takes our key: again after a day
- *  once it does, after 5 minutes until then, so it switches itself on when the key is set up. */
-async function appleReady(env, now = Date.now()) {
-  if (!appleConfigured(env)) return { app: false, web: false };
-  const fresh = (v) => v && now - v.at < (v.app && v.web ? 86400e3 : 5 * 60e3);
-  if (!fresh(appleSeen)) {
-    const saved = await first(env, "SELECT v FROM config WHERE k = 'apple_ready'");
-    appleSeen = saved ? JSON.parse(saved.v) : null;
-  }
-  if (!fresh(appleSeen)) {
-    try {
-      const [app, web] = await Promise.all([probe(env, APPLE_CLIENTS.app), probe(env, APPLE_CLIENTS.web)]);
-      appleSeen = { app, web, at: now };
-    } catch (e) {
-      console.error(`apple check: ${e?.message}`);
-      const { app = false, web = false } = appleSeen || {};
-      appleSeen = { app, web, at: app && web ? now - 86400e3 + 5 * 60e3 : now }; // as it was; asked again in 5 minutes
-    }
-    await run(env, "INSERT OR REPLACE INTO config (k, v) VALUES ('apple_ready', ?)", JSON.stringify(appleSeen));
-  }
-  return { app: appleSeen.app, web: appleSeen.web };
-}
 
 /** Who Apple says is asking: { subHash, client, code }. The nonce ties Apple's answer to the device that asked for it. */
 async function applePerson(request, env, b) {
   await rateLimit(env, `apple:${await netKey(request)}`, QUOTA.applePerHour, 'Too many tries from this network. Try again in an hour.');
   const kind = b.client === 'web' ? 'web' : 'app', client = APPLE_CLIENTS[kind];
-  if (!(await appleReady(env))[kind]) fail(409, "Sign in with Apple isn't ready yet. Use a code for now.");
+  if (!appleReady(env)[kind]) fail(409, "Sign in with Apple isn't ready yet. Use a code for now.");
   const no = 'Apple didn\u2019t confirm that. Try again.';
   if (typeof b.nonce !== 'string' || b.nonce.length < 20 || b.nonce.length > 100 || typeof b.code !== 'string' || !b.code || b.code.length > 2000) fail(400, no);
   const who = await openToken(b.id_token, [client]).catch((e) => { console.error(`apple keys: ${e?.message}`); fail(503, "Apple isn't answering. Try again in a minute."); });
@@ -1332,7 +1309,7 @@ export async function cleanApple(env, now = Date.now()) {
 async function appleApi(request, env, ctx, act) {
   const method = request.method;
   if (!act && method === 'GET') {
-    const r = await appleReady(env);
+    const r = appleReady(env);
     return json({ app: r.app, web: r.web ? APPLE_CLIENTS.web : null });
   }
   // Apple tells us when someone stops using their Apple Account with Heartmap, or deletes it: the link goes, their

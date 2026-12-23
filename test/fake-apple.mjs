@@ -17,7 +17,7 @@ export async function signed(claims, key = rsa.privateKey) {
 export const idToken = (sub, nonce, client, more = {}, key) => signed({ aud: client, sub, nonce, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 600, ...more }, key);
 
 export const apple = {};
-export function resetApple() { Object.assign(apple, { codes: new Map(), revoked: [], probes: 0, up: true, enabled: new Set(Object.values(APPLE_CLIENTS)), n: 0 }); }
+export function resetApple() { Object.assign(apple, { codes: new Map(), revoked: [], up: true, enabled: new Set(Object.values(APPLE_CLIENTS)), n: 0 }); }
 resetApple();
 
 const realFetch = globalThis.fetch;
@@ -35,7 +35,6 @@ export function fakeFetch({ others = false } = {}) {
     if (!good || claims.sub !== f.client_id || claims.iss !== 'TEAM123456' || claims.aud !== 'https://appleid.apple.com' || !apple.enabled.has(f.client_id)) return out({ error: 'invalid_client' }, 400);
     if (u.pathname === '/auth/revoke') { apple.revoked.push(f.token); return new Response('', { status: 200 }); }
     const c = apple.codes.get(f.code);
-    if (!c) apple.probes++;
     if (!c || c.client !== f.client_id || (c.redirect || undefined) !== f.redirect_uri) return out({ error: 'invalid_grant' }, 400);
     apple.codes.delete(f.code);
     return out({ access_token: 'a', refresh_token: `refresh-${++apple.n}`, id_token: await idToken(c.sub, c.nonce, c.client) });

@@ -7,7 +7,7 @@
   // without it the sealed data can't be read. Changing it is refused (the worker answers 503). Served at heartmap.tonysapps.info (custom domain,
   // set in Cloudflare). Notifications in the iPhone app need three more secrets, APNS_KEY, APNS_KEY_ID and
   // APNS_TEAM_ID (src/apns.js); without them only the iPhone app's notifications are off.
-  // The same key signs for Sign in with Apple (src/apple.js) once that is ticked for it; the buttons stay hidden until then.
+  // The same key signs for Sign in with Apple (src/apple.js) once that is ticked for it (see APPLE_SIGNIN).
   // Deploy: npx wrangler deploy
   "name": "heartmap",
   "main": "src/worker.js",
@@ -24,7 +24,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SpaceHub"] }],
   // Morning-of reminders: every hour, for whoever it is 8 am for.
   "triggers": { "crons": ["0 * * * *"] },
-  "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info" },
+  // APPLE_SIGNIN: where Sign in with Apple is offered: "app", "web" or "app web". Empty until its Apple setup is done.
+  "vars": { "PUBLIC_ORIGIN": "https://heartmap.tonysapps.info", "APPLE_SIGNIN": "" },
   "preview_urls": false,
   // Errors (console.error) are all kept. Per-request invocation logs are off: they record request headers and URLs,
   // and the live-sync WebSocket has to carry the device token in Sec-WebSocket-Protocol (browsers can't set other

@@ -22,7 +22,7 @@ website, the public mirror and the store apps: change `public/` and every one of
   iOS can hand to the app. `tools/widget-preview` draws them all to one picture on a Mac; CI does it on every build
   (artifact `heartmap-widgets`).
 - Sign in with Apple (`AppleSignInPlugin.swift`, `../public/js/apple.js`, `../src/apple.js`) is an optional way back in on a
-  new phone. The buttons stay hidden until Apple accepts the worker's key (step 5 below).
+  new phone. The buttons show where `APPLE_SIGNIN` in `../wrangler.jsonc` says so (step 5 below).
 - Not in the app yet: opening invite links straight in the app (universal links). Invites still work: "I have an invite code".
 
 ## Build
@@ -65,5 +65,5 @@ node --test test/*.test.mjs
    - For the website: Identifiers, "+", Services IDs, identifier `info.tonysapps.heartmap.web`; tick Sign in with Apple,
      Configure, primary App ID as above, domain `heartmap.tonysapps.info`, return URL `https://heartmap.tonysapps.info/app`.
 
-   The worker asks Apple every few minutes whether the key works and shows the buttons once it does
+   Then set `APPLE_SIGNIN` in `../wrangler.jsonc` to `app web` (or `app`) and deploy
    (`https://heartmap.tonysapps.info/api/apple` says where it's on).

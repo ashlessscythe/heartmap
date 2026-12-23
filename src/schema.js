@@ -107,7 +107,7 @@ CREATE INDEX IF NOT EXISTS guardians_person ON guardians(person_id);
 -- waiting: for someone new to finish setting up (ticket_hash, until expires_at), or to be taken back at Apple.
 CREATE TABLE IF NOT EXISTS apple_links (sub_hash TEXT PRIMARY KEY, account_id TEXT UNIQUE, client TEXT NOT NULL, refresh TEXT NOT NULL,
   scope TEXT, ticket_hash TEXT, created_at INTEGER NOT NULL, expires_at INTEGER);
--- Worker settings it makes itself (the VAPID key pair) or remembers (whether Apple accepts our key).
+-- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
 

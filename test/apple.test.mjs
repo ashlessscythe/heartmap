@@ -15,7 +15,7 @@ const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const fresh = (more = {}) => {
   resetSchemaCache();
   return { DB: fakeD1(), PHOTOS: { list: async () => ({ objects: [], truncated: false }), delete: async () => {} }, HUB: { idFromName: (n) => n, get: () => ({ fetch: async () => new Response('{}') }) },
-    HEARTMAP_DATA_KEY: KEY, PUBLIC_ORIGIN: 'https://heartmap.test', APNS_KEY: P8, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456', ...more };
+    HEARTMAP_DATA_KEY: KEY, PUBLIC_ORIGIN: 'https://heartmap.test', APNS_KEY: P8, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456', APPLE_SIGNIN: 'app web', ...more };
 };
 const jobs = [];
 const ctx = { waitUntil: (p) => jobs.push(p) };
@@ -239,25 +239,13 @@ test('Apple saying someone stopped using it unlinks them and nothing else; only 
   assert.equal(me.spaces.length, 1);
 });
 
-test('it is offered only where Apple accepts our key, and asks Apple rarely', async () => {
-  const none = fresh({ APNS_KEY: undefined });
-  assert.deepEqual((await device(none).get('/api/apple')).body, { app: false, web: null });
-  const env = fresh(), d = device(env);
-  apple.enabled = new Set();
-  assert.deepEqual((await d.get('/api/apple')).body, { app: false, web: null });
-  assert.equal((await d.signIn('apple-ana')).status, 409);
-  apple.enabled = new Set([APPLE_CLIENTS.app]);
-  assert.equal((await d.get('/api/apple')).body.app, false, 'not asked again yet');
-  env.DB.raw.exec("UPDATE config SET v = json_set(v, '$.at', 0) WHERE k = 'apple_ready'"); resetSchemaCache();
-  assert.deepEqual((await d.get('/api/apple')).body, { app: true, web: null });
-  assert.equal((await d.signIn('apple-ana', 'web')).status, 409);
-  const n = apple.probes;
-  for (let i = 0; i < 5; i++) await d.get('/api/apple');
-  assert.equal(apple.probes, n);
-  // Apple being down for a moment doesn't take the button away.
-  env.DB.raw.exec("UPDATE config SET v = json_set(v, '$.at', 0) WHERE k = 'apple_ready'"); resetSchemaCache();
-  apple.up = false;
-  assert.equal((await d.get('/api/apple')).body.app, true);
+test('it is offered only where it is switched on and has a key', async () => {
+  const asked = async (more) => (await device(fresh(more)).get('/api/apple')).body, web = APPLE_CLIENTS.web;
+  assert.deepEqual(await asked({}), { app: true, web });
+  assert.deepEqual(await asked({ APPLE_SIGNIN: 'app' }), { app: true, web: null });
+  assert.deepEqual(await asked({ APPLE_SIGNIN: '' }), { app: false, web: null });
+  assert.deepEqual(await asked({ APNS_KEY: undefined }), { app: false, web: null });
+  assert.equal((await device(fresh({ APPLE_SIGNIN: 'app' })).signIn('apple-ana', 'web')).status, 409);
 });
 
 test('tries are limited per network', async () => {

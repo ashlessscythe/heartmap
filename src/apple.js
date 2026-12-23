@@ -8,8 +8,9 @@
 // email is ever requested. Apple's ID for the person is stored only as a hash.
 //
 // Signing the trade needs a key with "Sign in with Apple" enabled: APPLE_KEY + APPLE_KEY_ID if set, else the
-// notifications key (APNS_KEY, APNS_KEY_ID), which can have both turned on; APNS_TEAM_ID is the team. appleReady()
-// asks Apple whether the key works, so the buttons show up by themselves once it does. Setup: native/README.md.
+// notifications key (APNS_KEY, APNS_KEY_ID), which can have both turned on; APNS_TEAM_ID is the team. The buttons
+// show only where APPLE_SIGNIN (wrangler.jsonc: 'app', 'web' or 'app web') says it is set up. Apple can't be asked: it
+// answers a made-up code the same way whether or not the key and the client are right. Setup: native/README.md.
 
 import { b64u } from './push.js';
 
@@ -22,6 +23,11 @@ const JWT_RE = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 
 const signingKey = (env) => (env.APPLE_KEY && env.APPLE_KEY_ID ? [env.APPLE_KEY, env.APPLE_KEY_ID] : [env.APNS_KEY, env.APNS_KEY_ID]);
 export const appleConfigured = (env) => !!(signingKey(env).every(Boolean) && env.APNS_TEAM_ID);
+/** { app, web }: where Sign in with Apple is switched on. */
+export function appleReady(env) {
+  const on = appleConfigured(env) ? String(env.APPLE_SIGNIN || '').split(/[\s,]+/) : [];
+  return { app: on.includes('app'), web: on.includes('web') };
+}
 
 /** Proves to Apple that a request is ours, for one client (the app or the website). */
 async function clientSecret(env, client, now = Date.now()) {
@@ -42,14 +48,6 @@ async function ask(env, client, path, form) {
     signal: AbortSignal.timeout(8000),
   });
   return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
-}
-
-/** Whether Apple accepts our key for this client. A made-up code is refused as a bad code (invalid_grant) when it
- *  does, and as a bad client (invalid_client) when the key or the client isn't set up. */
-export async function probe(env, client) {
-  const r = await ask(env, client, '/auth/token', { grant_type: 'authorization_code', code: 'heartmap-setup-check' });
-  if (r.status >= 500) throw new Error(`Apple answered ${r.status}`);
-  return r.data?.error === 'invalid_grant';
 }
 
 /** Trades a one-time code for { refresh_token, id_token }, or null when Apple refuses it. */

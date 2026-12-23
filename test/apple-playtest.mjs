@@ -15,7 +15,7 @@ const PUB = path.join(import.meta.dirname, '..', 'public');
 const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
 fakeFetch({ others: true });
 const env = {
-  DB: fakeD1(), HEARTMAP_DATA_KEY: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), APNS_KEY: P8, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456',
+  DB: fakeD1(), HEARTMAP_DATA_KEY: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), APNS_KEY: P8, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456', APPLE_SIGNIN: 'app web',
   PHOTOS: { list: async () => ({ objects: [], truncated: false }), delete: async () => {} }, HUB: { idFromName: (n) => n, get: () => ({ fetch: async () => new Response('{}') }) },
 };
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json', '.png': 'image/png' };
@@ -142,8 +142,7 @@ await cy.waitForSelector('#apple-card .btn.apple');
 ok(apple.revoked.length === 1, 'unlinking tells Apple');
 
 // Where it isn't set up, nothing shows.
-apple.enabled = new Set();
-env.DB.raw.exec("DELETE FROM config WHERE k = 'apple_ready'"); (await import('../src/worker.js')).resetSchemaCache();
+env.APPLE_SIGNIN = '';
 const none = await device('None', 'x');
 await none.goto(`${BASE}/app`);
 await none.waitForSelector('text=Who is this for?'); await none.waitForTimeout(500);
