@@ -2028,3 +2028,107 @@ test('kids: a phone left handed over on 1.23 gets its notifications', async () =
   await notify(env, [(await a.get('/api/me')).body.account], { id: 'n1', space_id: b.split('/').pop(), kind: 'tap', title: 'x' }, async (u) => { sent.push(u); return new Response('', { status: 201 }); });
   assert.equal(sent.length, 1);
 });
+
+// ---------- one moment in several spaces ----------
+
+const trip = (over = {}) => ({ kind: 'trip', title: 'Lisbon', starts_at: '2026-05-01', ends_at: '2026-05-04', ...over });
+/** Yael's couple trip, shared into the family as 'linkcopy-01'. */
+async function sharedTrip(over = {}) {
+  const c = await twoSpaces();
+  const home = `/api/spaces/${c.space}`, fam = `/api/spaces/${c.fam}`;
+  await c.a.put(`${home}/moments/linktrip-01`, trip({ with: [c.yael, c.riley].filter(Boolean), note: 'Just for us', ...over }));
+  const r = await c.a.put(`${fam}/moments/linkcopy-01`, trip({ from: { space: c.space, moment: 'linktrip-01' } }));
+  return { ...c, home, famId: c.fam, fam, r };
+}
+
+test('sharing: a moment goes into another space as its own copy; only someone in both is told where else it is', async () => {
+  const { a, b, mum, home, fam, space, famId, r } = await sharedTrip();
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual((await seen(a, home)).links, [{ id: 'linktrip-01', space: famId, moment: 'linkcopy-01' }]);
+  assert.deepEqual((await seen(a, fam)).links, [{ id: 'linkcopy-01', space, moment: 'linktrip-01' }]);
+  const riley = await seen(b, home), m = await seen(mum, fam);
+  assert.deepEqual([riley.links, m.links], [[], []]);
+  assert.equal(riley.edits.at(-1).action, 'shared', 'the couple sees that it was shared');
+  assert.ok(!JSON.stringify(riley).includes(famId) && !JSON.stringify(riley).includes('Family'), 'but not where to');
+  assert.ok(!JSON.stringify(m).includes(space) && !JSON.stringify(m).includes('Just for us') && !JSON.stringify(m).includes('linktrip-01'));
+  assert.deepEqual(m.edits.map((e) => e.action), ['created']);
+  // Sent again after a lost answer: nothing new. A second copy is refused.
+  assert.equal((await a.put(`${fam}/moments/linkcopy-01`, trip({ from: { space, moment: 'linktrip-01' } }))).status, 200);
+  assert.equal((await a.put(`${fam}/moments/linkcopy-02`, trip({ from: { space, moment: 'linktrip-01' } }))).status, 409);
+  assert.equal((await seen(b, home)).edits.filter((e) => e.action === 'shared').length, 1);
+});
+
+test('sharing: who is in both spaces, and which photos are there already', async () => {
+  const { a, b, mum, home, fam, famId, env } = await sharedTrip();
+  const photo = async (base, id, moment, link) => {
+    const f = new FormData();
+    f.set('id', id); f.set('moment_id', moment); if (link) f.set('link', link);
+    f.set('full', new Blob([jpg(50)], { type: 'image/jpeg' }), 'p.jpg'); f.set('thumb', new Blob([jpg(20)], { type: 'image/jpeg' }), 't.jpg');
+    assert.equal((await a.req('POST', `${base}/photos`, f)).status, 200);
+  };
+  await photo(home, 'photo-home1', 'linktrip-01');
+  await photo(home, 'photo-home2', 'linktrip-01');
+  await photo(fam, 'photo-copy1', 'linkcopy-01', 'photo-home1');
+  await a.put(`${home}/moments/linktrip-01`, trip({ with: (await seen(a, home)).people.map((p) => p.id) }));
+  const { spaces } = (await a.get(`${home}/moments/linktrip-01/share`)).body;
+  assert.equal(spaces.length, 1);
+  const people = env.DB.raw.prepare('SELECT id, space_id FROM people WHERE account_id = (SELECT account_id FROM people WHERE id = ?)').all(spaces[0].with[0].there);
+  assert.equal(people.length, 2, 'the same person on both sides');
+  assert.deepEqual([spaces[0].space, spaces[0].moment, spaces[0].photos, spaces[0].with.length], [famId, 'linkcopy-01', ['photo-home1'], 1]);
+  assert.deepEqual((await b.get(`${home}/moments/linktrip-01/share`)).body.spaces, []);
+  assert.equal((await mum.get(`${home}/moments/linktrip-01/share`)).status, 403);
+  // Deleting the photo in one space leaves the other's.
+  await a.del(`${home}/photos/photo-home1`);
+  assert.equal((await mum.get(`${fam}/photos/photo-copy1`)).status, 200);
+});
+
+test('sharing: not from a space you are not in, nor what only some people can see', async () => {
+  const { a, b, mum, home, fam, space, famId, r } = await sharedTrip();
+  assert.equal(r.status, 200);
+  assert.equal((await mum.put(`${fam}/moments/linkcopy-03`, trip({ from: { space, moment: 'linktrip-01' } }))).status, 403);
+  assert.equal((await b.put(`${fam}/moments/linkcopy-03`, trip({ from: { space, moment: 'linktrip-01' } }))).status, 403);
+  assert.equal((await a.put(`${home}/moments/linkcopy-03`, trip({ from: { space, moment: 'linktrip-01' } }))).status, 400);
+  await a.put(`${home}/moments/linktrip-02`, trip({ private: true }));
+  assert.equal((await a.put(`${fam}/moments/linkcopy-03`, trip({ from: { space, moment: 'linktrip-02' } }))).status, 403);
+  assert.deepEqual((await seen(mum, fam)).moments.map((m) => m.id), ['linkcopy-01']);
+  // A copy someone made private in the family isn't given away to a person who can't see it there.
+  await mum.put(`${fam}/moments/linkcopy-01`, trip({ private: true }));
+  assert.equal((await seen(a, home)).links.length, 1, 'Yael wrote it, so she still sees it');
+  const mine = (await seen(mum, fam)).people.map((p) => p.id);
+  await mum.put(`${fam}/moments/mumstrip-01`, trip({ title: 'Mum only' }));
+  await a.put(`${home}/moments/linkcopy-09`, trip({ title: 'Mum only', from: { space: famId, moment: 'mumstrip-01' } }));
+  await mum.put(`${fam}/moments/mumstrip-01`, trip({ title: 'Mum only', private: true }));
+  assert.ok(mine.length && !(await seen(a, home)).links.some((l) => l.moment === 'mumstrip-01'));
+});
+
+test('sharing: each side is edited and deleted on its own', async () => {
+  const { a, mum, home, fam } = await sharedTrip();
+  await mum.put(`${fam}/moments/linkcopy-01`, trip({ title: 'Lisbon with the kids' }));
+  assert.equal((await a.get(`${home}/moments/linktrip-01`)).body.title, 'Lisbon');
+  assert.equal((await a.get(`${fam}/moments/linkcopy-01`)).body.title, 'Lisbon with the kids');
+  await mum.del(`${fam}/moments/linkcopy-01`);
+  const s = await seen(a, home);
+  assert.deepEqual([s.moments.map((m) => m.id), s.links], [['linktrip-01'], []]);
+  // Taken out, it can go in again.
+  assert.equal((await a.put(`${fam}/moments/linkcopy-04`, trip({ from: { space: home.split('/').pop(), moment: 'linktrip-01' } }))).status, 200);
+});
+
+test('sharing: a device let into one space never hears about the other', async () => {
+  const { env, a, b, home, space } = await sharedTrip();
+  const me = (await a.get('/api/me')).body.spaces.find((s) => s.id === space).me;
+  const phone = client(env);
+  phone.token = (await signInLink(phone, b, b, space, me)).token;
+  assert.deepEqual((await seen(phone, home)).links, []);
+  assert.deepEqual((await phone.get(`${home}/moments/linktrip-01/share`)).body.spaces, []);
+  assert.equal((await phone.del(`${home}/moments/linktrip-01`)).status, 200);
+});
+
+test('sharing: one reminder in the morning for someone in both spaces, also when they muted one', async () => {
+  for (const mute of [null, 'home', 'fam']) {
+    const c = await sharedTrip({ starts_at: '2026-05-01' });
+    if (mute) await c.a.post(`${c[mute]}/quiet`, { on: true });
+    c.env.DB.raw.exec("UPDATE people SET timezone = 'UTC'; DELETE FROM notices");
+    await sendReminders(c.env, Date.parse('2026-05-01T08:00:00Z'), async () => new Response('', { status: 201 }));
+    assert.deepEqual([(await titles(c.a)).length, (await titles(c.mum)).length], [1, 1], `muted: ${mute}`);
+  }
+});

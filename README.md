@@ -39,6 +39,13 @@ solo profiles can switch on later without a migration.
   A sign-in link opens only the space of whoever approved it (`devices.scope`), never the person's other spaces.
   Each person can give a space **their own name** (`people.nick`, sealed), when joining or with the pencil on Us: only
   they see it, in the switcher and their notifications; presenting shows the shared name.
+- **One moment in several spaces** (`public/js/share.js`): someone in two spaces can share a moment from one into the
+  other, picking its photos and whether the note goes along. Each space keeps its own row, people, note, photos, comments
+  and reactions; rows with the same `moments.link` are the same moment (`photos.link` marks copied photos). Copying, and
+  carrying later changes of the title, day, place, kind and sticker across, is done by that person's phone, since the
+  server can't read private spaces: a change by someone in only one space stays there. Deleting is per space. The first
+  space's history says it was shared, not where; only people in both (on a device that opens both) see the link.
+  Moments only some people can see can't be shared.
 - **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.
@@ -106,6 +113,7 @@ node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
+node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
 node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left

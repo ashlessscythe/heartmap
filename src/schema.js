@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS moment_people (moment_id TEXT NOT NULL, person_id TEX
 CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, r2_key TEXT, url TEXT,
   width INTEGER, height INTEGER, taken_at TEXT, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS photos_space ON photos(space_id, rev);
--- Who changed what. changes is JSON: {"field": [old, new]} for edits, {} for "created"; action: created, edited, photo_added, photo_removed, photos_reordered.
+-- Who changed what. changes is JSON: {"field": [old, new]} for edits, {} for "created"; action: created, edited, photo_added, photo_removed, photos_reordered, shared (into another space; which one isn't said).
 CREATE TABLE IF NOT EXISTS moment_edits (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, person_id TEXT NOT NULL,
   action TEXT NOT NULL, changes TEXT, at INTEGER NOT NULL, rev INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS edits_space ON moment_edits(space_id, rev);
@@ -195,4 +195,10 @@ export const MIGRATIONS = [
   // what they typed when joining, kept until someone lets them in.
   'ALTER TABLE people ADD COLUMN nick TEXT',
   'ALTER TABLE join_requests ADD COLUMN nick TEXT',
+  // One moment in several spaces: each space keeps its own row, and rows with the same link are the same moment.
+  // On a photo, link is the photo it was copied from (its own id when NULL), so sharing again skips the ones already there.
+  'ALTER TABLE moments ADD COLUMN link TEXT',
+  'ALTER TABLE photos ADD COLUMN link TEXT',
+  'CREATE INDEX IF NOT EXISTS moments_link ON moments(link) WHERE link IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS moments_linked ON moments(space_id, link) WHERE link IS NOT NULL',
 ];

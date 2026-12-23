@@ -13,6 +13,7 @@ import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
+import { useShare, shareAct, linkLines, shareButton, alsoFields, spacesText } from './share.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -294,6 +295,7 @@ useWall({
   avatar, avatarRow, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), byStart: (a, b) => byStart(a, b), go, openViewer,
   redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
 });
+useShare({ hydratePhotos, photoImg, openSpace, go, names });
 useKids({ avatar, go, redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
   inviteHtml: (p) => inviteHtml(p) });
 // ---------- several spaces: the switcher ----------
@@ -327,7 +329,7 @@ function spaceMenu() {
 function spacesCard() {
   if (S.presenting()) return '';
   return `<div class="card" id="spaces-card"><h3>Your spaces</h3>
-    <p class="small muted">${S.many() ? 'Each space has its own people, moments, map and photos.' : 'You can be in more than one: say, one for the two of you and one with your family. Each has its own people, moments, map and photos, and nobody sees a space they\'re not in.'}</p>
+    <p class="small muted">${S.many() ? 'Each space has its own people, moments, map and photos. To put a moment in two of them, open it and share it into the other.' : 'You can be in more than one: say, one for the two of you and one with your family. Each has its own people, moments, map and photos, and nobody sees a space they\'re not in.'}</p>
     ${S.many() ? `<div class="list space-list" role="menu" aria-label="Your spaces">${spaceRows()}</div>` : ''}
     <div class="chips"><a class="btn ghost" href="#/new">${icon('plus', 18)} Start a space</a><a class="btn ghost" href="#/new/join">Join with a code</a></div>
     ${S.state.limited ? `<p class="small muted">This device was let in by someone in ${S.many() ? 'these spaces' : 'this space'}, so it opens only ${S.many() ? 'these' : 'this one'}. In others too? Get a device code from another device of yours, or a sign-in link from someone in that space.</p>
@@ -1334,12 +1336,14 @@ function viewMoment(m) {
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
       ${m.parents ? `<div class="row">${icon('lock', 20)}<span>Parents only: ${m.written_by === S.state.meId || S.coparents().some((p) => p.id === m.written_by) ? esc(names([S.me(), ...S.coparents()])) : 'you and whoever shares a kid with the writer'} can see this</span></div>` : ''}
       ${m.private && (S.isCircle() || S.people().some((p) => p.kid)) ? `<div class="row">${icon('lock', 20)}<span>Only ${esc(ppl.map((p) => p.display_name).join(', ') || 'who was there')} can see this</span></div>` : ''}
+      ${linkLines(m)}
     </div>
     ${m.kind === 'plan' ? `<div class="row"><button class="btn primary grow" data-act="plan-done" data-id="${esc(m.id)}">${icon('heart', 18)} We did it</button>
       ${m.postponed ? `<a class="btn ghost grow" href="#/log/${esc(m.id)}">Pick a new day</a>` : `<button class="btn ghost grow" data-act="plan-postpone" data-id="${esc(m.id)}">Postpone</button>`}</div>` : ''}
     ${editedLine(m)}
     ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
+    ${shareButton(m)}
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
     ${solo() ? '' : reactionsHtml('moment', m.id)}
     ${commentsHtml(m)}
@@ -1353,6 +1357,7 @@ const when = (ms) => {
 function editedLine(m) {
   const last = S.editsOf(m.id).filter((e) => e.action !== 'created').at(-1);
   if (!last) return '';
+  if (last.action === 'shared') return `<p class="small muted" style="margin-top:-8px">Shared into another space by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
   return `<p class="small muted" style="margin-top:-8px">Edited by ${esc(last.person_id === S.state.meId ? 'you' : nameOf(last.person_id))} · ${esc(when(last.at))}</p>`;
 }
 /** A moment's cover is its first photo: Calendar, Gallery and memories show it. Only worth offering when it has more than one. */
@@ -1363,6 +1368,7 @@ function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
   if (e.action === 'photo_removed') return 'removed a photo';
+  if (e.action === 'shared') return 'shared it into another space';
   if (e.action === 'photos_reordered') return 'reordered the photos';
   const c = e.changes || {};
   if (c.title && Object.keys(c).length === 1) return `renamed it from “${esc(c.title[0])}” to “${esc(c.title[1])}”`;
@@ -1406,7 +1412,7 @@ function newForm(m) {
   return m ? {
     forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
     note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, sees: m.parents ? 'parents' : m.private ? 'there' : 'all', by: m.written_by, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
-    files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
+    also: S.linksOf(m.id).map((l) => l.space), files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
     forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
     with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), removed: [], kindTouched: !!kind,
@@ -1535,6 +1541,7 @@ function viewForm() {
       <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
     </div></fieldset>
     <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="${notePrompt(f)}">${esc(f.note)}</textarea></label>
+    ${alsoFields(f)}
     <p class="err" id="f-err" role="alert"></p>
     <button class="btn primary block" style="min-height:56px;font-size:17px">${editing ? 'Save changes' : 'Save to our story'}</button>
     ${editing ? `<button type="button" class="btn danger block" data-act="delete" data-id="${esc(f.id)}">${icon('trash', 18)} Delete this moment</button>` : ''}
@@ -1569,6 +1576,7 @@ function readForm() {
   if ($('input[name=multi]', form)) f.multi = d.has('multi');
   f.note = d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
+  if ($('input[name=also]', form)) f.also = d.getAll('also');
   if (d.has('sees')) f.sees = d.get('sees');
   if ($('input[name=discreet]', form)) f.discreet = d.has('discreet');
 }
@@ -1693,7 +1701,7 @@ async function saveForm() {
     sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: f.sees === 'there', parents: f.sees === 'parents', discreet: !!f.discreet,
     // Picking a new day for a postponed plan puts it back on.
     postponed: !!old?.postponed && f.kind === 'plan' && f.day === dayOf(old),
-  });
+  }, { also: f.also });
   for (const pid of f.removed) await S.deletePhoto(pid);
   const files = f.order.map((fid) => f.files.find((x) => x.id === fid)).filter(Boolean);
   // Only send an order when it isn't what it would be anyway (the photos already there, then the new ones as added).
@@ -1920,7 +1928,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
-  try { if (await kidAct(act, el) || await wallAct(act, el)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -1979,9 +1987,11 @@ document.addEventListener('click', async (e) => {
       }, () => { el.disabled = false; toast('Location is off for Heartmap.'); }, { enableHighAccuracy: true, timeout: 12000 });
       break;
     }
-    case 'delete':
-      if (!confirm('Delete this moment and its photos for both of you?')) return;
+    case 'delete': {
+      const links = S.linksOf(el.dataset.id);
+      if (!confirm(`Delete this moment and its photos ${links.length ? `here? ${S.presenting() ? 'It stays in your other space.' : `It stays in ${spacesText(links)}.`}` : S.isCircle() ? 'for everyone in this space?' : 'for both of you?'}`)) return;
       await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
+    }
     case 'theme': applyTheme(el.dataset.t); renderTab(); break;
     case 'select-start': ui.select = new Set(); ui.gallery = 'month'; renderTab(); break;
     case 'select-done': ui.select = null; renderTab(); break;

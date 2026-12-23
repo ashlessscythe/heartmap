@@ -42,7 +42,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // seen (kv 'space:<id>') and catch up when opened. Changes, photos and keys all carry their space, so work that is
 // still going when the person switches ends up where it started.
 const blank = () => ({
-  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], quiet: false,
+  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], quiet: false,
   locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], view: '',
 });
 export const state = {
@@ -66,9 +66,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, view } = state;
+  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view } = state;
   const saved = [kvSet('state', { account, spaces, limited, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, kids, view, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -161,7 +161,7 @@ const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol ==
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 /** A change to a private space this device has no key for yet: it waits, and other spaces' changes go ahead. */
-class NoKeyYet extends ApiError { constructor() { super(0, 'This device needs the key for this private space first.'); } }
+class NoKeyYet extends ApiError { constructor() { super(0, 'This device needs the key for that private space first. Open it to get the key.'); this.key = true; } }
 export async function api(method, path, body, { raw = false, as = null, headers: extra = {} } = {}) {
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
   const headers = { 'x-heartmap-e2e': '1', ...extra };
@@ -471,7 +471,7 @@ export function sync() {
       for (const p of r.post_photos || []) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
       for (const c of r.post_comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const x of r.reactions || []) { const id = `${x.target}:${x.person}`; if (!pendingIds.has(id)) state.reactions[id] = x; }
-      state.hides = r.hides || []; state.reports = r.reports || []; state.quiet = !!r.quiet;
+      state.hides = r.hides || []; state.reports = r.reports || []; state.links = r.links || []; state.quiet = !!r.quiet;
       state.rev = r.rev;
       persist();
       emit('change');
@@ -543,6 +543,7 @@ export function flush() {
 }
 
 async function send(op) {
+  if (op.type === 'linked') return sendLinked(op);
   op = await sealOut(op);
   const base = `/api/spaces/${op.space}`;
   const o = { as: op.as };
@@ -560,7 +561,7 @@ async function send(op) {
   if (op.type === 'reaction') return api('PUT', `${base}/reactions/${op.kind}/${op.target}`, op.body, o);
   if (op.type === 'photo') {
     const f = new FormData();
-    for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
+    for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at', 'link']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
     const r = await api('POST', `${base}/photos`, f, o);
@@ -579,14 +580,89 @@ const momentBody = (m) => ({
   favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private && !m.parents, parents: !!m.parents, discreet: !!m.discreet,
   postponed: m.kind === 'plan' && !!m.postponed,
 });
-export async function saveMoment(m) {
+/** Saves a moment. One that's also in other spaces of yours changes there too: in all of them, or only those in `also`. */
+export async function saveMoment(m, { also = null } = {}) {
   const id = m.id || uid();
   const old = state.moments[id];
   if (old?.aside && !m.aside) m = { ...m, aside: old.aside };
   const body = momentBody(m);
+  const links = old && !body.private && !body.parents ? linksOf(id).filter((l) => !also || also.includes(l.space)) : [];
+  const patch = links.length ? sharedChanges(momentBody(old), body) : null;
   state.moments[id] = { ...old, ...body, ...(m.aside && { place_name: null, lat: null, lng: null, aside: m.aside }), id, written_by: old?.written_by || actingId(), deleted: false, pending: true };
   await queue({ type: 'moment', space: state.spaceId, id, body });
+  if (patch) for (const l of links) await queue({ type: 'linked', space: l.space, as: '', id: `linked-${l.moment}`, moment: l.moment, body: patch });
   return id;
+}
+
+// ---------- one moment in several spaces ----------
+
+// Each space has its own copy of a shared moment: its own people, note, photos, comments and reactions. The server
+// only knows which ones are the same (state.links); copying, and keeping the title, day and place in step, is done
+// here, by the phone of someone in both spaces, since only phones can read a private space. Someone who is in just one
+// of them changes only that one.
+
+/** Your other spaces a moment is also in: [{space, moment}], one per space. */
+export const linksOf = (id) => (state.links || []).filter((l, i, a) => l.id === id && spaceName(l.space) && a.findIndex((x) => x.id === id && x.space === l.space) === i);
+// What a change to one copy may carry to the others, in groups that only make sense together.
+const TOGETHER = [['kind', 'yearly', 'postponed', 'starts_at', 'ends_at'], ['title'], ['place_name', 'lat', 'lng'], ['sticker']];
+function sharedChanges(was, now) {
+  const out = {};
+  for (const g of TOGETHER) if (g.some((f) => was[f] !== now[f])) for (const f of g) out[f] = now[f];
+  return Object.keys(out).length ? out : null;
+}
+const privateSpace = (id) => (id === state.spaceId && state.space ? isPrivate() : !!state.spaces.find((s) => s.id === id)?.e2e);
+/** Carries a change to the copy in another space, on top of what that copy says now. */
+async function sendLinked(op) {
+  const path = `/api/spaces/${op.space}/moments/${op.moment}`;
+  let row;
+  try { row = await api('GET', path); } catch (e) { if (e.status === 404 || e.status === 403) return null; throw e; } // it's gone from there, or you are
+  const key = await spaceKey(op.space);
+  row = await E.openRow(key, 'moment', row);
+  if (!row || (privateSpace(op.space) && !key)) throw new NoKeyYet();
+  const body = momentBody({ ...row, ...op.body });
+  return api('PUT', path, privateSpace(op.space) ? await E.sealRow(key, 'moment', body) : body);
+}
+/** For each other space this device opens: [{space, moment (there already) or null, photos (keys there), with: [{here, there}]}]. */
+export const shareInfo = async (id) => (await api('GET', `/api/spaces/${state.spaceId}/moments/${id}/share`)).spaces;
+/**
+ * Shares a moment into another space (`info` is its row from shareInfo), or, if it's there already, more of its photos.
+ * It goes straight out rather than through the outbox: photos have to be fetched and, in a private space, opened first.
+ * Resolves { missed, error }: how many photos didn't make it.
+ */
+export async function shareMoment(id, info, { note = false, photos = [], step = () => {} } = {}) {
+  const home = state.spaceId, to = info.space;
+  const list = photos.map((pid) => state.photos[pid]).filter(Boolean);
+  await flush(); // what was just changed here goes first
+  const m = state.moments[id];
+  if (home !== state.spaceId || !m || m.deleted) throw new Error('That moment is gone.');
+  if (m.pending) throw new ApiError(0, 'You seem to be offline.');
+  const out = (op) => send(op).catch(async (e) => { if (e.status !== 409) throw e; await refreshSpaces(); return send(op); }); // it may have just turned private
+  let mid = info.moment;
+  if (!mid) {
+    mid = uid();
+    const body = momentBody({ ...m, note: note ? m.note : null, favorite: false, private: false, parents: false, with: info.with.map((p) => p.there) });
+    await out({ type: 'moment', space: to, as: '', id: mid, body: { ...body, from: { space: home, moment: id } } });
+  }
+  let sent = 0, error = null;
+  const hide = [];
+  for (const p of list) {
+    step(sent + 1);
+    try {
+      const made = p.url ? await shrinkPhoto(await photoBlob(p, 'link', home)) : { full: await photoBlob(p, 'f', home), thumb: await photoBlob(p, 't', home), width: p.width, height: p.height };
+      const pid = uid();
+      await out({ type: 'photo', space: to, as: '', id: pid, body: { id: pid, moment_id: mid, width: made.width, height: made.height, taken_at: p.taken_at, link: p.link || p.id }, full: made.full, thumb: made.thumb });
+      if (p.discreet) hide.push(pid);
+      sent++;
+    } catch (e) { error = e instanceof ApiError ? e.message : null; if (e.status) break; } // full, or too many at once: the rest would fail too
+  }
+  if (hide.length) await api('POST', `/api/spaces/${to}/photos/discreet`, { ids: hide, discreet: true }).catch(() => {});
+  sync();
+  return { missed: list.length - sent, error };
+}
+/** Takes a shared moment out of another space. The one here stays. */
+export async function unshare({ space, moment }) {
+  await api('DELETE', `/api/spaces/${space}/moments/${moment}`);
+  await sync();
 }
 export async function deleteMoment(id) {
   if (state.moments[id]) state.moments[id].deleted = true;
@@ -692,6 +768,16 @@ export async function deletePhoto(id) {
 const localBlobs = new Map();
 const photoKey = (id, size, space = state.spaceId) => `/api/spaces/${space}/photos/${id}${size === 'link' ? '/link' : size === 't' ? '?size=t' : ''}`;
 const inflight = new Map();
+/** A photo's bytes, readable: from this device's cache or the server, opened if its space is private. */
+async function photoBlob(p, size, space) {
+  const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
+  let res = cache && await cache.match(API + photoKey(p.id, size, space)).catch(() => null);
+  if (!res) {
+    res = await api('GET', photoKey(p.id, size, space), undefined, { raw: true });
+    if (cache) await cache.put(API + photoKey(p.id, size, space), res.clone()).catch(() => {});
+  }
+  return new Blob([await E.openBytes(await spaceKey(space), await res.arrayBuffer())], { type: 'image/jpeg' });
+}
 /** An URL an <img> can show: a blob from this phone, or the photo fetched once and cached. A photo that is a link to
  *  another site is fetched through Heartmap's server (same for every size), so that site never sees this device. */
 export function photoUrl(p, size = 't') {
@@ -700,14 +786,7 @@ export function photoUrl(p, size = 't') {
   if (localBlobs.has(k)) return Promise.resolve(localBlobs.get(k));
   if (inflight.has(k)) return inflight.get(k);
   const job = (async () => {
-    const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
-    let res = cache && await cache.match(API + photoKey(p.id, size, space)).catch(() => null);
-    if (!res) {
-      res = await api('GET', photoKey(p.id, size, space), undefined, { raw: true });
-      if (cache) await cache.put(API + photoKey(p.id, size, space), res.clone()).catch(() => {});
-    }
-    const bytes = await E.openBytes(await spaceKey(space), await res.arrayBuffer());
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    const url = URL.createObjectURL(await photoBlob(p, size, space));
     localBlobs.set(k, url);
     return url;
   })().catch(async () => {

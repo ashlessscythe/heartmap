@@ -395,3 +395,9 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .radio small { display: block; color: var(--muted); font-weight: 600; font-size: 13px; }
 .radio:has(input:focus-visible) { outline: 3px solid var(--rose); outline-offset: 2px; }
 .item .d svg { vertical-align: -2px; }
+/* Sharing a moment into another space: photos are picked by tapping. */
+.share-menu .box h3 { overflow-wrap: anywhere; }
+.share-menu .ph { opacity: 0.45; transition: opacity 0.15s; }
+.share-menu .ph[aria-pressed="true"] { opacity: 1; box-shadow: 0 0 0 3px var(--rose); }
+.share-menu .ph .tick { display: none; position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 50%; place-items: center; background: var(--rose); color: var(--on-rose); }
+.share-menu .ph[aria-pressed="true"] .tick { display: grid; }
