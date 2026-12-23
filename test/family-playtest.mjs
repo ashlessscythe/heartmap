@@ -89,5 +89,38 @@ await M.goto('about:blank'); await M.goto(`${BASE}/app#/us`);
 await M.waitForSelector('.rel:has-text("Nana")');
 ok(true, 'a phone upgrading from an older version fetches the labels it skipped');
 
+// A grown daughter is a member like anyone else; one added as a kid by mistake can become one.
+await Y.goto(`${BASE}/app#/us`);
+await Y.click('[data-act="add-person"]');
+await Y.fill('[data-form="add-person"] input[name=name]', 'Anna');
+await Y.click('[data-form="add-person"] [data-r="Daughter"]');
+ok(await Y.locator('[data-form="add-person"] input[value=phone]').isChecked(), 'a daughter gets an invite, not a kid\'s page');
+await Y.locator('[data-form="add-person"]').scrollIntoViewIfNeeded();
+await shot(Y, 'f8-daughter');
+await Y.click('[data-form="add-person"] button.primary');
+await Y.waitForSelector('.card:has-text("Invite Anna") .code, .card:has-text("Invite Anna") [data-act="invite"]');
+await Y.waitForSelector('.item:has-text("Anna") .rel:has-text("Daughter")');
+await Y.click('.item:has-text("Anna")');
+await Y.waitForSelector('#sheet:has-text("Not joined yet")');
+ok(!(await Y.locator('#sheet').innerText()).includes('a kid?'), 'nobody asks whether a daughter is a kid');
+await Y.goto(`${BASE}/app#/us`);
+await Y.click('[data-act="add-person"]');
+await Y.fill('[data-form="add-person"] input[name=name]', 'Sam');
+await Y.click('[data-form="add-person"] [data-r="Kid"]');
+await Y.click('[data-form="add-person"] button.primary');
+await Y.click('.item:has-text("Sam")');
+await Y.waitForSelector('#sheet [data-act="kid-grown"]');
+await shot(Y, 'f9-grown', true);
+await Y.click('#sheet [data-act="kid-grown"]');
+await Y.waitForSelector('#sheet:has-text("Not joined yet")');
+await shot(Y, 'f10-invite', true);
+await Y.click('[data-act="person"]');
+await Y.click('#person-edit [data-r="Son"]');
+await Y.click('#person-edit button.primary');
+await Y.waitForSelector('#sheet .rel:has-text("Son")');
+await Y.goto(`${BASE}/app#/us`);
+await Y.waitForSelector('.card:has-text("Invite Sam")');
+ok(true, 'someone added as a kid by mistake can be invited');
+
 ok(!errors.length, 'no page errors' + (errors.length ? `: ${errors.join(' | ')}` : ''));
 await browser.close();

@@ -74,7 +74,7 @@ solo profiles can switch on later without a migration.
 - **13 and up** (`src/kids.js`, `public/js/kids.js`): `POST /api/account` needs `of_age: true`, which the app sends once
   someone ticks "I'm 13 or older". A kid is a person others write about (`people.kid`) with parents (`guardians`) who
   keep the page; they have no account, and a request made as one (`X-Heartmap-As`, apps up to 1.23) gets a 403. From 13,
-  by their birthday, a parent can invite them and they become an ordinary member. Moments can be "Parents only"
+  by their birthday or a parent saying so (`{kid: false, phone: true}`), a parent can invite them and they become an ordinary member. Moments can be "Parents only"
   (`moments.parents`), parents share gift ideas for a kid, and co-parents can't remove each other.
 - **The wall** (`#/wall`, `public/js/wall.js`; only with two or more people): posts with up to 6 photos, comments, one
   reaction each from a set of six, a question of the day (`questions.js`, picked from the day and the space, so every

@@ -5,6 +5,8 @@ import * as S from './store.js';
 import { esc, icon, toast, plural } from './util.js';
 
 const MIN_AGE = 13;
+/** Labels someone's own child can have. Only "Kid" says they're little: a daughter or son can be any age. */
+export const CHILD_LABELS = ['Kid', 'Daughter', 'Son', 'Stepdaughter', 'Stepson'];
 
 let h = null; // the pieces app.js shares: avatar, inviteHtml, redraw, go
 export const useKids = (helpers) => { h = helpers; };
@@ -40,19 +42,23 @@ export function kidCards(p) {
       ${isOne && parents.length > 1 ? `<button class="btn quiet" data-act="kid-stepdown" data-id="${esc(p.id)}" style="align-self:flex-start">Stop being ${name}’s parent here</button>` : ''}</div>
     ${joinCard(p)}
     <div class="card"><h3>Changing this</h3>
-      ${ageOf(p) != null && ageOf(p) < MIN_AGE ? '' : `<button class="btn quiet" data-act="kid-off" data-id="${esc(p.id)}" style="align-self:flex-start">${name} isn’t a kid</button>`}
+      ${ageOf(p) != null && ageOf(p) < MIN_AGE ? '' : `${ageOf(p) == null ? '' : `<button class="btn quiet" data-act="kid-grown" data-id="${esc(p.id)}" style="align-self:flex-start">${name} isn’t a kid any more</button>`}
+        <button class="btn quiet" data-act="kid-off" data-id="${esc(p.id)}" style="align-self:flex-start">${name} writes here from this phone</button>`}
       <button class="btn danger" data-act="kid-remove" data-id="${esc(p.id)}">Remove ${name}</button></div>`;
 }
 function joinCard(p) {
   const age = ageOf(p), name = esc(p.display_name);
-  const body = age == null ? `<p class="small muted">Heartmap is for ages ${MIN_AGE} and up. If ${name} is old enough, add their birthday, with the year, under Edit details, and you can invite them.</p>`
+  const body = age == null ? `<p class="small muted">Heartmap is for ages ${MIN_AGE} and up. If ${name} is old enough, or all grown up, they can be a member like anyone else.</p>
+      <button class="btn ghost" data-act="kid-grown" data-id="${esc(p.id)}" style="align-self:flex-start">${name} is ${MIN_AGE} or older</button>`
     : age < MIN_AGE ? `<p class="small muted">Heartmap is for ages ${MIN_AGE} and up. Once ${name} turns ${MIN_AGE} you can invite them here, and they take over this page with everything in it.</p>`
       : `<p class="small muted">${name} is old enough to join. They take over this page, with everything in it, and are a member like anyone else. They never see what’s marked “Parents only”.</p>${h.inviteHtml(p)}`;
-  return `<div class="card"><h3>${age != null && age >= MIN_AGE ? `Invite ${name}` : `When ${name} turns ${MIN_AGE}`}</h3>${body}</div>`;
+  return `<div class="card"><h3>${age != null && age >= MIN_AGE ? `Invite ${name}` : age == null ? `Is ${name} old enough to join?` : `When ${name} turns ${MIN_AGE}`}</h3>${body}</div>`;
 }
 /** For someone who isn't set up as a kid but may be one. */
 export function makeKidCard(p) {
-  if (p.kid || p.joined || p.id === S.state.meId || (p.relation !== 'Kid' && !p.local)) return '';
+  const age = ageOf(p), little = p.relation === 'Kid' ? age == null || age < MIN_AGE : age != null && age < MIN_AGE;
+  // Someone whose page a parent kept and then called old enough isn't asked about again.
+  if (p.kid || p.joined || p.id === S.state.meId || (!p.local && (!little || (age == null && p.parents?.length)))) return '';
   return `<div class="card"><h3>Is ${esc(p.display_name)} a kid?</h3>
     <p class="small muted">Then you and the other parent keep their page and write about them. They don’t use Heartmap, and get no invite.</p>
     <button class="btn ghost" data-act="kid-on" data-id="${esc(p.id)}" style="align-self:flex-start">Make this a kid’s page</button></div>`;
@@ -68,6 +74,11 @@ export async function kidAct(act, el) {
       if (!confirm(`Make this a kid’s page, with you as ${name}’s parent? You can add the other parent next.`)) break;
       await S.kidPost(p.id, 'kid', { kid: true, parents: [S.state.meId] });
       h.redraw(); break;
+    case 'kid-grown':
+      if (!confirm(`Is ${name} 13 or older? They stop being a kid here and you can invite them to use Heartmap themselves. Everything on their page stays, and they never see what’s “Parents only”.`)) break;
+      await S.kidPost(p.id, 'kid', { kid: false, phone: true });
+      h.redraw();
+      toast(`You can invite ${name} now. Change their label under Edit details.`, 5000); break;
     case 'kid-off':
       if (!confirm(`Turn ${name}’s page into an ordinary profile on this phone? Everything in it stays, and so does who can see what’s “Parents only”.`)) break;
       await S.kidPost(p.id, 'kid', { kid: false });

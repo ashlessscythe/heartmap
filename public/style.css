@@ -358,7 +358,9 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .bday { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .bday select, .bday input { padding: 0 8px; }
 .cal .cake { font-size: 9px; line-height: 6px; font-weight: 400; }
-.chips.scroll.rels { margin: 0 -18px; padding: 2px 18px 4px; }
+/* Three rows that scroll sideways together: Daughter, Son and Kid share a column. */
+.chips.scroll.rels { display: grid; grid-auto-flow: column; grid-template-rows: repeat(3, auto); justify-content: start; margin: 0 -18px; padding: 2px 18px 4px; }
+.chips.rels .chip { justify-content: center; }
 
 /* the wall */
 .tabs a.news::after { content: ''; position: absolute; top: 6px; left: calc(50% + 10px); width: 10px; height: 10px; border-radius: 50%; background: var(--rose); border: 2px solid var(--white); }

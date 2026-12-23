@@ -1899,6 +1899,19 @@ test('kids: a page is kept by the parents, who still decide about what was writt
   assert.equal((await a.post(`${b}/people/${mum}/kid`, { kid: true })).status, 400, 'she has joined');
 });
 
+test('kids: a grown son or daughter added as a kid becomes someone to invite', async () => {
+  const { a, m, b, theo } = await withKid();
+  await a.put(`${b}/people/${theo}`, { birthday: born(12) });
+  assert.match((await a.post(`${b}/people/${theo}/kid`, { kid: false, phone: true })).body.error, /13 and up/);
+  await a.put(`${b}/people/${theo}`, { birthday: null });
+  assert.equal((await a.post(`${b}/invite`, { person: theo })).status, 400, 'a kid without a birthday has no invite');
+  assert.equal((await m.post(`${b}/people/${theo}/kid`, { kid: false, phone: true })).status, 403, 'only a parent says so');
+  assert.equal((await a.post(`${b}/people/${theo}/kid`, { kid: false, phone: true })).status, 200);
+  const p = (await a.get(`${b}/sync?since=0`)).body.people.find((x) => x.id === theo);
+  assert.deepEqual([!!p.kid, p.local], [false, false]);
+  assert.ok((await a.post(`${b}/invite`, { person: theo })).body.code);
+});
+
 test('kids: parents share gift ideas for their kid', async () => {
   const { a, m, d, b, theo, dan } = await withKid();
   await a.put(`${b}/notes/giftnote-1`, { kind: 'gift', about: theo, body: 'Telescope' });

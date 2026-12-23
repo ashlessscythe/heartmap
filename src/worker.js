@@ -757,7 +757,8 @@ const GIFT = "(author = ? OR (shared = 1 AND about IN (SELECT kid_id FROM guardi
 
 /**
  * A kid's page: someone their parents write about, who doesn't use Heartmap.
- * /people/<id>/kid      POST {kid: true, parents?} makes someone who hasn't joined a kid; {kid: false} ends that.
+ * /people/<id>/kid      POST {kid: true, parents?} makes someone who hasn't joined a kid; {kid: false} ends that, as a
+ *                       profile on this phone, or with {phone: true} as someone to invite.
  * /people/<id>/parents  POST {person, on}: a parent adds another; stepping down is only for yourself.
  */
 async function kidRoute(env, ctx, { request, space, person, actor, p, what, changed }) {
@@ -794,7 +795,7 @@ async function kidRoute(env, ctx, { request, space, person, actor, p, what, chan
     const age = ageOf(p.birthday, p.birth_year);
     if (age != null && age < MIN_AGE) fail(400, `Heartmap is for ages ${MIN_AGE} and up, so ${p.display_name}'s page stays with their parents.`);
     const rev = await bump(env, space);
-    await touch(rev, 'kid = 0, ').run();
+    await env.DB.batch([touch(rev, b.phone ? 'kid = 0, local = 0, ' : 'kid = 0, '), reshape(env, space)]);
     return changed(rev);
   }
   // parents

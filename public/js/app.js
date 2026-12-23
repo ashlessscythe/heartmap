@@ -11,7 +11,7 @@ import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
 import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
-import { useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
+import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import * as W from './widget.js';
@@ -1201,7 +1201,13 @@ function viewPerson(p) {
 }
 
 // What someone is in the family. One label for everybody to see, so it's how the family as a whole knows them.
-const RELATIONS = ['Parent', 'Kid', 'Partner', 'Sibling', 'Grandparent', 'Grandkid', 'Uncle', 'Aunt', 'Cousin', 'Nephew', 'Niece', 'In-law', 'Family friend'];
+// Threes that belong together: the picker shows each as a column. "Kid" is the one that means a page parents keep;
+// a daughter or son can be any age, so they get an invite unless you say otherwise.
+const RELATIONS = [
+  'Mom', 'Dad', 'Parent', 'Daughter', 'Son', 'Kid', 'Wife', 'Husband', 'Partner', 'Sister', 'Brother', 'Sibling',
+  'Grandma', 'Grandpa', 'Grandparent', 'Granddaughter', 'Grandson', 'Grandkid', 'Aunt', 'Uncle', 'Cousin', 'Niece', 'Nephew', 'In-law',
+  'Stepmom', 'Stepdad', 'Stepsibling', 'Stepdaughter', 'Stepson', 'Family friend',
+];
 const MAX_PEOPLE = 25;
 const relTag = (p) => (S.state.space?.family && p.relation ? ` <span class="rel">${esc(p.relation)}</span>` : '');
 const relationField = (now = '') => `<fieldset class="f"><legend>In the family</legend><input type="text" name="relation" value="${esc(now || '')}" maxlength="24" placeholder="Pick one, or write your own" aria-label="In the family" autocomplete="off">
@@ -2063,7 +2069,7 @@ document.addEventListener('click', async (e) => {
       const vals = $$('input[name=other]', app).map((i) => i.value), rels = $$('select[name=rel]', app).map((i) => [i.value, $('[data-kid] input', i.closest('fieldset')).checked]), me = $('input[name=me]', app).value, title = $('input[name=title]', app)?.value, of_age = ageOk();
       ui.circleSize = Math.min(MAX_PEOPLE - 1, ui.circleSize + 1); setupScreen();
       if ($('input[name=of_age]', app)) $('input[name=of_age]', app).checked = of_age;
-      $('input[name=me]', app).value = me; if (title && $('input[name=title]', app)) $('input[name=title]', app).value = title; $$('input[name=other]', app).forEach((i, k) => { i.value = vals[k] || ''; }); $$('select[name=rel]', app).forEach((i, k) => { const [v, kid] = rels[k] || ['', true], box = $('[data-kid]', i.closest('fieldset')); i.value = v; box.hidden = v !== 'Kid'; $('input', box).checked = kid; });
+      $('input[name=me]', app).value = me; if (title && $('input[name=title]', app)) $('input[name=title]', app).value = title; $$('input[name=other]', app).forEach((i, k) => { i.value = vals[k] || ''; }); $$('select[name=rel]', app).forEach((i, k) => { const [v, kid] = rels[k] || ['', true], box = $('[data-kid]', i.closest('fieldset')); i.value = v; box.hidden = !CHILD_LABELS.includes(v); $('input', box).checked = kid; });
       $$('input[name=other]', app).at(-1).focus();
       break;
     }
@@ -2267,7 +2273,9 @@ document.addEventListener('change', async (e) => {
     el.form.dataset.how = '1'; // picked by hand: a label no longer changes it
     setHow(el.form, el.value);
   } else if (act === 'setup-rel') {
-    $('[data-kid]', el.closest('fieldset')).hidden = el.value !== 'Kid';
+    const box = $('[data-kid]', el.closest('fieldset'));
+    box.hidden = !CHILD_LABELS.includes(el.value);
+    $('input', box).checked = el.value === 'Kid';
   } else if (act === 'quiet') {
     try { await S.setQuiet(el.checked); toast(el.checked ? 'Muted' : 'Unmuted'); } catch (err) { el.checked = !el.checked; toast(err.message); }
   } else if (act === 'pick-photos') {
@@ -2332,7 +2340,7 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'create') {
       const myName = String(d.get('me') || '').trim();
       const rels = d.getAll('rel');
-      const people = d.getAll('other').map((x, i) => ({ name: String(x).trim(), relation: rels[i] || undefined, ...(rels[i] === 'Kid' && d.has(`kid${i}`) && { kid: true }) })).filter((x) => x.name);
+      const people = d.getAll('other').map((x, i) => ({ name: String(x).trim(), relation: rels[i] || undefined, ...(CHILD_LABELS.includes(rels[i]) && d.has(`kid${i}`) && { kid: true }) })).filter((x) => x.name);
       const names = people.map((x) => x.name);
       const local = d.getAll('profile').map((x) => String(x).trim()).filter(Boolean);
       if (!myName) throw new Error('Your name, please.');
