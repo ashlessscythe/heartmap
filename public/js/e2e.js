@@ -4,11 +4,11 @@
 // server: a device that has it hands it to a new device by wrapping it for that device's P-256 public key (ECDH, then
 // AES-GCM), after the two people check that both screens show the same number, worked out from the public key.
 //
-// What is encrypted: a moment's title, place, pin and note (packed together into `title`), comments, little things
-// and gift ideas (label and text packed into `body`), and photos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
+// What is encrypted: a moment's title, place, pin and note (packed together into `title`), comments, posts on the
+// wall, little things and gift ideas (label and text packed into `body`), and photos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
 // encrypted photos are 'HME2' + iv + ciphertext. Anything else passes through, so a space can change over gradually.
 //
-// The AES-GCM additional data is only the kind ('moment', 'comment', 'note', 'photo'), not the row. Binding it to the
+// The AES-GCM additional data is only the kind ('moment', 'comment', 'post', 'note', 'photo'), not the row. Binding it to the
 // space and row (as the server's at-rest sealing does, src/seal.js) is deferred: phones on older versions couldn't open
 // rows written that way. When the minimum app version allows, write `${kind}:${space}:${id}` (and for photos
 // `photo:${space}:${id}`) under a new prefix, keep reading 'e2e1:' and 'HME2' as they are, and re-save old rows.
@@ -24,6 +24,7 @@ export const isE2E = (v) => typeof v === 'string' && v.startsWith(PREFIX);
 export const PACKED = {
   moment: ['title', 'place_name', 'note', 'lat', 'lng'],
   comment: ['body'],
+  post: ['body'],
   note: ['body', 'label'],
 };
 

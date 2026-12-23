@@ -30,6 +30,7 @@ const aadOf = (table, scope, id) => {
 export const SEALED = {
   moments: ['title', 'place_name', 'note', 'lat', 'lng'],
   comments: ['body'],
+  posts: ['body'],
   notes: ['body', 'label'],
   moment_edits: ['changes'],
   notices: ['title', 'body'],

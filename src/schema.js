@@ -78,6 +78,25 @@ CREATE TABLE IF NOT EXISTS privacy_votes (space_id TEXT NOT NULL, voter TEXT NOT
 CREATE TABLE IF NOT EXISTS key_requests (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, device_id TEXT NOT NULL, person_id TEXT NOT NULL,
   label TEXT, pub TEXT NOT NULL, wrapped TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS key_requests_space ON key_requests(space_id, status);
+-- The wall: short posts everyone in the space sees (kind 'post'), and answers to the question of the day (kind
+-- 'answer', with day and the question's id in q; one per person per day). moment_id: the moment it was saved as.
+CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, person_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'post',
+  body TEXT, day TEXT, q TEXT, moment_id TEXT, created_at INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, e2e INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS posts_space ON posts(space_id, rev);
+CREATE INDEX IF NOT EXISTS posts_recent ON posts(space_id, created_at);
+-- One reaction per person on a post or a moment (kind).
+CREATE TABLE IF NOT EXISTS reactions (target TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, kind TEXT NOT NULL, emoji TEXT NOT NULL,
+  rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (target, person_id));
+CREATE INDEX IF NOT EXISTS reactions_space ON reactions(space_id, rev);
+-- What someone chose not to see: a person's posts and comments (kind 'person') or one thing they reported ('post', 'comment').
+CREATE TABLE IF NOT EXISTS hides (space_id TEXT NOT NULL, person_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (person_id, kind, target));
+CREATE INDEX IF NOT EXISTS hides_space ON hides(space_id);
+-- Reported posts and comments, for whoever runs the space to remove or keep.
+CREATE TABLE IF NOT EXISTS reports (space_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, person_id TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (target, person_id));
+CREATE INDEX IF NOT EXISTS reports_space ON reports(space_id);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -143,4 +162,12 @@ export const MIGRATIONS = [
   'ALTER TABLE people ADD COLUMN birthday TEXT',
   'ALTER TABLE people ADD COLUMN birth_year INTEGER',
   'ALTER TABLE people ADD COLUMN admin INTEGER NOT NULL DEFAULT 0',
+  // The wall's photos and comments use the same tables: post_id is set and moment_id is '' (a photo has both once its
+  // post is saved as a moment, and goes when neither is left).
+  'ALTER TABLE photos ADD COLUMN post_id TEXT',
+  'ALTER TABLE comments ADD COLUMN post_id TEXT',
+  'CREATE INDEX IF NOT EXISTS photos_post ON photos(post_id)',
+  'CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id)',
+  // 1 when this person wants no notifications from this space.
+  'ALTER TABLE people ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0',
 ];

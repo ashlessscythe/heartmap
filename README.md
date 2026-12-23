@@ -61,6 +61,12 @@ solo profiles can switch on later without a migration.
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Little things and gift ideas** (`#/person/<id>`, tap someone on Us): little things to remember about each person (coffee order, sizes, allergies, love language; a label plus text) that everyone in the space sees and edits, and a gift ideas jar per person that only its author ever sees. The worker never sends someone else's gift idea, not even as a deletion, pokes only the author's devices for it, leaves it out of other people's exports, and erases it when the author leaves or deletes their data.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
+- **The wall** (`#/wall`, `public/js/wall.js`; only with two or more people): posts with up to 6 photos, comments, one
+  reaction each from a set of six, a question of the day (`questions.js`, picked from the day and the space, so every
+  phone agrees; others' answers show once yours is in), and On this day. A post can be saved as a moment. Made to end:
+  no counts, no "seen by", no endless scroll, and each person can mute a space. Hide a person, report a post or comment
+  (it goes to whoever runs the space, who keeps or removes it), and a small list of blocked words. In sync, wall photos
+  and comments come as `post_photos` and `post_comments`, which older apps ignore.
 - **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device. Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
@@ -93,6 +99,7 @@ node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
+node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left
 ```
 The iPhone app (Capacitor, same `public/`) is in `native/`; see `native/README.md`.

@@ -51,8 +51,8 @@ button { cursor: pointer; }
 /* tab bar */
 .tabs { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; height: calc(var(--tabs) + var(--safe-b)); padding-bottom: var(--safe-b);
   background: var(--white); display: flex; justify-content: space-around; align-items: center; box-shadow: 0 -2px 16px rgba(90, 50, 70, 0.06); }
-.tabs a { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 60px; min-height: 52px; justify-content: center;
-  font-size: 12px; font-weight: 700; color: var(--muted); text-decoration: none; border-radius: 16px; padding: 4px 8px; }
+.tabs a { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; min-width: 0; max-width: 84px; min-height: 52px; justify-content: center;
+  font-size: 12px; font-weight: 700; color: var(--muted); text-decoration: none; border-radius: 16px; padding: 4px 2px; position: relative; }
 .tabs a[aria-current="page"] { background: var(--pink); color: var(--rose-ink); }
 .fab { position: fixed; z-index: 21; right: max(20px, calc(50% - 260px)); bottom: calc(var(--tabs) + 16px + var(--safe-b)); width: 60px; height: 60px; border-radius: 50%;
   border: none; background: var(--rose); color: var(--on-rose); display: grid; place-items: center; box-shadow: 0 8px 22px color-mix(in srgb, var(--rose) 40%, transparent); }
@@ -351,3 +351,35 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .bday select, .bday input { padding: 0 8px; }
 .cal .cake { font-size: 9px; line-height: 6px; font-weight: 400; }
 .chips.scroll.rels { margin: 0 -18px; padding: 2px 18px 4px; }
+
+/* the wall */
+.tabs a.news::after { content: ''; position: absolute; top: 6px; left: calc(50% + 10px); width: 10px; height: 10px; border-radius: 50%; background: var(--rose); border: 2px solid var(--white); }
+.post .body, .answer .body, .comment .body, .sheet .body { overflow-wrap: anywhere; }
+.post-ph { display: grid; gap: 4px; border-radius: 20px; overflow: hidden; grid-template-columns: 1fr 1fr; }
+.post-ph.n1 { grid-template-columns: 1fr; }
+.post-ph.n3 button:first-child { grid-column: 1 / -1; aspect-ratio: 2; }
+.post-ph button { border: none; padding: 0; background: var(--lav); aspect-ratio: 1; min-width: 0; }
+.post-ph.n1 button { aspect-ratio: 4 / 3; }
+.post-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.post .acts .btn { min-height: 36px; font-size: 14px; }
+.reacts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.react { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 18px; border: 2px solid var(--line); background: var(--white); color: var(--ink); font-size: 16px; }
+.react small { font-size: 13px; font-weight: 700; }
+.react[aria-pressed="true"] { border-color: var(--rose); background: var(--pink); }
+.react.add { color: var(--muted); }
+.react-pick { display: flex; flex-basis: 100%; justify-content: space-between; max-width: 340px; padding: 4px 6px; border-radius: 24px; background: var(--white); border: 2px solid var(--line); }
+.react-pick button { width: 44px; height: 44px; border: none; border-radius: 50%; background: none; font-size: 24px; padding: 0; }
+.react-pick button[aria-pressed="true"] { background: var(--pink); }
+.answer { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); position: relative; }
+.question .avatar, .composer .avatar { flex-shrink: 0; }
+.answer .more { position: absolute; top: 6px; right: 0; min-height: 36px; font-size: 14px; }
+.composer { gap: 10px; }
+.composer textarea { min-height: 56px; }
+.composer .ph .icon-btn { position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; }
+.otd a { display: flex; flex-direction: column; gap: 8px; color: inherit; text-decoration: none; }
+.otd-ph { display: block; aspect-ratio: 16 / 9; border-radius: 20px; overflow: hidden; background: var(--lav); }
+.otd-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.caught-up { display: flex; align-items: center; gap: 12px; color: var(--muted); font-weight: 700; font-size: 14px; }
+.caught-up::before, .caught-up::after { content: ''; flex: 1; height: 2px; border-radius: 1px; background: var(--line); }
+.reported { padding: 12px; border-radius: 16px; border: 2px solid var(--danger-line); display: flex; flex-direction: column; gap: 8px; }
+.reported .btn { min-height: 44px; }

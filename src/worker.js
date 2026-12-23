@@ -20,6 +20,7 @@ const REQUEST_TTL = 60 * 60e3;
 const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B', '#E58B7B', '#5BB8D4', '#B39A5E', '#A9A3F0'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const NOTE_KINDS = ['thing', 'gift'];
+const REACTIONS = ['❤️', '😂', '🥹', '😮', '👏', '🎉'];
 // Private spaces: text a phone encrypted ('e2e1:' + base64) is stored and passed on, never read. Photos arrive as
 // encrypted bytes (application/octet-stream). See public/js/e2e.js for the phone's side.
 const E2E_RE = /^e2e1:[A-Za-z0-9+/]+=*$/;
@@ -98,7 +99,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '18';
+const SCHEMA_VERSION = '19';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -243,6 +244,8 @@ export const QUOTA = {
   momentsPerSpace: 20000,
   photosPerSpace: 5000,
   bytesPerSpace: 2e9,      // full + thumbnail, as uploaded
+  postsPerSpace: 20000,
+  postsPerHour: 120,       // new posts and wall comments from one account
   photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
   geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
   linksPerHour: 600,       // photo links fetched for an account that weren't cached
@@ -397,12 +400,20 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
     const now = notice.at || Date.now();
     const fresh = [];
     const wordsFor = await naming(env, notice);
+    // Someone who hid the person this is from (notice.from) isn't told. Someone who muted the space isn't either, but
+    // the notice is kept as already seen, so a heart still waits for them in the app.
+    const quiet = new Set(), hid = new Set();
+    if (notice.space_id) {
+      for (const r of await all(env, 'SELECT account_id FROM people WHERE space_id = ? AND quiet = 1 AND deleted = 0', notice.space_id)) quiet.add(r.account_id);
+      if (notice.from) for (const r of await all(env, "SELECT p.account_id FROM hides h JOIN people p ON p.id = h.person_id WHERE h.kind = 'person' AND h.target = ? AND h.space_id = ?", notice.from, notice.space_id)) hid.add(r.account_id);
+    }
+    accountIds = accountIds.filter((a) => !hid.has(a));
     for (const a of accountIds) {
       const id = notice.id ? `${notice.id}:${a}` : uid();
       const t = await seal(env, 'notices', wordsFor(a), a, id);
-      const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        id, a, notice.space_id ?? null, notice.kind, t.title, t.body, now);
-      if (r.meta.changes) fresh.push(a);
+      const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, created_at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        id, a, notice.space_id ?? null, notice.kind, t.title, t.body, now, quiet.has(a) ? 1 : 0);
+      if (r.meta.changes && !quiet.has(a)) fresh.push(a);
     }
     if (!fresh.length) return 0;
     const devices = (await all(env, `SELECT id, account_id, push_endpoint, push_key, scope FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
@@ -436,12 +447,13 @@ const otherAccounts = async (env, spaceId, exceptAccount) =>
 
 /** When something last happened in a space that this person can see and didn't do: the app marks spaces with news. */
 async function newsAt(env, { id, me }, accountId) {
-  const [edit, note] = await Promise.all([
+  const [edit, note, post] = await Promise.all([
     first(env, `SELECT e.at FROM moment_edits e JOIN moments m ON m.id = e.moment_id WHERE e.space_id = ? AND e.person_id != ? AND m.deleted = 0 AND ${VISIBLE}
       ORDER BY e.rev DESC LIMIT 1`, id, me, me, me),
     first(env, 'SELECT MAX(created_at) AS at FROM notices WHERE account_id = ? AND space_id = ?', accountId, id),
+    first(env, "SELECT MAX(created_at) AS at FROM posts WHERE space_id = ? AND person_id != ? AND deleted = 0 AND person_id NOT IN (SELECT target FROM hides WHERE person_id = ? AND kind = 'person')", id, me, me),
   ]);
-  return Math.max(edit?.at || 0, note?.at || 0);
+  return Math.max(edit?.at || 0, note?.at || 0, post?.at || 0);
 }
 
 /** Joined people (account and time zone) who can see a moment. */
@@ -531,7 +543,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'posts', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -548,8 +560,10 @@ async function deleteAccount(env, ctx, accountId) {
     const rev = await bump(env, p.space_id);
     const local = await all(env, 'SELECT id FROM people WHERE space_id = ? AND local = 1 AND deleted = 0', p.space_id);
     const authors = [p.id, ...local.map((l) => l.id)];   // profiles on this phone are this person's too
+    for (const post of await all(env, `SELECT id FROM posts WHERE space_id = ? AND deleted = 0 AND person_id IN (${authors.map(() => '?').join(',')})`, p.space_id, ...authors)) await erasePost(env, p.space_id, post.id, rev);
     await env.DB.batch([
       ...authors.map((id) => q(env, "UPDATE comments SET body = '', deleted = 1, rev = ?, updated_at = ? WHERE space_id = ? AND person_id = ? AND deleted = 0", rev, Date.now(), p.space_id, id)),
+      ...authors.map((id) => q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE space_id = ? AND person_id = ? AND deleted = 0', rev, Date.now(), p.space_id, id)),
       ...local.map((l) => q(env, 'UPDATE people SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), l.id)),
     ]);
     await removePerson(env, ctx, p.space_id, p, 'left', accountId);
@@ -588,11 +602,13 @@ async function removePerson(env, ctx, space, p, how, by) {
   const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
+    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, quiet = 0, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
     q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
     q(env, 'DELETE FROM key_requests WHERE space_id = ? AND person_id = ?', space, p.id),
+    q(env, 'DELETE FROM hides WHERE space_id = ? AND (person_id = ? OR target = ?)', space, p.id, p.id),
+    q(env, 'DELETE FROM reports WHERE space_id = ? AND person_id = ?', space, p.id),
     // Gift ideas were only ever theirs to see: nobody can read them now, so they go.
     q(env, "DELETE FROM notes WHERE space_id = ? AND author = ? AND kind = 'gift'", space, p.id),
     reshape(env, space),
@@ -733,6 +749,7 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false) {
     ...(changes && (changes.private || changes.with) ? [
       q(env, 'UPDATE photos SET rev = ? WHERE moment_id = ?', rev, mid),
       q(env, 'UPDATE comments SET rev = ? WHERE moment_id = ?', rev, mid),
+      q(env, 'UPDATE reactions SET rev = ? WHERE target = ?', rev, mid),
     ] : []),
   ]);
   return rev;
@@ -751,8 +768,12 @@ async function deleteMoment(env, space, me, mid) {
   const m = await visibleMoment(env, space, me.id, mid);
   if (!m) return null;
   const rev = await bump(env, space);
-  const photos = await all(env, 'SELECT r2_key FROM photos WHERE moment_id = ? AND deleted = 0 AND r2_key IS NOT NULL', mid);
+  const photos = await all(env, 'SELECT r2_key FROM photos WHERE moment_id = ? AND post_id IS NULL AND deleted = 0 AND r2_key IS NOT NULL', mid);
   await env.DB.batch([
+    // Photos that are also on the wall stay there.
+    q(env, "UPDATE photos SET moment_id = '', pos = NULL, rev = ?, updated_at = ? WHERE moment_id = ? AND post_id IS NOT NULL AND deleted = 0", rev, Date.now(), mid),
+    q(env, 'UPDATE posts SET moment_id = NULL, rev = ?, updated_at = ? WHERE space_id = ? AND moment_id = ?', rev, Date.now(), space, mid),
+    q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE target = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), mid),
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
@@ -762,22 +783,31 @@ async function deleteMoment(env, space, me, mid) {
   return rev;
 }
 
+const POST_PHOTOS = 6;
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
 async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   // Photos are sniffed, never trusted by their label: what is stored (and served back) is the type the bytes are.
   // Private spaces send ciphertext, which is stored and served as application/octet-stream.
   if (Number(request.headers.get('content-length') || 0) > 6e6) fail(413, 'That photo is too big.');
   const form = await request.formData();
-  const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || '');
-  if (!ID.test(id) || !ID.test(moment)) fail(400, 'Bad id.');
+  const id = String(form.get('id') || ''), moment = String(form.get('moment_id') || ''), post = String(form.get('post_id') || '');
+  if (!ID.test(id) || !(ID.test(moment) || (!moment && ID.test(post)))) fail(400, 'Bad id.');
   const full = form.get('full'), thumb = form.get('thumb');
   for (const [f, max] of [[full, 5e6], [thumb, 8e5]]) {
     if (f && typeof f !== 'string' && e2e !== (f.type === 'application/octet-stream')) fail(409, e2e ? PRIVATE_NOW : NOT_PRIVATE);
     if (!f || typeof f === 'string' || !(e2e || PHOTO_TYPES.includes(f.type)) || f.size > max) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
   }
-  if (!(await visibleMoment(env, space, me.id, moment))) fail(404, 'That moment is gone.');
-  const existing = await first(env, 'SELECT space_id, e2e, deleted FROM photos WHERE id = ?', id);
+  if (moment && !(await visibleMoment(env, space, me.id, moment))) fail(404, 'That moment is gone.');
+  const existing = await first(env, 'SELECT space_id, e2e, deleted, moment_id, post_id FROM photos WHERE id = ?', id);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
+  if (!moment) {
+    const on = await first(env, "SELECT person_id FROM posts WHERE id = ? AND space_id = ? AND kind = 'post' AND deleted = 0", post, space);
+    if (!on) fail(404, 'That post is gone.');
+    // Only whoever wrote a post adds photos to it; changing one over for a private space is open to anyone.
+    if (on.person_id !== actor.id && !(form.get('reseal') && existing?.post_id === post)) fail(403, 'Only the person who wrote a post can add photos to it.');
+    const n = await first(env, 'SELECT COUNT(*) AS n FROM photos WHERE post_id = ? AND id != ? AND deleted = 0', post, id);
+    if (n.n >= POST_PHOTOS) fail(400, `A post holds up to ${POST_PHOTOS} photos.`);
+  }
   if (form.get('reseal') && existing && !existing.deleted && !!existing.e2e === e2e) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
   const fullBuf = await full.arrayBuffer(), thumbBuf = await thumb.arrayBuffer();
   const types = e2e ? ['application/octet-stream', 'application/octet-stream'] : [sniffImage(new Uint8Array(fullBuf)), sniffImage(new Uint8Array(thumbBuf))];
@@ -798,10 +828,10 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
   const taken = String(form.get('taken_at') || '').slice(0, 25) || null;
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, `INSERT INTO photos (id, space_id, moment_id, r2_key, width, height, taken_at, sealed, e2e, bytes, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET moment_id = excluded.moment_id, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    id, space, moment, key, int('width'), int('height'), taken, f.meta ? 2 : 0, e2e ? 1 : 0, bytes, rev, Date.now()),
-    ...(existing ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
+    q(env, `INSERT INTO photos (id, space_id, moment_id, post_id, r2_key, width, height, taken_at, sealed, e2e, bytes, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET moment_id = CASE WHEN excluded.moment_id = '' THEN photos.moment_id ELSE excluded.moment_id END, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    id, space, moment, moment ? null : post, key, int('width'), int('height'), taken, f.meta ? 2 : 0, e2e ? 1 : 0, bytes, rev, Date.now()),
+    ...(existing || !moment ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
   ]);
   return rev;
 }
@@ -819,16 +849,18 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     first(env, `SELECT (SELECT COUNT(*) FROM moments WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
       + (SELECT COUNT(*) FROM comments WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
       + (SELECT COUNT(*) FROM notes WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
+      + (SELECT COUNT(*) FROM posts WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
       + (SELECT COUNT(*) FROM photos WHERE space_id = ?1 AND deleted = 0 AND r2_key IS NOT NULL AND e2e != ?2) AS n`, space, s.e2e),
   ]);
   const [admins, creator, removals, requests] = await Promise.all([adminsOf(env, space), creatorOf(env, space), openRemovals(env, space, pid),
     all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", pub, created_at, expires_at FROM join_requests
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
-  const [people, moments, photos, edits, comments, notes] = await Promise.all([
+  const runs = admins.some((a) => a.id === pid);
+  const [people, moments, photos, edits, comments, notes, posts, postPhotos, postComments, reactions, hides, reports] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
-    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.rev, p.deleted, ${VISIBLE} AS vis
+    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
     all(env, `SELECT e.id, e.moment_id, e.person_id, e.action, e.changes, e.at, e.rev FROM moment_edits e JOIN moments m ON m.id = e.moment_id
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
@@ -837,9 +869,19 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     // Gift ideas go only to whoever wrote them (not even as deletions to anyone else).
     all(env, `SELECT id, about, author, kind, label, body, done, created_at, rev, updated_at, deleted FROM notes
       WHERE space_id = ? AND rev > ? AND (kind = 'thing' OR author = ?)${live}`, space, since, pid),
+    all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
+    // The wall's own photos and comments, apart from the moments' ones: older apps don't know them.
+    all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
+    all(env, `SELECT id, post_id, person_id, body, created_at, edited, rev, deleted FROM comments WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
+    all(env, `SELECT r.target, r.kind, r.person_id AS person, r.emoji, r.deleted FROM reactions r LEFT JOIN moments m ON r.kind = 'moment' AND m.id = r.target
+      WHERE r.space_id = ? AND r.rev > ? AND (r.kind = 'post' OR ${VISIBLE})${live.replace('deleted', 'r.deleted')}`, space, since, pid, pid),
+    all(env, 'SELECT kind, target FROM hides WHERE space_id = ? AND person_id = ?', space, pid),
+    // Who reported something isn't said, not even to whoever runs the space.
+    runs ? all(env, `SELECT r.kind, r.target, COUNT(*) AS n FROM reports r LEFT JOIN posts p ON p.id = r.target LEFT JOIN comments c ON c.id = r.target
+      WHERE r.space_id = ? AND COALESCE(p.person_id, c.person_id) != ? GROUP BY r.kind, r.target ORDER BY MIN(r.at)`, space, pid) : [],
   ]);
   await Promise.all([openAll(env, 'people', people, space), openAll(env, 'moments', moments, space), openAll(env, 'moment_edits', edits, space),
-    openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space)]);
+    openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space), openAll(env, 'posts', posts, space), openAll(env, 'comments', postComments, space)]);
   if (!e2eClient) {
     for (const m of moments) if (isE2E(m.title)) m.title = LOCKED;
     for (const c of comments) if (isE2E(c.body)) c.body = LOCKED;
@@ -853,7 +895,11 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, admins: admins.map((p) => p.id), created_at: s.created_at,
       e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
     key_requests: keyRequests, my_key: myKey || null,
-    removals,
+    removals, hides, reports, quiet: !!me.quiet,
+    posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
+    post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
+    post_comments: postComments.map((c) => ({ ...c, edited: !!c.edited, deleted: !!c.deleted })),
+    reactions: reactions.map((r) => ({ ...r, deleted: !!r.deleted })),
     people: people.map((p) => ({ ...p, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted })),
     moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
@@ -1088,6 +1134,179 @@ async function privacyRoute(env, ctx, request, space, person, me, actor, rest, c
       await run(env, "UPDATE key_requests SET status = 'approved', wrapped = ? WHERE id = ?", b.wrapped, k.id);
     }
     return changed(await bump(env, space));
+  }
+  fail(404, 'Not found.');
+}
+
+// ---------- the wall ----------
+
+const runsIt = async (env, space, person) => (await adminsOf(env, space)).some((a) => a.id === person.id);
+const livePost = (env, space, id) => first(env, 'SELECT * FROM posts WHERE id = ? AND space_id = ? AND deleted = 0', id, space);
+/** Takes a post off the wall, with its comments and reactions. Its photos go too, except ones also in a moment. */
+async function erasePost(env, space, id, rev) {
+  const now = Date.now();
+  const photos = await all(env, "SELECT r2_key FROM photos WHERE post_id = ? AND moment_id = '' AND deleted = 0 AND r2_key IS NOT NULL", id);
+  await env.DB.batch([
+    q(env, 'UPDATE posts SET deleted = 1, body = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, now, id),
+    q(env, 'DELETE FROM reports WHERE target = ? OR target IN (SELECT id FROM comments WHERE post_id = ?)', id, id),
+    q(env, "UPDATE comments SET deleted = 1, body = '', rev = ?, updated_at = ? WHERE post_id = ? AND deleted = 0", rev, now, id),
+    q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE target = ? AND deleted = 0', rev, now, id),
+    q(env, "UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE post_id = ? AND moment_id = '' AND deleted = 0", rev, now, id),
+    // A photo kept in a moment leaves the wall: it goes out once more as the moment's own.
+    q(env, 'UPDATE photos SET post_id = NULL, rev = ?, updated_at = ? WHERE post_id = ? AND deleted = 0', rev, now, id),
+  ]);
+  const keys = photos.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
+  if (keys.length) await env.PHOTOS.delete(keys);
+}
+const postLimit = (env, me) => rateLimit(env, `post:${me.accountId}`, QUOTA.postsPerHour, 'That\u2019s a lot of posts at once. Try again in a while.');
+
+async function savePostComment(env, ctx, { space, me, actor, e2e, id, b, changed }) {
+  const text = cleanOr(b.body, e2e, 2000) || fail(400, 'Write something first.');
+  const post = await livePost(env, space, b.post_id);
+  if (!post || post.kind !== 'post') fail(404, 'That post is gone.');
+  const old = await open(env, 'comments', await first(env, 'SELECT * FROM comments WHERE id = ?', id));
+  const reseal = !!b.reseal && old && !old.deleted && !!old.e2e !== e2e;
+  if (b.reseal && old && !old.deleted && !reseal && old.space_id === space) return json({ rev: old.rev });
+  if (old && (old.space_id !== space || old.post_id !== post.id || (old.person_id !== actor.id && !reseal))) fail(403, 'Only the person who wrote a comment can change it.');
+  if (old?.deleted) fail(404, 'That comment was deleted.');
+  if (old && old.body === text) return json({ rev: old.rev });
+  if (!old) await postLimit(env, me);
+  const rev = await bump(env, space), now = Date.now();
+  await run(env, `INSERT INTO comments (id, space_id, moment_id, post_id, person_id, body, created_at, edited, e2e, rev, updated_at, deleted) VALUES (?, ?, '', ?, ?, ?, ?, 0, ?, ?, ?, 0)
+    ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = ${reseal ? 'edited' : 1}, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at`,
+  id, space, post.id, actor.id, (await seal(env, 'comments', { body: text }, space, id)).body, now, e2e ? 1 : 0, rev, now);
+  if (!old) {
+    // Whoever wrote the post, and whoever already joined in. Not the whole family for every comment.
+    const to = (await all(env, `SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL AND account_id != ?
+      AND (id = ? OR id IN (SELECT person_id FROM comments WHERE post_id = ? AND deleted = 0))`, space, me.accountId, post.person_id, post.id)).map((r) => r.account_id);
+    const author = await first(env, 'SELECT display_name, account_id FROM people WHERE id = ?', post.person_id);
+    const mine = to.filter((a) => a === author?.account_id), rest = to.filter((a) => a !== author?.account_id);
+    const n = { id: `comment:${id}`, space_id: space, from: actor.id, kind: 'wall', body: e2e ? null : text.slice(0, 140) };
+    if (mine.length) await notify(env, mine, { ...n, title: `${actor.display_name} commented on your post` }, fetch, ctx);
+    if (rest.length) await notify(env, rest, { ...n, title: `${actor.display_name} commented on ${post.person_id === actor.id ? 'their' : `${author?.display_name || 'a'}'s`} post` }, fetch, ctx);
+  }
+  return changed(rev);
+}
+
+async function wallRoute(env, ctx, { request, method, rest, space, me, person, actor, e2e, changed }) {
+  const [what, id, act] = rest;
+  if (what === 'posts' && !act && method === 'PUT') {
+    const b = await body(request);
+    if (!ID.test(id || '')) fail(400, 'Bad id.');
+    const old = await open(env, 'posts', await first(env, 'SELECT * FROM posts WHERE id = ?', id));
+    if (old && old.space_id !== space) fail(409, 'That id is taken.');
+    if (old?.deleted) fail(404, 'That post was deleted.');
+    const reseal = !!b.reseal && old && !!old.e2e !== e2e;
+    if (b.reseal && old && !reseal) return json({ rev: old.rev });
+    if (old && old.person_id !== actor.id && !reseal) fail(403, 'Only the person who wrote a post can change it.');
+    const kind = old ? old.kind : b.kind === 'answer' ? 'answer' : 'post';
+    // A post can be photos alone (they follow it). An encrypted body is there even when it's empty inside.
+    const hasPhotos = old ? !!(await first(env, 'SELECT 1 FROM photos WHERE post_id = ? AND deleted = 0 LIMIT 1', id)) : b.photos > 0;
+    const text = !e2e && kind === 'post' && hasPhotos && !b.body ? null : cleanOr(b.body, e2e, 2000) || fail(400, 'Write something first.');
+    if (old && old.body === text) return json({ rev: old.rev });
+    let day = old?.day || null, ask = old?.q || null;
+    if (!old) {
+      if (kind === 'answer') {
+        day = String(b.day || ''); ask = String(b.q || '');
+        // The day is the writer's own, which can be a day either side of the server's.
+        if (!validDate(day) || Math.abs(Date.parse(day) - Date.now()) > 14 * 86400e3 || !/^[a-z]\d{1,3}$/.test(ask)) fail(400, 'That question is from another day.');
+        if (await first(env, "SELECT 1 FROM posts WHERE space_id = ? AND person_id = ? AND kind = 'answer' AND day = ? AND deleted = 0", space, actor.id, day)) fail(400, 'You already answered that one.');
+      }
+      const n = await first(env, 'SELECT COUNT(*) AS n FROM posts WHERE space_id = ? AND deleted = 0', space);
+      if (n.n >= QUOTA.postsPerSpace) fail(413, `This wall holds up to ${n0(QUOTA.postsPerSpace)} posts. Delete some to add more.`);
+      await postLimit(env, me);
+    }
+    const rev = await bump(env, space), now = Date.now();
+    await run(env, `INSERT INTO posts (id, space_id, person_id, kind, body, day, q, created_at, e2e, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = ${reseal ? 'edited' : 1}, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at`,
+    id, space, actor.id, kind, (await seal(env, 'posts', { body: text }, space, id)).body, day, ask, now, e2e ? 1 : 0, rev, now);
+    // Answers don't notify anyone: they wait on the wall.
+    if (!old && kind === 'post') {
+      const pics = Math.min(POST_PHOTOS, Math.max(0, Number(b.photos) || 0));
+      await notify(env, await otherAccounts(env, space, me.accountId), { id: `post:${id}`, space_id: space, from: actor.id, kind: 'wall', title: `${actor.display_name} posted on the wall`,
+        body: e2e ? null : text ? text.slice(0, 140) : pics === 1 ? 'A photo' : `${pics} photos` }, fetch, ctx);
+    }
+    return changed(rev);
+  }
+  if (what === 'posts' && !act && method === 'DELETE') {
+    const p = await livePost(env, space, id);
+    if (!p) return json({ rev: null });
+    if (p.person_id !== actor.id && !(await runsIt(env, space, person))) fail(403, 'Only the person who wrote a post, or whoever runs this space, can delete it.');
+    const rev = await bump(env, space);
+    await erasePost(env, space, id, rev);
+    return changed(rev);
+  }
+  // Save a post as a moment: the moment was just made, and the post's photos join it (staying on the wall too).
+  if (what === 'posts' && act === 'keep' && method === 'POST') {
+    const b = await body(request);
+    const p = await livePost(env, space, id);
+    if (!p) fail(404, 'That post is gone.');
+    if (!ID.test(b.moment_id || '') || !(await visibleMoment(env, space, person.id, b.moment_id))) fail(404, 'That moment is gone.');
+    if (p.moment_id) return json({ rev: p.rev });
+    const rev = await bump(env, space), now = Date.now();
+    await env.DB.batch([
+      q(env, 'UPDATE posts SET moment_id = ?, rev = ?, updated_at = ? WHERE id = ?', b.moment_id, rev, now, id),
+      q(env, "UPDATE photos SET moment_id = ?, rev = ?, updated_at = ? WHERE post_id = ? AND moment_id = '' AND deleted = 0", b.moment_id, rev, now, id),
+    ]);
+    return changed(rev);
+  }
+  // One reaction each, on a post or a moment; null takes it back.
+  if (what === 'reactions' && ['post', 'moment'].includes(id) && act && method === 'PUT') {
+    const b = await body(request);
+    if (b.emoji != null && !REACTIONS.includes(b.emoji)) fail(400, 'Pick one of the reactions.');
+    const on = id === 'post' ? await livePost(env, space, act) : await open(env, 'moments', await visibleMoment(env, space, person.id, act));
+    if (!on) fail(404, id === 'post' ? 'That post is gone.' : 'That moment is gone.');
+    const old = await first(env, 'SELECT emoji, deleted FROM reactions WHERE target = ? AND person_id = ?', act, actor.id);
+    if ((old && !old.deleted ? old.emoji : null) === (b.emoji ?? null)) return json({ rev: null });
+    const rev = await bump(env, space), now = Date.now();
+    await run(env, `INSERT INTO reactions (target, person_id, space_id, kind, emoji, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(target, person_id) DO UPDATE SET emoji = excluded.emoji, rev = excluded.rev, updated_at = excluded.updated_at, deleted = excluded.deleted`,
+    act, actor.id, space, id, b.emoji ?? old.emoji, rev, now, b.emoji ? 0 : 1);
+    // Whoever wrote it hears once per person, however often they change their mind.
+    if (b.emoji) {
+      const by = await first(env, 'SELECT account_id FROM people WHERE id = ? AND deleted = 0', id === 'post' ? on.person_id : on.written_by);
+      if (by?.account_id && by.account_id !== me.accountId) {
+        await notify(env, [by.account_id], { id: `react:${act}:${actor.id}`, space_id: space, from: actor.id, kind: id === 'post' ? 'wall' : 'reaction',
+          title: `${actor.display_name} reacted ${b.emoji}`, body: id === 'moment' ? (isE2E(on.title) ? 'To a moment you logged' : on.title) : on.kind === 'answer' ? 'To your answer' : 'To your post' }, fetch, ctx);
+      }
+    }
+    return changed(rev);
+  }
+  // Hide someone's posts and comments (and stop their notifications), for yourself only. They aren't told.
+  if (what === 'hides' && id && method === 'PUT') {
+    const b = await body(request);
+    const p = await first(env, 'SELECT id FROM people WHERE id = ? AND space_id = ? AND deleted = 0', id, space);
+    if (!p || p.id === person.id) fail(404, 'No such person.');
+    if (b.on) await run(env, "INSERT OR IGNORE INTO hides (space_id, person_id, kind, target, at) VALUES (?, ?, 'person', ?, ?)", space, person.id, p.id, Date.now());
+    else await run(env, "DELETE FROM hides WHERE person_id = ? AND kind = 'person' AND target = ?", person.id, p.id);
+    return json({ ok: true });
+  }
+  // Reporting hides it for you and puts it in front of whoever runs the space. DELETE is them deciding to keep it.
+  if (what === 'reports' && ['post', 'comment'].includes(id) && act && method === 'POST') {
+    const t = id === 'post' ? await livePost(env, space, act) : await first(env, 'SELECT person_id FROM comments WHERE id = ? AND space_id = ? AND post_id IS NOT NULL AND deleted = 0', act, space);
+    if (!t) fail(404, 'That is gone already.');
+    if (t.person_id === person.id) fail(400, 'You can delete your own.');
+    const now = Date.now(), before = await first(env, 'SELECT 1 FROM reports WHERE target = ?', act);
+    await env.DB.batch([
+      q(env, 'INSERT OR IGNORE INTO hides (space_id, person_id, kind, target, at) VALUES (?, ?, ?, ?, ?)', space, person.id, id, act, now),
+      q(env, 'INSERT OR IGNORE INTO reports (space_id, kind, target, person_id, at) VALUES (?, ?, ?, ?, ?)', space, id, act, person.id, now),
+    ]);
+    // Never to the one it's about, so a report on the only admin goes to nobody here: the app then points to Heartmap's own contact form.
+    const to = (await adminsOf(env, space)).filter((a) => a.id !== t.person_id);
+    if (!before) await notify(env, to.filter((a) => a.id !== person.id).map((a) => a.account_id), { id: `report:${act}`, space_id: space, kind: 'wall', title: `A ${id} on the wall was reported`, body: 'Open the wall to remove it or keep it.' }, fetch, ctx);
+    const rev = await bump(env, space);
+    poke(env, ctx, space, { type: 'changed', rev });
+    return json({ rev, to: to.length });
+  }
+  if (what === 'reports' && act && method === 'DELETE') {
+    if (!(await runsIt(env, space, person))) fail(403, 'Only whoever runs this space can do that.');
+    await run(env, 'DELETE FROM reports WHERE space_id = ? AND target = ?', space, act);
+    return changed(await bump(env, space));
+  }
+  if (what === 'quiet' && method === 'POST') {
+    const b = await body(request);
+    await run(env, 'UPDATE people SET quiet = ? WHERE id = ?', b.on ? 1 : 0, person.id);
+    return json({ quiet: !!b.on });
   }
   fail(404, 'Not found.');
 }
@@ -1490,7 +1709,8 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'comments' && rest[1] && method === 'PUT') {
     const b = await body(request);
-    if (!ID.test(rest[1]) || !ID.test(b.moment_id || '')) fail(400, 'Bad id.');
+    if (!ID.test(rest[1]) || !(ID.test(b.moment_id || '') || (!b.moment_id && ID.test(b.post_id || '')))) fail(400, 'Bad id.');
+    if (!b.moment_id) return savePostComment(env, ctx, { space, me, person, actor, e2e, id: rest[1], b, changed });
     const text = cleanOr(b.body, e2e, 2000) || fail(400, 'Write something first.');
     const m = await open(env, 'moments', await visibleMoment(env, space, person.id, b.moment_id));
     if (!m) fail(404, 'That moment is gone.');
@@ -1498,6 +1718,7 @@ async function api(request, env, ctx, url) {
     // Locking (or unlocking) a comment as the space changes over can be done by anyone who sees it; nothing else.
     const reseal = !!b.reseal && old && !old.deleted && !!old.e2e !== e2e;
     if (b.reseal && old && !old.deleted && !reseal && old.space_id === space) return json({ rev: old.rev });
+    if (old?.post_id) fail(400, 'That comment is on the wall.');
     if (old && (old.space_id !== space || (old.person_id !== actor.id && !reseal))) fail(403, 'Only the person who wrote a comment can change it.');
     if (old && old.body === text && !old.deleted) return json({ rev: old.rev });
     const rev = await bump(env, space);
@@ -1507,20 +1728,24 @@ async function api(request, env, ctx, url) {
     rest[1], space, b.moment_id, actor.id, (await seal(env, 'comments', { body: text }, space, rest[1])).body, now, e2e ? 1 : 0, rev, now);
     if (!old) {
       await notify(env, await accountsSeeing(env, space, b.moment_id, me.accountId), {
-        id: `comment:${rest[1]}`, space_id: space, kind: 'comment',
+        id: `comment:${rest[1]}`, space_id: space, from: actor.id, kind: 'comment',
         title: `${actor.display_name} commented on ${isE2E(m.title) ? 'a moment' : m.title}`, body: e2e ? null : text.slice(0, 140),
       }, fetch, ctx);
     }
     return changed(rev);
   }
   if (rest[0] === 'comments' && rest[1] && method === 'DELETE') {
-    const c = await first(env, 'SELECT person_id FROM comments WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const c = await first(env, 'SELECT person_id, post_id FROM comments WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!c) return json({ rev: null });
-    if (c.person_id !== actor.id) fail(403, 'Only the person who wrote a comment can delete it.');
+    if (c.person_id !== actor.id && !(c.post_id && await runsIt(env, space, person))) fail(403, 'Only the person who wrote a comment can delete it.');
     const rev = await bump(env, space);
-    await run(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]);
+    await env.DB.batch([
+      q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]),
+      q(env, 'DELETE FROM reports WHERE target = ?', rest[1]),
+    ]);
     return changed(rev);
   }
+  if (['posts', 'reactions', 'hides', 'reports', 'quiet'].includes(rest[0])) return wallRoute(env, ctx, { request, method, rest, space, me, person, actor, e2e, changed });
   // Little things (anyone in the space adds, edits or deletes) and gift ideas (only the author ever sees one).
   if (rest[0] === 'notes' && rest[1] && method === 'PUT') {
     const b = await body(request);
@@ -1575,8 +1800,8 @@ async function api(request, env, ctx, url) {
     return new Response(hit.body, { headers: imageHeaders(hit.headers.get('content-type'), { 'cache-control': 'private, max-age=86400' }) });
   }
   if (rest[0] === 'photos' && rest[1] && method === 'GET') {
-    const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
-    if (!p?.r2_key || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
+    const p = await first(env, 'SELECT r2_key, moment_id, post_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p?.r2_key || !(p.post_id || await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
     const key = url.searchParams.get('size') === 't' ? p.r2_key.replace(/\.jpg$/, '-t.jpg') : p.r2_key;
     const obj = await env.PHOTOS.get(key);
     if (!obj) fail(404, 'No such photo.');
@@ -1591,9 +1816,16 @@ async function api(request, env, ctx, url) {
     } });
   }
   if (rest[0] === 'photos' && rest[1] && method === 'DELETE') {
-    const p = await first(env, 'SELECT r2_key, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
-    if (!p || !(await visibleMoment(env, space, person.id, p.moment_id))) return json({ rev: null });
+    const p = await first(env, 'SELECT r2_key, moment_id, post_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    if (!p || !p.moment_id || !(await visibleMoment(env, space, person.id, p.moment_id))) return json({ rev: null });
     const rev = await bump(env, space);
+    if (p.post_id) { // still on the wall: it only leaves the moment
+      await env.DB.batch([
+        q(env, "UPDATE photos SET moment_id = '', pos = NULL, rev = ?, updated_at = ? WHERE id = ?", rev, Date.now(), rest[1]),
+        await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', {}, Date.now(), rev),
+      ]);
+      return changed(rev);
+    }
     await env.DB.batch([
       q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]),
       await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', {}, Date.now(), rev),
@@ -1616,7 +1848,7 @@ async function api(request, env, ctx, url) {
     const [line, sub] = SAYS[say];
     const text = `${person.display_name} ${line}`, at = Date.now();
     poke(env, ctx, space, { type: 'tap', at, say, from: person.id, name: person.display_name, text, except: me.accountId, ...(only && { only: only.account_id || 'nobody' }) });
-    await notify(env, to, { id: `tap:${person.id}:${at}:${randomToken(6)}`, at, space_id: space, kind: 'tap', title: text, body: sub }, fetch, ctx);
+    await notify(env, to, { id: `tap:${person.id}:${at}:${randomToken(6)}`, at, space_id: space, from: person.id, kind: 'tap', title: text, body: sub }, fetch, ctx);
     return json({ to: to.length });
   }
   // Taps sent to you after `since` (this server's clock), so a phone that was asleep can show what it missed.
@@ -1636,13 +1868,15 @@ async function api(request, env, ctx, url) {
       all(env, 'SELECT id, display_name, color, home_name, relation, birthday, birth_year FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
       all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
         WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE} ORDER BY m.starts_at`, space, person.id, person.id),
-      all(env, 'SELECT id, moment_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
+      all(env, 'SELECT id, moment_id, post_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
     ]);
-    const comments = await all(env, 'SELECT id, moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
+    const comments = await all(env, 'SELECT id, moment_id, post_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     const notes = await all(env, "SELECT id, about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?) ORDER BY created_at", space, person.id);
     await Promise.all([openAll(env, 'people', people, space), openAll(env, 'moments', moments, space), openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space)]);
+    const posts = await all(env, 'SELECT id, person_id, kind, body, day, q, created_at FROM posts WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
+    await openAll(env, 'posts', posts, space);
     // ?files=1 (automatic backups): photos stored in Heartmap are listed as photos/<id>.jpg; the app zips the files in.
-    const file = toExport({ space: s, people, moments, photos, comments, notes }, { files: url.searchParams.get('files') === '1' });
+    const file = toExport({ space: s, people, moments, photos, comments, notes, posts }, { files: url.searchParams.get('files') === '1' });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
   if (rest[0] === 'import' && !rest[1] && method === 'POST') {

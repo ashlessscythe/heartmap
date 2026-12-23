@@ -1,0 +1,178 @@
+// Wall playtest, against `npx wrangler dev` (default http://127.0.0.1:8787): Yael and Mum in a family post, react,
+// comment, answer the question of the day, save a post as a moment, report and hide, post offline, and do it all
+// again once the space is private.
+// Run: node test/wall-playtest.mjs [base-url] [screenshot-dir]
+import { createRequire } from 'node:module';
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+import { readFileSync, readdirSync } from 'node:fs';
+
+const BASE = process.argv[2] || 'http://127.0.0.1:8787';
+const OUT = process.argv[3] || '/tmp';
+const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
+const browser = await chromium.launch();
+const errors = [];
+const page = async (name) => {
+  const p = await (await browser.newContext({ ...devices['iPhone 13'], bypassCSP: true })).newPage();
+  p.setDefaultTimeout(10000);
+  p.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+  p.on('dialog', (d) => d.accept());
+  return p;
+};
+const shot = (p, name, full = false) => p.screenshot({ path: `${OUT}/${name}.png`, fullPage: full });
+const store = (p, fn, arg) => p.evaluate(async ([src, a]) => { const S = await import('/js/store.js'); return (0, eval)(src)(S, a); }, [fn.toString(), arg]);
+const until = async (p, fn, arg) => { for (const end = Date.now() + 10000; ;) { if (await store(p, fn, arg)) return; if (Date.now() > end) throw new Error(`Timed out: ${fn}`); await p.waitForTimeout(100); } };
+const tab = (p, t) => p.evaluate((x) => { location.hash = `#/${x}`; }, t);
+const pics = readdirSync(new URL('../public/welcome/', import.meta.url)).filter((f) => f.endsWith('.webp')).slice(0, 3)
+  .map((f) => ({ name: f, mimeType: 'image/webp', buffer: readFileSync(new URL(`../public/welcome/${f}`, import.meta.url)) }));
+const [Y, M] = [await page('Yael'), await page('Mum')];
+
+await Y.goto(`${BASE}/app`);
+await Y.click('[data-shape="family"]');
+await Y.fill('input[name=me]', 'Yael');
+await Y.locator('input[name=other]').nth(0).fill('Mum');
+await Y.locator('select[name=rel]').nth(0).selectOption('Parent');
+await Y.click('text=Start our story');
+const code = (await Y.textContent('.code')).replace(/-/g, '');
+await M.goto(`${BASE}/app#/join/${code}`);
+await M.click('text=Join as Mum');
+await M.waitForSelector('text=Almost in');
+await store(Y, (S) => S.sync());
+await tab(Y, 'home');
+await Y.click('.request [data-act="req-approve"]');
+await M.waitForSelector('#tabs:not([hidden])');
+const day = await Y.evaluate(() => new Date().toLocaleDateString('en-CA'));
+await store(Y, (S, d) => S.saveMoment({ kind: 'date', title: 'First snow at the cabin', place_name: 'Aspen', starts_at: `${Number(d.slice(0, 4)) - 3}${d.slice(4)}`, with: S.people().map((p) => p.id) }), day);
+
+// Question of the day.
+await Y.click('#tabs [data-tab="wall"]');
+const q = await Y.textContent('.question h3');
+await Y.fill('[data-form="answer"] textarea', 'Grandma falling asleep in the soup');
+await Y.click('[data-form="answer"] button');
+await Y.waitForSelector('text=You’re the first');
+await until(M, (S) => S.posts().length === 1);
+ok(await M.locator('#tabs [data-tab="wall"].news').count() === 1, 'a dot on the Wall tab says something is new');
+await tab(M, 'wall');
+await M.waitForSelector('text=Yael answered. Add yours to see it.');
+ok(await M.textContent('.question h3') === q && !(await M.locator('#app').innerText()).includes('soup'), 'the same question for both, and the answer stays covered');
+await shot(M, 'w1-question', true);
+await M.fill('[data-form="answer"] textarea', 'The dog stealing a whole pizza');
+await M.click('[data-form="answer"] button');
+await M.waitForSelector('text=Grandma falling asleep');
+ok(true, 'answering uncovers the others');
+ok(await M.locator('.otd:has-text("3 years ago"):has-text("First snow at the cabin")').count() === 1, 'on this day comes back on the wall');
+
+// A post with photos; reactions; comments.
+await Y.fill('[data-form="post"] textarea', 'Snow day! School is closed and nobody is getting out of pajamas.');
+await Y.setInputFiles('[data-act="wall-files"]', pics);
+await Y.waitForSelector('.composer .ph >> nth=2');
+ok(await Y.inputValue('[data-form="post"] textarea') !== '', 'picking photos keeps the words');
+await Y.click('[data-form="post"] button.primary');
+await until(M, (S) => S.posts().some((p) => p.kind === 'post' && S.photosOfPost(p.id).filter((x) => !x.pending).length === 3));
+const post = await store(M, (S) => S.posts().find((p) => p.kind === 'post').id);
+const card = `[data-post="${post}"]`;
+await M.click(`${card} [data-act="react-open"]`);
+await M.waitForSelector(`${card} .react-pick`);
+await shot(M, 'w2-pick');
+await M.click(`${card} .react-pick [data-e="🥹"]`);
+await Y.waitForSelector(`${card} .react:has-text("Mum")`);
+await M.click(`${card} .acts a`);
+await M.fill('#sheet [data-form="comment"] textarea', 'Send more pictures');
+await M.click('#sheet [data-form="comment"] button');
+await Y.waitForSelector(`${card} >> text=1 comment`);
+await Y.waitForFunction((s) => [...document.querySelectorAll(`${s} .post-ph img`)].every((i) => i.naturalWidth > 0), card);
+await shot(Y, 'w3-feed', true);
+await M.waitForSelector('#sheet .comment:has-text("Send more pictures")');
+await shot(M, 'w4-post', true);
+ok(await M.inputValue('#sheet [data-form="comment"] textarea') === '', 'a sent comment leaves the box empty');
+await M.click('#sheet .post-ph button');
+await M.waitForSelector('.viewer img');
+await M.click('.viewer [data-close]');
+
+// Save as a moment: words, photos, and reactions on the moment.
+await M.click('[data-act="post-keep"]');
+await M.waitForSelector('#sheet #f-title');
+ok((await M.inputValue('#f-title')).startsWith('Snow day! School'), 'saving a post opens the moment to finish');
+await until(Y, (S) => S.moments().some((m) => m.title.startsWith('Snow day!') && S.photosOf(m.id).length === 3));
+const mid = await store(Y, (S) => S.moments().find((m) => m.title.startsWith('Snow day!')).id);
+await tab(Y, `moment/${mid}`);
+await Y.click('#sheet [data-act="react-open"]');
+await Y.click('#sheet .react-pick [data-e="❤️"]');
+await until(M, (S, id) => S.reactionsOn(id).length === 1, mid);
+await shot(Y, 'w5-moment', true);
+ok(true, 'moments take reactions too');
+
+// Offline: a post and a reaction wait, and arrive.
+await tab(Y, 'wall');
+await Y.context().setOffline(true);
+await Y.fill('[data-form="post"] textarea', 'Written in the tunnel');
+await Y.click('[data-form="post"] button.primary');
+await Y.waitForSelector('.post:has-text("tunnel"):has-text("sending")');
+await store(Y, (S, p) => S.react('post', p, '👏'), post);
+await Y.context().setOffline(false);
+await store(Y, (S) => S.flush());
+await until(M, (S, p) => S.posts().some((x) => x.body === 'Written in the tunnel') && S.reactionsOn(p).length === 2, post);
+ok(true, 'offline posts and reactions arrive later');
+
+// Report, decide, hide, mute, blocked words, presenting.
+await tab(M, 'wall');
+await M.fill('[data-form="post"] textarea', 'kill yourself');
+await M.click('[data-form="post"] button.primary');
+await M.waitForSelector('text=aren’t allowed here');
+await M.fill('[data-form="post"] textarea', 'Someone ate my yogurt and I know who');
+await M.click('[data-form="post"] button.primary');
+await until(Y, (S) => S.posts().some((x) => x.body?.includes('yogurt')));
+const yogurt = await store(Y, (S) => S.posts().find((x) => x.body?.includes('yogurt')).id);
+await store(M, async (S) => { const c = S.posts().find((p) => p.body === 'Written in the tunnel'); await S.report('post', c.id); });
+ok(!(await store(M, (S) => S.posts().some((p) => p.body === 'Written in the tunnel'))), 'a reported post is gone for whoever reported it');
+await tab(Y, `post/${yogurt}`);
+await Y.click('#sheet [data-act="hide-person"]');
+await Y.waitForFunction(() => location.hash === '#/wall');
+ok(!(await Y.locator('#app').innerText()).includes('yogurt'), 'hiding someone takes their posts away');
+await store(Y, async (S) => S.hidePerson(S.others()[0].id, false));
+await Y.waitForSelector('text=yogurt');
+await store(Y, (S) => S.setPresenting(true));
+ok(await Y.locator('#tabs [data-tab="wall"]').isHidden() && !(await Y.locator('#app').innerText()).includes('yogurt'), 'the wall is out of view when presenting');
+await store(Y, (S) => S.setPresenting(false));
+await tab(Y, 'us');
+await Y.click('[data-act="quiet"]');
+await Y.waitForSelector('text=Muted');
+await store(Y, (S) => S.setQuiet(false));
+
+// Private: what's on the wall is locked, new posts too, and the server only has ciphertext.
+await store(Y, (S) => S.votePrivacy('on'));
+await store(M, async (S) => { await S.sync(); await S.votePrivacy('on'); });
+await store(Y, async (S) => { await S.sync(); await S.startPrivate(); });
+await tab(Y, 'wall');
+for (let i = 0; i < 12 && await store(Y, (S) => S.state.space.unconverted); i++) { await Y.waitForTimeout(1500); await store(Y, (S) => S.sync()); }
+ok(await store(Y, (S) => S.state.space.unconverted) === 0, 'the wall changes over with everything else');
+await tab(M, 'wall');
+await M.waitForSelector('text=needs the key first');
+const asked = await store(M, (S) => S.askForKey());
+await store(Y, async (S) => { await S.sync(); await S.answerKeyRequest(S.keyRequests()[0].id, true); });
+await store(M, (S) => S.sync());
+await M.waitForSelector('text=yogurt');
+await M.fill('[data-form="post"] textarea', 'A secret just for us');
+await M.setInputFiles('[data-act="wall-files"]', pics[0]);
+await M.waitForSelector('.composer .ph');
+await M.click('[data-form="post"] button.primary');
+await until(Y, (S) => S.posts().some((p) => p.body === 'A secret just for us' && S.photosOfPost(p.id).length === 1));
+const raw = await store(Y, async (S) => { const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/sync?since=0`); return { posts: r.posts.map((p) => p.body), comments: r.post_comments.map((c) => c.body), photos: r.post_photos.map((p) => p.e2e) }; });
+ok(raw.posts.every((b) => b.startsWith('e2e1:')) && raw.comments.every((b) => b.startsWith('e2e1:')) && raw.photos.every(Boolean), 'the server holds only locked posts, comments and photos');
+ok(asked.check && (await store(Y, async (S) => (await S.exportFile()).wall.map((p) => p.text))).includes('A secret just for us'), 'the export opens the wall');
+await Y.waitForFunction(() => [...document.querySelectorAll('.post-ph img')].every((i) => i.naturalWidth > 0));
+await store(Y, (S) => S.posts().length);
+
+// Dark theme, and a phone that skipped the wall in an older version.
+await tab(Y, 'us'); await Y.click('[data-t="night"]'); await tab(Y, 'wall');
+await Y.waitForTimeout(400);
+await shot(Y, 'w6-night', true);
+await store(M, async (S) => { await new Promise((r) => setTimeout(r, 400)); const k = `space:${S.state.spaceId}`, o = await S.kvGet(k); for (const x of ['posts', 'reactions', 'hides', 'reports']) delete o[x]; o.format = 2; await S.kvSet(k, o); });
+await M.goto('about:blank'); await M.goto(`${BASE}/app#/wall`);
+await M.waitForSelector('text=yogurt');
+ok(true, 'a phone upgrading from an older version gets the whole wall');
+await M.setViewportSize({ width: 320, height: 640 }); await M.waitForTimeout(200);
+await shot(M, 'w7-small');
+ok(await M.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'fits a small phone');
+
+ok(!errors.length, 'no page errors' + (errors.length ? `: ${errors.join(' | ')}` : ''));
+await browser.close();

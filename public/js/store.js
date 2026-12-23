@@ -41,7 +41,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // seen (kv 'space:<id>') and catch up when opened. Changes, photos and keys all carry their space, so work that is
 // still going when the person switches ends up where it started.
 const blank = () => ({
-  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {},
+  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], quiet: false,
   locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null,
 });
 export const state = {
@@ -50,7 +50,7 @@ export const state = {
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
 // didn't know (it synced past them), so a copy saved in an older format is fetched again from the start.
-const FORMAT = 2;
+const FORMAT = 3;
 const listeners = new Set();
 export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
@@ -65,9 +65,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, locked } = state;
+  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked } = state;
   const saved = [kvSet('state', { account, spaces, limited, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, locked, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, quiet, locked, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -104,10 +104,32 @@ export const isShown = shown;
 /** A moment's photos in their order: any someone arranged first (the first is the cover), then the rest as added. */
 export const photosOf = (mid) => Object.values(state.photos).filter((p) => p.moment_id === mid && photoShown(p)).sort((a, b) => (a.pos ?? Infinity) - (b.pos ?? Infinity));
 export const editsOf = (mid) => Object.values(state.edits || {}).filter((e) => e.moment_id === mid).sort((a, b) => a.at - b.at);
-export const commentsOf = (mid) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.moment_id === mid).sort((a, b) => a.created_at - b.created_at);
+export const commentsOf = (mid) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.moment_id === mid && !isHidden(c.person_id)).sort((a, b) => a.created_at - b.created_at);
 /** Notes about a person, oldest first: kind 'thing' (shared) or 'gift' (yours alone). */
 export const notesAbout = (pid, kind) => Object.values(state.notes || {}).filter((n) => !n.deleted && n.about === pid && n.kind === kind)
   .sort((a, b) => a.created_at - b.created_at);
+
+// ---------- the wall ----------
+
+/** You chose not to see this person's posts and comments. */
+export const isHidden = (pid) => (state.hides || []).some((h) => h.kind === 'person' && h.target === pid);
+const reportedByMe = (id) => (state.hides || []).some((h) => h.kind !== 'person' && h.target === id);
+/** Someone who runs the space still sees what was reported, to decide. */
+export const reportsOn = (id) => (state.reports || []).find((r) => r.target === id)?.n || 0;
+const postShown = (p) => p && !p.deleted && !presenting() && (reportsOn(p.id) || (!isHidden(p.person_id) && !reportedByMe(p.id)));
+/** Everything on the wall, newest first: posts and answers to the question of the day. */
+export const posts = () => Object.values(state.posts || {}).filter(postShown).sort((a, b) => b.created_at - a.created_at);
+export const isPostShown = postShown;
+export const photosOfPost = (id) => Object.values(state.photos).filter((p) => p.post_id === id && !p.deleted && !presenting()).sort((a, b) => (a.at || a.rev || Infinity) - (b.at || b.rev || Infinity));
+export const commentsOfPost = (id) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.post_id === id && (reportsOn(c.id) || (!isHidden(c.person_id) && !reportedByMe(c.id)))).sort((a, b) => a.created_at - b.created_at);
+export const reactionsOn = (target) => Object.values(state.reactions || {}).filter((r) => !r.deleted && r.target === target && !isHidden(r.person));
+// What this device has seen of each wall, by the server's clock.
+const wallKey = (id = state.spaceId) => `heartmap-wall:${id}`;
+export const wallSeen = () => Number(localStorage.getItem(wallKey())) || 0;
+const lastPost = () => posts().find((p) => p.person_id !== state.meId && !p.pending)?.created_at || 0;
+export const wallNews = () => lastPost() > wallSeen();
+export function markWallSeen() { const at = lastPost(); if (at > wallSeen() && document.visibilityState === 'visible') localStorage.setItem(wallKey(), String(at)); }
+
 export const allPhotos = () => Object.values(state.photos).filter(photoShown);
 
 // ---------- API ----------
@@ -373,9 +395,9 @@ export function sync() {
         // Starting over: everything is replaced, except what was made here and hasn't been sent yet.
         const unsent = (rows) => Object.fromEntries(Object.entries(rows || {}).filter(([id]) => pendingIds.has(id)));
         state.people = {}; state.edits = {};
-        for (const k of ['moments', 'photos', 'comments', 'notes']) state[k] = unsent(state[k]);
+        for (const k of ['moments', 'photos', 'comments', 'notes', 'posts', 'reactions']) state[k] = unsent(state[k]);
       }
-      state.edits ??= {}; state.comments ??= {}; state.notes ??= {};
+      state.edits ??= {}; state.comments ??= {}; state.notes ??= {}; state.posts ??= {}; state.reactions ??= {};
       state.space = r.space;
       const listed = state.spaces.find((s) => s.id === space);
       if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e });
@@ -387,6 +409,11 @@ export function sync() {
       for (const e of r.edits || []) state.edits[e.id] = e;
       for (const c of r.comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const n of r.notes || []) if (!pendingIds.has(n.id)) state.notes[n.id] = n;
+      for (const p of r.posts || []) if (!pendingIds.has(p.id)) state.posts[p.id] = p;
+      for (const p of r.post_photos || []) if (!pendingIds.has(p.id)) state.photos[p.id] = p;
+      for (const c of r.post_comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
+      for (const x of r.reactions || []) { const id = `${x.target}:${x.person}`; if (!pendingIds.has(id)) state.reactions[id] = x; }
+      state.hides = r.hides || []; state.reports = r.reports || []; state.quiet = !!r.quiet;
       state.rev = r.rev;
       persist();
       emit('change');
@@ -415,32 +442,35 @@ async function queue(op) {
   flush();
 }
 
+/** Where a change's row is kept. */
+const ROWS = { moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes', post: 'posts', reaction: 'reactions' };
 let flushing = null;
 export function flush() {
   if (!state.token || !state.spaceId) return Promise.resolve();
   flushing ??= (async () => {
     const waiting = new Set(); // private spaces whose key isn't here yet
     try {
-      for (const op of await outboxAll()) {
+      let last = 0;
+      // Again until nothing new came in: what's queued while a round is on its way isn't in that round's list.
+      for (let ops; (ops = (await outboxAll()).filter((o) => o.seq > last)).length;) for (const op of ops) {
+        last = op.seq;
         if (waiting.has(op.space)) continue;
         try {
           // 409: the space may have just turned private (or back): learn that and try once more.
           await send(op).catch(async (e) => { if (e.status !== 409) throw e; await (op.space === state.spaceId ? sync() : refreshSpaces()); return send(op); });
         } catch (e) {
           if (e instanceof NoKeyYet) { waiting.add(op.space); continue; }
-          if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
+          if (e.status === 0 || e.status >= 500 || e.status === 429) return; // offline or busy: try again later
           emit('error', `Couldn't save a change: ${e.message}`);
           // For a space that isn't on screen, its saved copy is fetched afresh when it's opened.
           if (op.space !== state.spaceId) await kvDel(`space:${op.space}`).catch(() => {});
           else if (op.type === 'photoOrder') state.rev = 0;
-          else if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment' || op.type === 'note') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes' }[op.type]][op.id]; state.rev = 0; }
+          else if (ROWS[op.type]) { delete state[ROWS[op.type]][op.id]; state.rev = 0; }
         }
         await outboxDel(op.seq);
         state.pending = Math.max(0, state.pending - 1);
-        if (op.type === 'moment' && state.moments[op.id]) state.moments[op.id].pending = false;
-        if (op.type === 'photo' && state.photos[op.id]) state.photos[op.id].pending = false;
-        if (op.type === 'comment' && state.comments[op.id]) state.comments[op.id].pending = false;
-        if (op.type === 'note' && state.notes[op.id]) state.notes[op.id].pending = false;
+        const row = ROWS[op.type] && state[ROWS[op.type]][op.id];
+        if (row) row.pending = false;
       }
     } finally {
       flushing = null;
@@ -463,9 +493,13 @@ async function send(op) {
   if (op.type === 'deleteComment') return api('DELETE', `${base}/comments/${op.id}`, undefined, o);
   if (op.type === 'note') return api('PUT', `${base}/notes/${op.id}`, op.body, o);
   if (op.type === 'deleteNote') return api('DELETE', `${base}/notes/${op.id}`, undefined, o);
+  if (op.type === 'post') return api('PUT', `${base}/posts/${op.id}`, op.body, o);
+  if (op.type === 'deletePost') return api('DELETE', `${base}/posts/${op.id}`, undefined, o);
+  if (op.type === 'keepPost') return api('POST', `${base}/posts/${op.id}/keep`, op.body, o);
+  if (op.type === 'reaction') return api('PUT', `${base}/reactions/${op.kind}/${op.target}`, op.body, o);
   if (op.type === 'photo') {
     const f = new FormData();
-    for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
+    for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
     const r = await api('POST', `${base}/photos`, f, o);
@@ -496,10 +530,12 @@ export async function deleteMoment(id) {
   if (state.moments[id]) state.moments[id].deleted = true;
   await queue({ type: 'deleteMoment', space: state.spaceId, id });
 }
-export async function saveComment(momentId, body, id = uid()) {
+/** A comment on a moment, or with `post`, on a post on the wall. */
+export async function saveComment(momentId, body, id = uid(), post = null) {
+  const on = post ? { post_id: post } : { moment_id: momentId };
   const old = state.comments[id];
-  state.comments[id] = { ...old, id, moment_id: momentId, person_id: actingId(), body, created_at: old?.created_at || Date.now(), edited: !!old, deleted: false, pending: true };
-  await queue({ type: 'comment', space: state.spaceId, id, body: { moment_id: momentId, body } });
+  state.comments[id] = { ...old, id, ...on, person_id: actingId(), body, created_at: old?.created_at || Date.now(), edited: !!old, deleted: false, pending: true };
+  await queue({ type: 'comment', space: state.spaceId, id, body: { ...on, body } });
 }
 export async function deleteComment(id) {
   if (state.comments[id]) state.comments[id].deleted = true;
@@ -517,6 +553,59 @@ export async function deleteNote(id) {
   if (state.notes[id]) state.notes[id].deleted = true;
   await queue({ type: 'deleteNote', space: state.spaceId, id });
 }
+/** Posts to the wall, with up to 6 photos. Resolves how many photos couldn't be read. */
+export async function savePost({ body, files = [] }) {
+  const space = state.spaceId, as = actingId(), id = uid(), shots = [];
+  for (const f of files) { const s = await shrinkPhoto(f).catch(() => null); if (s) shots.push(s); }
+  if (!body && !shots.length) throw new Error(files.length ? 'Those photos could not be read.' : 'Write something first.');
+  if (space === state.spaceId) state.posts[id] = { id, person_id: as, kind: 'post', body: body || null, created_at: Date.now(), pending: true };
+  await queue({ type: 'post', space, as, id, body: { kind: 'post', body: body || null, photos: shots.length } });
+  let at = Date.now();
+  for (const s of shots) {
+    const pid = uid();
+    if (space === state.spaceId) state.photos[pid] = { id: pid, moment_id: '', post_id: id, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true, at: at++ };
+    localBlobs.set(pid + 't', URL.createObjectURL(s.thumb));
+    localBlobs.set(pid + 'f', URL.createObjectURL(s.full));
+    await queue({ type: 'photo', space, as, id: pid, body: { id: pid, post_id: id, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+  }
+  return files.length - shots.length;
+}
+/** Answers the question of the day. */
+export async function saveAnswer({ body, day, q }) {
+  const id = uid();
+  state.posts[id] = { id, person_id: actingId(), kind: 'answer', body, day, q, created_at: Date.now(), pending: true };
+  await queue({ type: 'post', space: state.spaceId, id, body: { kind: 'answer', body, day, q } });
+}
+export async function editPost(id, body) {
+  const old = state.posts[id];
+  state.posts[id] = { ...old, body: body || null, edited: true, pending: true };
+  await queue({ type: 'post', space: state.spaceId, id, body: { kind: old.kind, body: body || null } });
+}
+export async function deletePost(id) {
+  if (state.posts[id]) state.posts[id].deleted = true;
+  await queue({ type: 'deletePost', space: state.spaceId, id });
+}
+/** Makes a moment out of a post: its words, day and photos. The post stays on the wall. Resolves the moment's id. */
+export async function keepPost(id, m) {
+  const mid = await saveMoment(m);
+  state.posts[id].moment_id = mid;
+  for (const p of Object.values(state.photos)) if (p.post_id === id && !p.deleted) p.moment_id = mid;
+  await queue({ type: 'keepPost', space: state.spaceId, id, body: { moment_id: mid } });
+  return mid;
+}
+/** Your one reaction on a post or a moment; the same one again takes it back. */
+export async function react(kind, target, emoji) {
+  const person = actingId(), id = `${target}:${person}`, old = state.reactions[id];
+  const next = old && !old.deleted && old.emoji === emoji ? null : emoji;
+  state.reactions[id] = { target, kind, person, emoji, deleted: !next, pending: true };
+  await queue({ type: 'reaction', space: state.spaceId, id, kind, target, body: { emoji: next } });
+  return next;
+}
+export async function hidePerson(pid, on) { await api('PUT', `/api/spaces/${state.spaceId}/hides/${pid}`, { on }); await sync(); }
+/** Reports a post or comment. Resolves how many people who run the space will see it (0: nobody but its author does). */
+export async function report(kind, id) { const r = await api('POST', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); return r.to; }
+export async function keepReported(kind, id) { await api('DELETE', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); }
+export async function setQuiet(on) { const id = state.spaceId; await api('POST', `/api/spaces/${id}/quiet`, { on }); if (id === state.spaceId) { state.quiet = on; persist(); } }
 export async function addPhoto(momentId, file, id = uid(), { space = state.spaceId, as = actingId() } = {}) {
   const s = await shrinkPhoto(file);
   if (space === state.spaceId) state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
@@ -635,13 +724,13 @@ async function fetchTaps() {
     if (r.taps.length) emit('missed', r.taps.map((t) => ({ ...t, space })));
   } catch { /* next time */ } finally { fetchingTaps.delete(space); }
 }
-const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:')) localStorage.removeItem(k); };
+const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:') || k.startsWith('heartmap-wall:')) localStorage.removeItem(k); };
 
 let signingOut = false;
 /** Forgets a space on this device: its copy, key, unsent changes and cached photos. */
 async function forgetSpace(id) {
   closeLive(id);
-  for (const k of [seenKey(id), `${TAPS_AT}:${id}`, `heartmap-as:${id}`]) localStorage.removeItem(k);
+  for (const k of [seenKey(id), wallKey(id), `${TAPS_AT}:${id}`, `heartmap-as:${id}`]) localStorage.removeItem(k);
   state.spaces = state.spaces.filter((s) => s.id !== id);
   if (state.spaceId === id) { Object.assign(state, blank(), { spaceId: null }); syncing = null; syncAgain = false; clearTimeout(saveTimer); }
   emit('forgot', id);
@@ -788,6 +877,8 @@ async function openIncoming(r, key) {
   };
   r.moments = await Promise.all((r.moments || []).map((m) => open('moment', m)));
   r.comments = await Promise.all((r.comments || []).map((c) => open('comment', c)));
+  r.posts = await Promise.all((r.posts || []).map((p) => open('post', p)));
+  r.post_comments = await Promise.all((r.post_comments || []).map((c) => open('comment', c)));
   r.notes = await Promise.all((r.notes || []).map((n) => open('note', n)));
   // Edit history keeps the old and new encrypted title blobs; this turns them back into field changes.
   r.edits = await Promise.all((r.edits || []).map(async (e) => {
@@ -809,7 +900,7 @@ async function openIncoming(r, key) {
 /** A change about to be sent, sealed if the space is private. Without the key it waits in the outbox. */
 async function sealOut(op) {
   const e2e = op.space === state.spaceId && state.space ? isPrivate() : !!state.spaces.find((s) => s.id === op.space)?.e2e;
-  if (!e2e || !['moment', 'comment', 'note', 'photo'].includes(op.type)) return op;
+  if (!e2e || !['moment', 'comment', 'note', 'post', 'photo'].includes(op.type)) return op;
   const key = await spaceKey(op.space);
   if (!key) throw new NoKeyYet();
   if (op.type === 'photo') {
@@ -882,6 +973,11 @@ export async function exportFile() {
     }
     for (const c of m.comments || []) { const oc = await open('comment', c.text); if (oc) c.text = oc.body; }
   }
+  for (const p of file.wall || []) {
+    const o = await open('post', p.text);
+    if (o) { if (o.body) p.text = o.body; else delete p.text; }
+    for (const c of p.comments || []) { const oc = await open('comment', c.text); if (oc) c.text = oc.body; }
+  }
   for (const n of [...(file.little_things || []), ...(file.gift_ideas || [])]) {
     const o = await open('note', n.text);
     if (o) { n.text = o.body; if (o.label) n.label = o.label; }
@@ -911,8 +1007,13 @@ async function convert() {
     }
     for (const c of Object.values(state.comments).filter(todo)) {
       if (n++ >= 40 || state.spaceId !== space) return;
-      await api('PUT', `${base}/comments/${c.id}`, { ...(await out('comment', { moment_id: c.moment_id, body: c.body })), reseal: true });
+      await api('PUT', `${base}/comments/${c.id}`, { ...(await out('comment', { ...(c.post_id ? { post_id: c.post_id } : { moment_id: c.moment_id }), body: c.body })), reseal: true });
       c.e2e = on;
+    }
+    for (const p of Object.values(state.posts).filter(todo)) {
+      if (n++ >= 40 || state.spaceId !== space) return;
+      await api('PUT', `${base}/posts/${p.id}`, { ...(await out('post', { kind: p.kind, body: p.body })), reseal: true });
+      p.e2e = on;
     }
     for (const x of Object.values(state.notes).filter(todo)) {
       if (n++ >= 40 || state.spaceId !== space) return;
@@ -925,7 +1026,7 @@ async function convert() {
       const [full, thumb] = await Promise.all([get('f'), get('t')]);
       const blob = async (b) => (on ? new Blob([await E.sealBytes(key, b)], { type: 'application/octet-stream' }) : new Blob([b], { type: 'image/jpeg' }));
       const f = new FormData();
-      for (const k of ['id', 'moment_id', 'width', 'height', 'taken_at']) if (p[k] != null) f.set(k, p[k]);
+      for (const k of ['id', 'moment_id', 'post_id', 'width', 'height', 'taken_at']) if (p[k] != null) f.set(k, p[k]);
       f.set('full', await blob(full), 'photo.jpg');
       f.set('thumb', await blob(thumb), 'thumb.jpg');
       f.set('reseal', '1');

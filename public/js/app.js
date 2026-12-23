@@ -11,6 +11,7 @@ import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
 import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio } from './lock.js';
+import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -34,7 +35,7 @@ function applyTheme(t) {
   try { localStorage.setItem('heartmap-theme', t); } catch { /* private mode */ }
 }
 applyTheme((() => { try { return localStorage.getItem('heartmap-theme'); } catch { return null; } })());
-const TABS = { home: 'Home', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
+const TABS = { home: 'Home', wall: 'Wall', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
 for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
 
 let tab = 'home';
@@ -68,12 +69,14 @@ async function route() {
     return startReplay(year, () => (history.length > 1 ? history.back() : go(`#/${tab}`)));
   }
   stopReplay();
-  if (r.name === 'moment' || r.name === 'log' || r.name === 'person') {
+  if (r.name === 'moment' || r.name === 'log' || r.name === 'person' || r.name === 'post') {
+    if (r.name === 'post' && !app.querySelector('.page, .mapwrap')) tab = 'wall';
     if (!app.querySelector('.page, .mapwrap')) renderTab();
     sheetRoute = r;
     return renderSheet();
   }
   closeSheet();
+  if (tab === 'wall' && r.name !== 'wall') leaveWall();
   tab = TABS[r.name] || r.name === 'search' ? r.name : 'home';
   renderTab();
   if (tab === 'search') $('#search-q')?.focus({ preventScroll: true });
@@ -98,20 +101,29 @@ function resetScreens() {
   closeSheet();
   $('.viewer')?.remove(); $('.space-menu')?.remove(); $('.writer-menu')?.remove();
   Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
+  resetWall();
   importData = null; importPhotos = new Map();
-  if (/^#\/(moment|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
+  if (/^#\/(moment|post|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
   app.innerHTML = '';
   scrollTo(0, 0);
 }
 
+/** The Wall tab is there once there's someone to share with; a dot says something new is on it. */
+function updateTabs() {
+  const a = $('[data-tab="wall"]', tabs), news = !S.presenting() && S.wallNews() && tab !== 'wall';
+  a.hidden = solo() || S.presenting();
+  a.classList.toggle('news', news);
+  a.setAttribute('aria-label', news ? 'Wall, something new' : 'Wall');
+}
 function renderTab() {
+  updateTabs();
   $$('a', tabs).forEach((a) => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (tab !== 'map') hideMap();
-  const views = { home: viewHome, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs, search: viewSearch };
+  const views = { home: viewHome, wall: viewWall, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs, search: viewSearch };
   if (tab === 'map' && app.querySelector('.mapwrap')) return showMap(app, mapOpts());
   app.innerHTML = views[tab]();
   if (tab === 'map') showMap(app, mapOpts());
-  if (tab !== 'map' && tab !== 'us' && tab !== 'search') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
+  if (tab !== 'map' && tab !== 'us' && tab !== 'search' && tab !== 'wall') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
   if (S.presenting()) app.insertAdjacentHTML('afterbegin', `<div class="presenting" role="status">${icon('eye', 16)} Presenting<button class="btn quiet" data-act="present-exit">Stop</button></div>`);
   if (tab !== 'map' && tab !== 'search') $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
   hydratePhotos(app);
@@ -125,6 +137,12 @@ function renderSheet() {
     const m = S.state.moments[r.arg];
     if (!S.isShown(m)) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
+  } else if (r.name === 'post') {
+    const p = S.state.posts[r.arg];
+    if (!S.isPostShown(p) || !S.canRead()) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    const draft = $('form[data-form="comment"] textarea', sheet)?.value;
+    sheet.innerHTML = `<div class="inner">${viewPost(p)}</div>`;
+    if (draft) { const t = $('form[data-form="comment"] textarea', sheet); if (t) t.value = draft; }
   } else if (r.name === 'person') {
     const p = S.state.people[r.arg];
     if (!p || p.deleted || p.gone) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
@@ -162,7 +180,7 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
   let x0 = 0, y0 = 0, dx = 0, on = false, dragging = false;
   const sideways = (el) => { for (let e = el; e && e !== sheet; e = e.parentElement) if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true; return false; };
   sheet.addEventListener('touchstart', (e) => {
-    on = (sheetRoute?.name === 'moment' || sheetRoute?.name === 'person') && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
+    on = ['moment', 'person', 'post'].includes(sheetRoute?.name) && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
     if (!on) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false;
   }, { passive: true });
@@ -220,9 +238,9 @@ S.on((type, data) => {
   if (type === 'forgot') return dropMissed(data);
   if (type === 'change') {
     if (!S.state.spaceId) return route();
-    updatePill();
+    updatePill(); updateTabs();
     const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
-    const viewing = sheetRoute?.name === 'moment' || sheetRoute?.name === 'person';
+    const viewing = ['moment', 'person', 'post'].includes(sheetRoute?.name);
     if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
     if (!sheetRoute || viewing) {
       const y = scrollY;
@@ -270,6 +288,10 @@ function momentRow(m, { showDate = true, thumb = false } = {}) {
     ${m.postponed ? '<span class="d">Postponed</span>' : showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
   </a>`;
 }
+useWall({
+  avatar, avatarRow, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), byStart: (a, b) => byStart(a, b), go, openViewer,
+  redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
+});
 // ---------- several spaces: the switcher ----------
 
 /** The space on screen, at the top of every tab, once you're in more than one. Tapping it opens the list. */
@@ -376,6 +398,7 @@ function viewHome() {
       <span class="grow" style="display:flex;flex-direction:column;gap:3px">
         <span class="eyebrow" style="color:var(--lav-ink)">${esc(label)}</span>
         <span style="font-weight:700">${esc(memory.title)}</span>
+        ${withLine(memory) ? `<span class="small">${withLine(memory)}</span>` : ''}
         ${memory.note ? `<span class="small muted">“${esc(memory.note.slice(0, 80))}”</span>` : ''}
       </span></a>`;
   }
@@ -720,9 +743,9 @@ function openViewer(list, i) {
   const show = async () => {
     const p = list[i], m = S.state.moments[p.moment_id];
     v.innerHTML = `<img alt="${esc(m?.title || '')}" draggable="false"><button class="icon-btn close" data-close aria-label="Close">${icon('close', 20)}</button>
-      ${S.presenting() ? '' : `<div class="viewer-acts"><button class="btn quiet" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>
+      ${S.presenting() || !m ? '' : `<div class="viewer-acts"><button class="btn quiet" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>
         ${isCover(p) ? '' : `<button class="btn quiet" data-cover>${icon('pin', 18)} Make cover</button>`}</div>`}
-      <a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>`;
+      ${m ? `<a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>` : ''}`;
     reset(false);
     $('img', v).src = await S.photoUrl(p, 't');
     S.photoUrl(p, 'f').then((u) => { if (u && list[i] === p) $('img', v).src = u; });
@@ -868,7 +891,7 @@ function adminButton(p) {
 
 // ---------- private space (end-to-end) ----------
 
-const PRIVATE_WHAT = 'Photos, moment titles, places, notes, comments, little things and gift ideas are locked with a key that only your devices have. Not even Heartmap can see them.';
+const PRIVATE_WHAT = 'Photos, moment titles, places, notes, comments, posts on the wall, little things and gift ideas are locked with a key that only your devices have. Not even Heartmap can see them.';
 const votersNow = () => S.people().filter((p) => p.joined && !p.local);
 function voteStatus(votes) {
   const agreed = votes.map((v) => v.voter);
@@ -925,7 +948,7 @@ function privacyCard() {
     <p class="code" style="font-size:17px;overflow-wrap:anywhere" aria-label="Recovery key">${esc(ui.recovery)}</p>
     <div class="chips"><button class="btn ghost" data-act="recovery-copy">Copy</button><button class="btn ghost" data-act="recovery-save">Save as a file</button><button class="btn quiet" data-act="recovery-hide">Done</button></div></div>` : '';
   if (S.isPrivate()) {
-    return `<div class="card"><h3>Private space 🔒</h3><p class="small muted">${PRIVATE_WHAT} Names, family labels, birthdays, days, kinds of moment and who was there are not locked: Heartmap needs them to sort, remind and decide who sees what. Notifications don't say what a moment is called.</p>
+    return `<div class="card"><h3>Private space 🔒</h3><p class="small muted">${PRIVATE_WHAT} Names, family labels, birthdays, days, kinds of moment, who was there and reactions are not locked: Heartmap needs them to sort, remind and decide who sees what. Notifications don't say what a moment is called.</p>
       ${sp.unconverted ? `<p class="small">Still locking ${plural(sp.unconverted, 'item')}. Each device locks what it can see, so some wait for the others to open Heartmap.</p>` : ''}
       ${S.state.hasKey ? (ui.recovery ? rec : '<button class="btn ghost" data-act="recovery-show" style="align-self:flex-start">Show the recovery key</button>') : '<p class="small">This device doesn\u2019t have the key yet: see Home.</p>'}
       ${votes.length ? `<p class="small">${mine ? 'You asked to turn Private off.' : 'Someone asked to turn Private off.'} ${voteStatus(votes)}</p>${mine ? '<button class="btn quiet" data-act="privacy-decline" style="align-self:flex-start">Cancel</button>' : ''}`
@@ -1013,9 +1036,10 @@ function viewUs() {
     ${circleRulesCard()}
     ${privacyCard()}
     <div class="card"><h3>Notifications</h3>
-      ${pushOk ? `<label class="switch"><span>Hearts, notes, comments and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
+      ${pushOk ? `<label class="switch"><span>Hearts, notes, posts, comments and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios && !nativePush() ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
         : `<p class="small muted">${nativePush() ? "iPhone notifications aren't ready yet." : ios ? 'On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn notifications on there.' : "This browser can't show notifications."} Hearts and notes you miss wait for you on Home.</p>`}
+      ${solo() ? '' : `<label class="switch"><span>Mute ${esc(S.state.space?.name || 'this space')}<small class="d" style="display:block;font-weight:600">No notifications from this space, on any of your devices. Hearts still wait for you on Home.</small></span><input type="checkbox" data-act="quiet" ${S.state.quiet ? 'checked' : ''}></label>`}
     </div>
     <div class="card"><h3>Your devices</h3>
       <p class="small muted">Heartmap has no password. To use it on another phone or computer, get a code here and type it there.</p>
@@ -1125,7 +1149,8 @@ function viewPerson(p) {
       ${open.map(giftRow).join('')}
       ${ui.editNote && gifts.some((n) => n.id === ui.editNote) ? '' : giftForm(p)}
       ${given.length ? `<details><summary class="small muted">Given · ${given.length}</summary>${given.map(giftRow).join('')}</details>` : ''}
-    </div>`}`;
+    </div>`}
+    ${self || p.local ? '' : `<button class="btn quiet" data-act="hide-person" data-id="${esc(p.id)}" data-on="${S.isHidden(p.id) ? '' : '1'}" style="align-self:flex-start">${S.isHidden(p.id) ? `Show ${esc(p.display_name)}’s posts and comments again` : `Hide ${esc(p.display_name)}’s posts and comments from me`}</button>`}`;
 }
 
 // What someone is in the family. One label for everybody to see, so it's how the family as a whole knows them.
@@ -1272,6 +1297,7 @@ function viewMoment(m) {
     ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
+    ${solo() ? '' : reactionsHtml('moment', m.id)}
     ${commentsHtml(m)}
     ${historyHtml(m)}`;
 }
@@ -1831,6 +1857,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.matches('input')) return;
   const act = el.dataset.act, f = ui.form;
+  try { if (await wallAct(act, el)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -2130,7 +2157,11 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   const act = el.dataset?.act;
-  if (act === 'pick-photos') {
+  if (act === 'wall-files') {
+    wallFiles([...el.files]);
+  } else if (act === 'quiet') {
+    try { await S.setQuiet(el.checked); toast(el.checked ? 'Muted' : 'Unmuted'); } catch (err) { el.checked = !el.checked; toast(err.message); }
+  } else if (act === 'pick-photos') {
     formAddFiles([...el.files]);
   } else if (act === 'add-photos') {
     const files = [...el.files];
@@ -2183,6 +2214,7 @@ document.addEventListener('submit', async (e) => {
   const d = new FormData(form);
   try {
     if (btn) btn.disabled = true;
+    if (await wallSubmit(form, d)) return;
     if (kind === 'moment') await saveForm();
     if (kind === 'recovery') { await S.useRecoveryKey(String(d.get('code') || '')); toast('Unlocked 🔓'); renderTab(); return; }
     if (kind === 'create') {
@@ -2209,9 +2241,11 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'comment') {
       const text = String(d.get('body') || '').trim();
       if (!text) return;
-      await S.saveComment(form.dataset.moment, text, form.dataset.id || undefined);
-      ui.editComment = null;
+      checkWords(text);
+      // Cleared first, so the redraw that saving causes doesn't carry the words over as a draft.
       form.reset();
+      ui.editComment = null;
+      await S.saveComment(form.dataset.moment, text, form.dataset.id || undefined, form.dataset.post);
       document.activeElement?.blur();
       renderSheet();
     }

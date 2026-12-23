@@ -1605,3 +1605,142 @@ test('a space holds 25 people', async () => {
   assert.equal(s.invites.length, 24);
   assert.equal((await a.post(`/api/spaces/${s.space}/people`, { name: 'One more' })).status, 400);
 });
+
+/** A family of three who have all joined: Yael (started it), Mum and Dan. */
+async function family3(env = fresh()) {
+  const a = client(env), m = client(env), d = client(env);
+  await a.signUp(); await m.signUp(); await d.signUp();
+  const s = (await a.post('/api/spaces', { family: true, me: { name: 'Yael' }, others: [{ name: 'Mum' }, { name: 'Dan' }] })).body;
+  await join(m, s.invites[0].code, a, s.space); await join(d, s.invites[1].code, a, s.space);
+  for (const c of [a, m, d]) await c.get('/api/notices');
+  return { env, a, m, d, space: s.space, b: `/api/spaces/${s.space}`, yael: s.me, mum: s.invites[0].person, dan: s.invites[1].person };
+}
+const wallPhoto = (id, post) => { const f = new FormData(); f.set('id', id); f.set('post_id', post); f.set('full', new Blob([jpg(900)], { type: 'image/jpeg' })); f.set('thumb', new Blob([jpg(90)], { type: 'image/jpeg' })); return f; };
+const titles = async (c) => (await c.get('/api/notices')).body.map((n) => n.title);
+
+test('wall: posts, photos, comments and reactions reach everyone, sealed at rest; only the writer edits', async () => {
+  const { env, a, m, d, b, space, mum } = await family3();
+  const outsider = client(env); await outsider.signUp();
+  assert.equal((await a.put(`${b}/posts/post-0001`, { body: 'Snow day!', photos: 1 })).status, 200);
+  assert.equal((await a.post(`${b}/photos`, wallPhoto('wallpic-01', 'post-0001'))).status, 200);
+  assert.equal((await m.post(`${b}/photos`, wallPhoto('wallpic-02', 'post-0001'))).status, 403, 'not on someone else\'s post');
+  assert.deepEqual(await titles(m), ['Yael posted on the wall']);
+  assert.equal((await outsider.put(`${b}/posts/post-0002`, { body: 'x' })).status, 403);
+  assert.equal((await outsider.get(`${b}/photos/wallpic-01`)).status, 403);
+  assert.equal((await d.get(`${b}/photos/wallpic-01`)).status, 200);
+  assert.equal((await m.put(`${b}/posts/post-0001`, { body: 'mine now' })).status, 403);
+  assert.equal((await m.put(`${b}/comments/wcomment-1`, { post_id: 'post-0001', body: 'So pretty' })).status, 200);
+  assert.equal((await m.put(`${b}/reactions/post/post-0001`, { emoji: '❤️' })).status, 200);
+  assert.equal((await m.put(`${b}/reactions/post/post-0001`, { emoji: '🎉' })).status, 200);
+  assert.equal((await m.put(`${b}/reactions/post/post-0001`, { emoji: 'x' })).status, 400);
+  assert.deepEqual((await titles(a)).sort(), ['Mum commented on your post', 'Mum reacted ❤️'], 'one notice per person who reacts');
+  assert.deepEqual(await titles(d), ['Yael posted on the wall'], 'a comment does not wake the whole family');
+  const s = (await d.get(`${b}/sync?since=0`)).body;
+  assert.deepEqual([s.posts[0].body, s.post_photos[0].post_id, s.post_comments[0].body], ['Snow day!', 'post-0001', 'So pretty']);
+  assert.deepEqual(s.reactions.map((r) => [r.person, r.emoji]), [[mum, '🎉']]);
+  // Older apps read these lists: nothing of the wall is in them.
+  assert.deepEqual([s.photos.length, s.comments.length], [0, 0]);
+  if (!process.env.HEARTMAP_TEST_PLAIN) assert.ok(env.DB.raw.prepare('SELECT body FROM posts').get().body.startsWith('hm2:'));
+  const x = (await a.get(`${b}/export?files=1`)).body;
+  assert.deepEqual([x.wall[0].by, x.wall[0].text, x.wall[0].photos, x.wall[0].comments[0].text], ['Yael', 'Snow day!', ['photos/wallpic-01.jpg'], 'So pretty']);
+  assert.equal((await a.post(`${b}/import?dry=1`, x)).status, 200);
+  await m.put(`${b}/reactions/post/post-0001`, { emoji: null });
+  assert.equal((await d.get(`${b}/sync?since=${s.rev}`)).body.reactions[0].deleted, true);
+  // Deleting takes all of it, photo files too.
+  assert.equal((await m.del(`${b}/posts/post-0001`)).status, 403);
+  assert.equal((await a.del(`${b}/posts/post-0001`)).status, 200);
+  const after = (await d.get(`${b}/sync?since=${s.rev}`)).body;
+  assert.ok(after.posts[0].deleted && after.post_photos[0].deleted && after.post_comments[0].deleted);
+  assert.equal([...env.PHOTOS.m.keys()].filter((k) => k.includes('wallpic')).length, 0);
+  assert.equal((await a.put(`${b}/posts/post-0001`, { body: 'back?' })).status, 404);
+  assert.ok(space);
+});
+
+test('wall: a post saved as a moment shares its photos, and each can go without taking the other\'s', async () => {
+  const { env, a, m, b } = await family3();
+  const files = () => [...env.PHOTOS.m.keys()].length;
+  for (const n of [1, 2]) {
+    await a.put(`${b}/posts/post-000${n}`, { photos: 1 });
+    await a.post(`${b}/photos`, wallPhoto(`wallpic-0${n}`, `post-000${n}`));
+    await m.put(`${b}/moments/moment-0${n}`, { kind: 'happening', title: 'Snow', starts_at: '2026-01-05', with: [] });
+    assert.equal((await m.post(`${b}/posts/post-000${n}/keep`, { moment_id: `moment-0${n}` })).status, 200);
+  }
+  let s = (await m.get(`${b}/sync?since=0`)).body;
+  assert.equal(s.posts[0].moment_id, 'moment-01');
+  assert.equal(s.photos.find((p) => p.id === 'wallpic-01').moment_id, 'moment-01', 'older apps see it in the moment');
+  await a.del(`${b}/posts/post-0001`);
+  await m.del(`${b}/moments/moment-02`);
+  assert.equal(files(), 4);
+  s = (await m.get(`${b}/sync?since=0`)).body;
+  assert.deepEqual(s.photos.map((p) => [p.id, p.post_id]), [['wallpic-01', null]]);
+  assert.deepEqual(s.post_photos.map((p) => [p.id, p.moment_id]), [['wallpic-02', '']]);
+  assert.equal(s.posts[0].moment_id, null);
+  await m.del(`${b}/moments/moment-01`); await a.del(`${b}/posts/post-0002`);
+  assert.equal(files(), 0);
+});
+
+test('question of the day: one answer per person per day, and it notifies nobody', async () => {
+  const { a, m, b } = await family3();
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal((await a.put(`${b}/posts/answer-01`, { kind: 'answer', body: 'Tacos', day, q: 'g8' })).status, 200);
+  assert.equal((await a.put(`${b}/posts/answer-02`, { kind: 'answer', body: 'Soup', day, q: 'g8' })).status, 400);
+  assert.equal((await m.put(`${b}/posts/answer-03`, { kind: 'answer', body: 'Soup', day: '2020-01-01', q: 'g8' })).status, 400);
+  assert.equal((await m.put(`${b}/posts/answer-03`, { kind: 'answer', body: 'Soup', day, q: 'g8' })).status, 200);
+  assert.deepEqual([await titles(a), await titles(m)], [[], []]);
+  assert.ok((await m.get('/api/me')).body.spaces[0].news_at > 0);
+});
+
+test('reactions on a moment: only who can see it, and hidden again when it turns private', async () => {
+  const { a, m, d, b, yael, mum } = await family3();
+  const mo = { kind: 'date', title: 'Surprise', starts_at: '2026-02-02', with: [yael, mum] };
+  await a.put(`${b}/moments/moment-01`, { ...mo, private: true });
+  assert.equal((await d.put(`${b}/reactions/moment/moment-01`, { emoji: '👏' })).status, 404);
+  assert.equal((await m.put(`${b}/reactions/moment/moment-01`, { emoji: '👏' })).status, 200);
+  assert.equal((await d.get(`${b}/sync?since=0`)).body.reactions.length, 0);
+  await a.put(`${b}/moments/moment-01`, { ...mo, private: false });
+  assert.equal((await d.get(`${b}/sync?since=0`)).body.reactions.length, 1);
+});
+
+test('wall: reporting hides it for you and asks whoever runs the space, without saying who; hiding someone and muting stop notifications', async () => {
+  const { a, m, d, b, mum, dan } = await family3();
+  await m.put(`${b}/posts/post-0001`, { body: 'Rude' });
+  await titles(a); await titles(d);
+  assert.equal((await d.post(`${b}/reports/post/post-0001`)).body.to, 1);
+  assert.deepEqual((await d.get(`${b}/sync?since=0`)).body.hides, [{ kind: 'post', target: 'post-0001' }]);
+  assert.deepEqual(await titles(a), ['A post on the wall was reported']);
+  assert.deepEqual((await a.get(`${b}/sync?since=0`)).body.reports, [{ kind: 'post', target: 'post-0001', n: 1 }]);
+  assert.deepEqual((await m.get(`${b}/sync?since=0`)).body.reports, []);
+  assert.equal((await d.req('DELETE', `${b}/reports/post/post-0001`)).status, 403);
+  assert.equal((await a.del(`${b}/posts/post-0001`)).status, 200, 'whoever runs the space can remove it');
+  assert.deepEqual((await a.get(`${b}/sync?since=0`)).body.reports, []);
+  // A report about the only one who runs it goes to nobody here.
+  await a.put(`${b}/posts/post-0002`, { body: 'Hmm' });
+  assert.equal((await d.post(`${b}/reports/post/post-0002`)).body.to, 0);
+  assert.deepEqual((await a.get(`${b}/sync?since=0`)).body.reports, []);
+  // Hiding a person.
+  await titles(d);
+  assert.equal((await d.put(`${b}/hides/${mum}`, { on: true })).status, 200);
+  await m.put(`${b}/posts/post-0003`, { body: 'Again' });
+  await m.post(`${b}/tap`, { to: dan });
+  assert.deepEqual(await titles(d), []);
+  await d.put(`${b}/hides/${mum}`, { on: false });
+  // Muting: no push, but a heart still waits in the app.
+  await d.post(`${b}/quiet`, { on: true });
+  await m.post(`${b}/tap`, { to: dan });
+  assert.deepEqual(await titles(d), []);
+  assert.equal((await d.get(`${b}/taps?since=1`)).body.taps.length, 1);
+  assert.equal((await d.get(`${b}/sync?since=0`)).body.quiet, true);
+});
+
+test('wall: deleting your data takes your posts and reactions from a shared space; leaving keeps them', async () => {
+  const { env, a, m, d, b } = await family3();
+  await m.put(`${b}/posts/post-0001`, { body: 'Mine' });
+  await d.put(`${b}/posts/post-0002`, { body: 'Stays' });
+  await m.put(`${b}/reactions/post/post-0002`, { emoji: '😂' });
+  await m.del('/api/me');
+  await d.post(`${b}/leave`);
+  const s = (await a.get(`${b}/sync?since=0`)).body;
+  assert.deepEqual([s.posts.map((p) => p.body), s.reactions], [['Stays'], []]);
+  await a.post(`${b}/leave`);
+  for (const t of ['posts', 'reactions', 'hides', 'reports']) assert.equal(env.DB.raw.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, 0, t);
+});

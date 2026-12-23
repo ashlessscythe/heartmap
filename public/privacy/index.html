@@ -24,15 +24,16 @@
 <li><strong>Names</strong> you give yourself and the people in your space, and the color each one picks. In a family space, a label for each person if you add one (like "Grandma").</li>
 <li><strong>Birthdays</strong>, if someone in the space adds them, so everyone gets a reminder. The year is optional.</li>
 <li><strong>Moments</strong>: title, kind, day and time, place name and its map position, who was there, sticker, note, favorite, and whether it is hidden when presenting.</li>
-<li><strong>Photos</strong> you add to moments. They are shrunk on your phone before upload, which also removes hidden photo data such as the camera's GPS position. If an import lists photos as links to another website, Heartmap's server fetches them for your phone (and keeps a copy for up to a day), so that website sees our server, never your device. Heartmap versions before 1.18 loaded them directly.</li>
+<li><strong>Photos</strong> you add to moments or the wall. They are shrunk on your phone before upload, which also removes hidden photo data such as the camera's GPS position. If an import lists photos as links to another website, Heartmap's server fetches them for your phone (and keeps a copy for up to a day), so that website sees our server, never your device. Heartmap versions before 1.18 loaded them directly.</li>
 <li><strong>Comments</strong>, and a history of who changed what on each moment.</li>
+<li><strong>The wall</strong>: posts, answers to the question of the day, comments on them, and reactions (yours is shown to the space with your name). Also who you hide and what you report. Nobody is told that you hid them. People who run the space see that something was reported, not by whom.</li>
 <li><strong>Little things and gift ideas</strong> you write about someone in your space (like a coffee order or an allergy). Little things are shared with the space; gift ideas are kept for you alone and are erased if you leave or delete your data.</li>
 <li><strong>Your time zone</strong>, so reminders arrive at 8 am your time, and, if you turn on long distance, each person's home city.</li>
 <li><strong>Device sign-ins</strong>: a random identifier for your account, a short label for each device (like "iPhone"), and a scrambled (hashed) copy of each device's sign-in key. There are no passwords or email addresses.</li>
 <li><strong>Notifications</strong>: if you allow them, the address your phone's push service gives us. In a browser, notifications carry no content; the app fetches the words when they arrive. In the iPhone app, the words are encrypted for your phone, so Apple can't read them.</li>
 </ul>
-<p><strong>Encrypted at rest.</strong> Photos, and the words in moments (titles, notes, place names and map positions), comments, edit history, little things, gift ideas, notifications, home cities, family labels and birth years are stored encrypted (AES-256), so they can't be read by browsing the storage. The app's server holds the key and unlocks them to send to your devices, so this protects against casual access and leaked storage, not against the server itself. Names, days (including the day and month of a birthday), kinds of moment and who was there are stored as they are, because the app needs them to sort, remind and decide who sees what.</p>
-<p><strong>Private spaces (end-to-end encrypted).</strong> Anyone in a space can ask to make it private, and everyone in it has to agree. In a private space, photos, moment titles, places and map positions, notes, comments, little things and gift ideas are encrypted on your devices with a key that only your devices have. Heartmap stores them but cannot read them, and notifications don't say what a moment is called. The key reaches a new device only when someone already in the space hands it over (both screens show the same number), or when you type the recovery key. If every device and the recovery key are lost, that data cannot be recovered by anyone. Names, family labels, birthdays, home cities, days, kinds of moment and who was there are not end-to-end encrypted.</p>
+<p><strong>Encrypted at rest.</strong> Photos, and the words in moments (titles, notes, place names and map positions), wall posts, comments, edit history, little things, gift ideas, notifications, home cities, family labels and birth years are stored encrypted (AES-256), so they can't be read by browsing the storage. The app's server holds the key and unlocks them to send to your devices, so this protects against casual access and leaked storage, not against the server itself. Names, days (including the day and month of a birthday), kinds of moment, reactions and who was there are stored as they are, because the app needs them to sort, remind and decide who sees what.</p>
+<p><strong>Private spaces (end-to-end encrypted).</strong> Anyone in a space can ask to make it private, and everyone in it has to agree. In a private space, photos, moment titles, places and map positions, notes, wall posts, comments, little things and gift ideas are encrypted on your devices with a key that only your devices have. Heartmap stores them but cannot read them, and notifications don't say what a moment is called. The key reaches a new device only when someone already in the space hands it over (both screens show the same number), or when you type the recovery key. If every device and the recovery key are lost, that data cannot be recovered by anyone. Names, family labels, birthdays, home cities, days, kinds of moment, reactions, which question was answered and who was there are not end-to-end encrypted.</p>
 <p>We do not collect your contacts, your email address, your phone number, your browsing, or any advertising identifier.</p>
 
 <p><strong>Letting a device in.</strong> A new device joins a space, or signs back in, only after someone already in the space approves it on their phone. Both screens show the same number; that check is what keeps a stranger with a copied link out, so only approve when the number matches the one on the other person's screen. Any device already in the space can approve.</p>
@@ -42,7 +43,7 @@
 <p>Heartmap only asks for your location when you tap "Use where I am" while logging a moment, and then only saves the position on that moment. It never tracks where you go.</p>
 
 <h2>Camera and photos</h2>
-<p>The camera and photo picker are used only when you add photos to a moment. Heartmap sees only the photos you pick.</p>
+<p>The camera and photo picker are used only when you add photos to a moment or the wall. Heartmap sees only the photos you pick.</p>
 
 <h2>Services we use</h2>
 <ul>
@@ -60,9 +61,9 @@
 <h2>Keeping and removing your data</h2>
 <ul>
 <li><strong>Export</strong>: Us, then Export everything, saves every moment (and photos) to a file you keep.</li>
-<li><strong>Leave a space</strong>: Us, then Leave. It disappears from your devices; your moments and comments stay with the others, because they are part of their story too.</li>
+<li><strong>Leave a space</strong>: Us, then Leave. It disappears from your devices; your moments, posts and comments stay with the others, because they are part of their story too.</li>
 <li><strong>Sign out of a device</strong>: Us, then Sign out of this device. Its sign-in key stops working right away.</li>
-<li><strong>Delete my data</strong>: Us, then Delete my data. It signs out every device and erases your account at once. Spaces nobody else joined are erased with all their moments and photos. From shared spaces you leave and your comments are deleted; moments you shared stay with the others, because they are part of their story too.</li>
+<li><strong>Delete my data</strong>: Us, then Delete my data. It signs out every device and erases your account at once. Spaces nobody else joined are erased with all their moments and photos. From shared spaces you leave and your posts, reactions and comments are deleted; moments you shared stay with the others, because they are part of their story too.</li>
 </ul>
 
 <h2>Children</h2>
