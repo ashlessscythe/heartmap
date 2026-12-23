@@ -41,14 +41,14 @@ await Y.click('[data-act="add-person"]');
 await Y.fill('[data-form="add-person"] input[name=name]', 'Bo');
 await Y.click('[data-form="add-person"] [data-r="Kid"]');
 await Y.selectOption('select[name=bmonth]', String(soon.getMonth() + 1));
-await Y.click('[data-form="add-person"] input[name=phone]');
+ok(await Y.locator('[data-form="add-person"] input[value=kid]').isChecked(), 'the Kid label picks a parent\'s phone');
 await shot(Y, 'f2-add', true);
 await Y.click('[data-form="add-person"] button.primary');
 await Y.waitForSelector('text=Pick both the month and the day');
 await Y.selectOption('select[name=bday]', String(soon.getDate()));
 await Y.fill('input[name=byear]', String(soon.getFullYear() - 7));
 await Y.click('[data-form="add-person"] button.primary');
-await Y.waitForSelector('.item:has-text("Bo"):has-text("Kid"):has-text("On this phone")');
+await Y.waitForSelector('.item:has-text("Bo"):has-text("Kid"):has-text("On your phone")');
 await shot(Y, 'f3-us', true);
 
 await M.goto(`${BASE}/app#/join/${code}`);

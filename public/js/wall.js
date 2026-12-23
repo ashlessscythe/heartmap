@@ -36,10 +36,11 @@ export function reactionsHtml(kind, target) {
   for (const r of S.reactionsOn(target)) by.set(r.emoji, [...(by.get(r.emoji) || []), r.person]);
   const mine = S.reactionsOn(target).find((r) => r.person === S.actingId())?.emoji;
   const names = (ids) => { const l = ids.map(who).sort((a, b) => (b === 'You') - (a === 'You')); return l.length > 3 ? `${l.slice(0, 2).join(', ')} and others` : l.join(', '); };
-  const pick = ui.reactFor === target;
+  const pick = ui.reactFor === target, may = S.can('comment');
+  if (!may && !by.size) return '';
   return `<div class="reacts" data-kind="${kind}" data-target="${esc(target)}">
-    ${[...by].map(([e, ids]) => `<button class="react" data-act="react" data-e="${e}" aria-pressed="${mine === e}" title="${esc(ids.map(who).join(', '))}" aria-label="${REACTIONS[e] || e}: ${esc(ids.map(who).join(', '))}"><span aria-hidden="true">${e}</span><small>${esc(names(ids))}</small></button>`).join('')}
-    <button class="react add" data-act="react-open" aria-expanded="${pick}" aria-label="React">${icon('smile', 18)}${by.size ? '' : '<small>React</small>'}</button>
+    ${[...by].map(([e, ids]) => `<button class="react" data-act="react" data-e="${e}" ${may ? '' : 'disabled'} aria-pressed="${mine === e}" title="${esc(ids.map(who).join(', '))}" aria-label="${REACTIONS[e] || e}: ${esc(ids.map(who).join(', '))}"><span aria-hidden="true">${e}</span><small>${esc(names(ids))}</small></button>`).join('')}
+    ${may ? `<button class="react add" data-act="react-open" aria-expanded="${pick}" aria-label="React">${icon('smile', 18)}${by.size ? '' : '<small>React</small>'}</button>` : ''}
     ${pick ? `<div class="react-pick" role="group" aria-label="Pick a reaction">${Object.entries(REACTIONS).map(([e, l]) => `<button data-act="react" data-e="${e}" aria-label="${l}" aria-pressed="${mine === e}">${e}</button>`).join('')}</div>` : ''}</div>`;
 }
 
@@ -61,7 +62,7 @@ function postCard(p) {
     ${reportedCard('post', p)}
     ${p.body ? `<p class="body">${lines(p.body)}</p>` : ''}${photosHtml(p)}
     ${reactionsHtml('post', p.id)}
-    <div class="row acts"><a class="btn quiet" href="#/post/${esc(p.id)}">${n ? plural(n, 'comment') : 'Comment'}</a><span class="grow"></span>
+    <div class="row acts"><a class="btn quiet" href="#/post/${esc(p.id)}">${n ? plural(n, 'comment') : S.can('comment') ? 'Comment' : 'Open'}</a><span class="grow"></span>
       ${p.moment_id ? keptLink(p) : ''}<a class="btn quiet" href="#/post/${esc(p.id)}" aria-label="More about this post">More</a></div></article>`;
 }
 const keptLink = (p) => (S.isShown(S.state.moments[p.moment_id]) ? `<a class="btn quiet" href="#/moment/${esc(p.moment_id)}">${icon('heart', 16)} In your story</a>` : '');
@@ -78,7 +79,7 @@ function questionCard(all) {
   const others = answers.filter((p) => p !== mine);
   const names = others.map((p) => h.nameOf(p.person_id));
   return `<div class="card lav question"><p class="eyebrow" style="color:var(--lav-ink)">Question of the day</p><h3>${esc(q.text)}</h3>
-    ${mine ? `${answers.map(answerRow).join('')}${others.length ? '' : '<p class="small muted">You’re the first. The others see your answer once they add theirs.</p>'}`
+    ${mine || !S.can('post') ? `${answers.map(answerRow).join('')}${others.length ? '' : !mine ? '<p class="small muted">No answers yet.</p>' : '<p class="small muted">You’re the first. The others see your answer once they add theirs.</p>'}`
     : `${others.length ? `<p class="small">${esc(names.length > 3 ? `${names.slice(0, 3).join(', ')} and others` : names.join(' and '))} answered. Add yours to see ${others.length === 1 ? 'it' : 'them'}.</p>` : ''}
       <form data-form="answer" data-q="${q.id}" data-day="${day}"><textarea name="body" rows="2" maxlength="2000" data-wall="answer" placeholder="Your answer" aria-label="Your answer" required>${esc(ui.answer)}</textarea>
       <button class="btn primary" style="align-self:flex-end;min-height:44px">Answer</button></form>`}</div>`;
@@ -124,7 +125,7 @@ export function viewWall() {
   const top = '<header class="top"><h2 class="grow">Wall</h2><span id="status" class="status"></span></header>';
   if (S.presenting()) return `<section class="page">${top}<div class="card empty"><p>The wall stays out of view while you’re presenting.</p></div></section>`;
   if (!S.canRead()) return `<section class="page">${top}<div class="card empty">${icon('lock', 34)}<p>This is a private space, and this device needs the key first. See Home.</p></div></section>`;
-  if (!S.others().length) return `<section class="page">${top}<div class="card empty"><p>The wall is for sharing with others. Add someone in Us and it opens up.</p><a class="btn primary" href="#/us">Go to Us</a></div></section>`;
+  if (!S.hasCompany()) return `<section class="page">${top}<div class="card empty"><p>The wall is for sharing with others. Add someone in Us and it opens up.</p><a class="btn primary" href="#/us">Go to Us</a></div></section>`;
   ui.seen ??= S.wallSeen();
   const all = S.posts(), items = feed(all);
   S.markWallSeen();
@@ -133,14 +134,14 @@ export function viewWall() {
   const html = list.map((x, i) => (i === cut && cut > 0 ? done : '') + (x.post ? postCard(x.post) : pastQuestion(x))).join('');
   const more = items.length > ui.limit;
   return `<section class="page wall">${top}
-    ${questionCard(all)}${composer()}${onThisDay()}
+    ${questionCard(all)}${S.can('post') ? composer() : ''}${onThisDay()}
     ${html || '<div class="card empty"><p>Nothing here yet. Say hi, share a photo, or answer the question above.</p></div>'}
     ${more ? '<button class="btn ghost" data-act="wall-older" style="align-self:center">Show older posts</button>' : items.length && cut <= 0 ? done : ''}</section>`;
 }
 
 /** One post, with its comments and everything you can do with it. */
 export function viewPost(p) {
-  const mine = p.person_id === S.actingId(), runs = S.isAdmin(), answer = p.kind === 'answer', name = h.nameOf(p.person_id);
+  const mine = p.person_id === S.actingId(), runs = S.isAdmin() || S.decidesFor(p.person_id), answer = p.kind === 'answer', name = h.nameOf(p.person_id);
   const list = answer ? [] : S.commentsOfPost(p.id);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button></header>
     ${answer ? `<p class="eyebrow">${esc(questionText(p.q))}</p>` : ''}${postHead(p)}${reportedCard('post', p)}
@@ -148,15 +149,15 @@ export function viewPost(p) {
       <div class="row"><button class="btn primary">Save</button><button type="button" class="btn quiet" data-act="post-edit-cancel">Cancel</button></div></form>`
     : p.body ? `<p class="body" style="font-size:18px">${lines(p.body)}</p>` : ''}
     ${photosHtml(p, 'f')}${reactionsHtml('post', p.id)}
-    ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>`}</div>
+    ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : S.can('log') ? `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>` : ''}</div>
     <div class="card"><h3>Comments</h3>
       ${list.map((c) => { const own = c.person_id === S.actingId(); return `<div class="row comment" style="align-items:flex-start">${h.avatar(S.state.people[c.person_id])}
         <div class="grow"><p class="small"><b>${esc(who(c.person_id))}</b> <span class="muted">· ${esc(h.when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p>
         <p class="body">${lines(c.body)}</p>${reportedCard('comment', c)}
-        ${own || runs ? `<button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button>` : ''}${own ? '' : `<button class="btn quiet" data-act="wall-report" data-kind="comment" data-id="${esc(c.id)}" style="min-height:36px">Report</button>`}</div></div>`; }).join('')}
-      <form data-form="comment" data-post="${esc(p.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" placeholder="Say something" aria-label="Write a comment"></textarea>
-        <p class="err" role="alert"></p><button class="btn primary" style="align-self:flex-end;min-height:44px">Comment</button></form></div>`}
-    <div class="chips">${mine ? `<button class="btn quiet" data-act="post-edit" data-id="${esc(p.id)}">Edit</button>` : ''}
+        ${own || S.isAdmin() || S.decidesFor(c.person_id) ? `<button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button>` : ''}${own ? '' : `<button class="btn quiet" data-act="wall-report" data-kind="comment" data-id="${esc(c.id)}" style="min-height:36px">Report</button>`}</div></div>`; }).join('')}
+      ${S.can('comment') ? `<form data-form="comment" data-post="${esc(p.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" placeholder="Say something" aria-label="Write a comment"></textarea>
+        <p class="err" role="alert"></p><button class="btn primary" style="align-self:flex-end;min-height:44px">Comment</button></form>` : ''}</div>`}
+    <div class="chips">${mine && S.can('post') ? `<button class="btn quiet" data-act="post-edit" data-id="${esc(p.id)}">Edit</button>` : ''}
       ${mine || runs ? `<button class="btn quiet" data-act="post-delete" data-id="${esc(p.id)}">Delete</button>` : ''}
       ${mine ? '' : `<button class="btn quiet" data-act="wall-report" data-kind="post" data-id="${esc(p.id)}">Report</button>
       ${p.person_id === S.state.meId ? '' : `<button class="btn quiet" data-act="hide-person" data-id="${esc(p.person_id)}" data-on="1">Hide ${esc(name)}’s posts</button>`}`}</div>`;

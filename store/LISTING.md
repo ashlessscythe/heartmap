@@ -71,6 +71,7 @@ FOR RELATIONSHIPS OF ANY SHAPE
 • Just the two of you, a circle of up to 25 (partners, a polycule, close friends), or just you as a journal.
 • In a circle, a moment can be for everyone or only for who was there.
 • Profiles let more than one of you write from the same phone.
+• Kids get their own view on a parent's phone, and parents choose what they can do.
 
 PRIVATE BY DESIGN
 • No ads, no tracking, no analytics, no passwords and no email address.
@@ -111,9 +112,10 @@ contests, medical, mature or suggestive themes): **None**.
 | Messaging and chat | Yes | Comments and taps between people in the same space |
 | Advertising | No | |
 | Dating and relationships | No | No matching with strangers and no AI companion; spaces are invite-only for people who already know each other |
-| Age assurance / parental controls | No | |
+| Parental controls | Yes | Parents choose what each kid can see and do (from 1.23) |
+| Age assurance | No | A kid's own invite needs a birthday of 13+, but nothing checks it |
 
-App Store Connect calculates **4+** from these answers. That's fine to keep: the privacy policy saying Heartmap isn't meant for children under 13 doesn't conflict with a 4+ content rating.
+App Store Connect calculates **4+** from these answers. That's fine to keep. Don't pick "Made for Kids": Heartmap is a family app that parents run; under 13s have no account and only use a page on a parent's phone (see Children in the privacy policy).
 
 ## App privacy ("nutrition label")
 

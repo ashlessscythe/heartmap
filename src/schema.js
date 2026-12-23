@@ -97,6 +97,16 @@ CREATE INDEX IF NOT EXISTS hides_space ON hides(space_id);
 CREATE TABLE IF NOT EXISTS reports (space_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, person_id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (target, person_id));
 CREATE INDEX IF NOT EXISTS reports_space ON reports(space_id);
+-- Who looks after a kid (a person with kid = 1). Rows stay when a kid or a parent goes: two people who share a kid
+-- keep seeing the moments either of them marked "Parents only".
+CREATE TABLE IF NOT EXISTS guardians (kid_id TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (kid_id, person_id));
+CREATE INDEX IF NOT EXISTS guardians_person ON guardians(person_id);
+-- What a kid asked a parent for: to delete a moment (what 'delete', target its id) or to be allowed something (what
+-- 'can', target the switch). Gone once answered.
+CREATE TABLE IF NOT EXISTS kid_asks (id TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, kid_id TEXT NOT NULL, what TEXT NOT NULL, target TEXT NOT NULL,
+  at INTEGER NOT NULL, PRIMARY KEY (kid_id, what, target));
+CREATE INDEX IF NOT EXISTS kid_asks_space ON kid_asks(space_id);
 -- Worker settings it makes itself (the VAPID key pair).
 CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
@@ -170,4 +180,13 @@ export const MIGRATIONS = [
   'CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id)',
   // 1 when this person wants no notifications from this space.
   'ALTER TABLE people ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0',
+  // Kids: kid = 1 is someone whose parents (guardians) choose what they can do; can lists what is on (see kids.js).
+  'ALTER TABLE people ADD COLUMN kid INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE people ADD COLUMN can TEXT',
+  // "Parents only": seen by whoever wrote it and the people they share a kid with, whoever was there.
+  'ALTER TABLE moments ADD COLUMN parents INTEGER NOT NULL DEFAULT 0',
+  // A gift idea for a kid, by one of their parents: the other parents see it too.
+  'ALTER TABLE notes ADD COLUMN shared INTEGER NOT NULL DEFAULT 0',
+  // 1 while this device is handed to a kid: it shows no notifications.
+  'ALTER TABLE devices ADD COLUMN handed INTEGER NOT NULL DEFAULT 0',
 ];

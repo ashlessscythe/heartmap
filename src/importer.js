@@ -93,6 +93,7 @@ export function checkFile(data) {
       // Milestones repeat each year unless the file says "yearly": false.
       yearly: kind === 'milestone' && m.yearly !== false,
       private: m.private === true,
+      parents: m.parents_only === true,
       discreet: m.hide_when_presenting === true,
       postponed: kind === 'plan' && m.postponed === true,
     });
@@ -215,6 +216,7 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
       if (m.favorite) o.favorite = true;
       if (m.kind === 'milestone' && !m.yearly) o.yearly = false;
       if (m.private) o.private = true;
+      if (m.parents) o.parents_only = true;
       if (m.discreet) o.hide_when_presenting = true;
       if (m.postponed) o.postponed = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
