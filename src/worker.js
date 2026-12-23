@@ -98,7 +98,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '16';
+const SCHEMA_VERSION = '17';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -129,26 +129,42 @@ async function bump(env, spaceId) {
 async function auth(request, env, token) {
   token ??= (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token || token.length > 100) fail(401, 'Sign in first.');
-  const d = await first(env, 'SELECT id, account_id, last_used FROM devices WHERE token_hash = ?', await sha256(token));
+  const d = await first(env, 'SELECT id, account_id, last_used, scope FROM devices WHERE token_hash = ?', await sha256(token));
   if (!d) fail(401, 'This device is signed out.');
   const now = Date.now();
   if (now - d.last_used > 3600e3) await run(env, 'UPDATE devices SET last_used = ? WHERE id = ?', now, d.id);
-  return { deviceId: d.id, accountId: d.account_id };
+  return { deviceId: d.id, accountId: d.account_id, scope: readScope(d.scope) };
 }
 
+// Which of the account's spaces a device may open: null is all of them, else a list. Someone in one space can let a
+// device sign in as you there (a sign-in link), and that must not open your other spaces to them, or name them.
+// A device gets a list when a sign-in link let it in, and it grows with each space it is let into,
+// starts or joins. A device code passes on what the device that made it can open.
+const readScope = (v) => { if (v == null) return null; try { const l = JSON.parse(v); return Array.isArray(l) ? l : []; } catch { return []; } };
+const inScope = (scope, space) => !scope || scope.includes(space);
+const joinScopes = (a, b) => (a && b ? [...new Set([...a, ...b])] : null);
+/** Lets this device open more of its account's spaces. */
+async function widen(env, me, scope) {
+  if (!me.scope) return;
+  me.scope = joinScopes(me.scope, scope);
+  await run(env, 'UPDATE devices SET scope = ? WHERE id = ?', me.scope && JSON.stringify(me.scope), me.deviceId);
+}
+/** Who is asking, on routes that also work signed out; null when nobody (or a stale sign-in) is. */
+const maybeAuth = (request, env) => (request.headers.get('authorization') ? auth(request, env).catch((e) => { if (e instanceof HttpError) return null; throw e; }) : null);
+
 /** The caller's person in a space, or 403. */
-async function member(env, accountId, spaceId) {
+async function member(env, { accountId, scope }, spaceId) {
   if (!ID.test(spaceId || '')) fail(404, 'No such space.');
-  const p = await first(env, 'SELECT * FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', spaceId, accountId);
+  const p = inScope(scope, spaceId) && await first(env, 'SELECT * FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', spaceId, accountId);
   if (!p) fail(403, 'You are not in this space.');
   return p;
 }
 
-async function newDevice(env, accountId, label) {
+async function newDevice(env, accountId, label, scope = null) {
   const token = randomToken();
   const now = Date.now();
-  await run(env, 'INSERT INTO devices (id, account_id, token_hash, label, created_at, last_used) VALUES (?, ?, ?, ?, ?, ?)',
-    uid(), accountId, await sha256(token), cleanText(label, 60) || 'A device', now, now);
+  await run(env, 'INSERT INTO devices (id, account_id, token_hash, label, created_at, last_used, scope) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    uid(), accountId, await sha256(token), cleanText(label, 60) || 'A device', now, now, scope && JSON.stringify(scope));
   return token;
 }
 
@@ -184,8 +200,8 @@ const MISS_LIMIT = 20, MISS_WINDOW = 15 * 60e3;
 async function newCode(env, kind, fields, ttl) {
   for (let i = 0; i < 5; i++) {
     const code = makeCode(CODE_LEN[kind] || 12);
-    const r = await run(env, 'INSERT OR IGNORE INTO codes (code, kind, account_id, space_id, person_id, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-      code, kind, fields.account_id ?? null, fields.space_id ?? null, fields.person_id ?? null, Date.now() + ttl);
+    const r = await run(env, 'INSERT OR IGNORE INTO codes (code, kind, account_id, space_id, person_id, expires_at, scope) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      code, kind, fields.account_id ?? null, fields.space_id ?? null, fields.person_id ?? null, Date.now() + ttl, fields.scope ? JSON.stringify(fields.scope) : null);
     if (r.meta.changes) return code;
   }
   fail(500, 'Could not make a code, try again.');
@@ -353,21 +369,35 @@ async function pushTo(env, d, notice, keys, fetchImpl) {
   return ok;
 }
 
+/** For someone in several spaces, a notice says which one it's from (unless its title already does). */
+async function naming(env, notice) {
+  if (!notice.space_id) return () => notice;
+  const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', notice.space_id);
+  const many = new Set((await all(env, `SELECT account_id FROM people WHERE deleted = 0 AND account_id IN
+    (SELECT account_id FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL) GROUP BY account_id HAVING COUNT(*) > 1`, notice.space_id)).map((r) => r.account_id));
+  return (account) => {
+    if (!s || !many.has(account)) return notice;
+    const named = notice.title.includes(s.name) ? notice.body : [s.name, notice.body].filter(Boolean).join(' · ');
+    return { ...notice, body: named, space: notice.space_id };
+  };
+}
+
 /** Stores a notice for each account and sends each of their devices a push. Never throws. */
 export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = null) {
   try {
     const now = notice.at || Date.now();
     const fresh = [];
+    const wordsFor = await naming(env, notice);
     for (const a of accountIds) {
       const id = notice.id ? `${notice.id}:${a}` : uid();
-      const t = await seal(env, 'notices', notice, a, id);
+      const t = await seal(env, 'notices', wordsFor(a), a, id);
       const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         id, a, notice.space_id ?? null, notice.kind, t.title, t.body, now);
       if (r.meta.changes) fresh.push(a);
     }
     if (!fresh.length) return 0;
-    const devices = (await all(env, `SELECT id, push_endpoint, push_key FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
-      .filter((d) => !d.push_endpoint.startsWith(APNS_PREFIX) || (apnsReady(env) && d.push_key));
+    const devices = (await all(env, `SELECT id, account_id, push_endpoint, push_key, scope FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
+      .filter((d) => (!d.push_endpoint.startsWith(APNS_PREFIX) || (apnsReady(env) && d.push_key)) && inScope(readScope(d.scope), notice.space_id));
     if (!devices.length) return 0;
     const native = (d) => d.push_endpoint.startsWith(APNS_PREFIX);
     // One kind failing (say, a mistyped Apple key) must not stop the other.
@@ -376,7 +406,7 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
       apns: devices.some(native) ? await apnsAuth(env).catch((e) => { console.error(`apns key: ${e?.message}`); return null; }) : null,
     };
     let sent = 0;
-    const pushes = Promise.all(devices.filter((d) => !native(d) || keys.apns).map((d) => pushTo(env, d, notice, keys, fetchImpl)
+    const pushes = Promise.all(devices.filter((d) => !native(d) || keys.apns).map((d) => pushTo(env, d, wordsFor(d.account_id), keys, fetchImpl)
       .then((ok) => { if (ok) sent++; }, (e) => console.error(`push: ${e?.message}`))));
     // With a ctx, the notices are stored before this returns and the pushes finish in the background.
     if (ctx?.waitUntil) { ctx.waitUntil(pushes); return devices.length; }
@@ -394,6 +424,16 @@ async function spaceRoom(env, accountId) {
 const otherAccounts = async (env, spaceId, exceptAccount) =>
   (await all(env, 'SELECT DISTINCT account_id FROM people WHERE space_id = ? AND deleted = 0 AND account_id IS NOT NULL AND account_id != ?', spaceId, exceptAccount))
     .map((r) => r.account_id);
+
+/** When something last happened in a space that this person can see and didn't do: the app marks spaces with news. */
+async function newsAt(env, { id, me }, accountId) {
+  const [edit, note] = await Promise.all([
+    first(env, `SELECT e.at FROM moment_edits e JOIN moments m ON m.id = e.moment_id WHERE e.space_id = ? AND e.person_id != ? AND m.deleted = 0 AND ${VISIBLE}
+      ORDER BY e.rev DESC LIMIT 1`, id, me, me, me),
+    first(env, 'SELECT MAX(created_at) AS at FROM notices WHERE account_id = ? AND space_id = ?', accountId, id),
+  ]);
+  return Math.max(edit?.at || 0, note?.at || 0);
+}
 
 /** Joined people (account and time zone) who can see a moment. */
 const peopleSeeing = (env, m) => all(env, `SELECT p.account_id, p.timezone FROM people p, moments m WHERE p.space_id = ? AND p.deleted = 0
@@ -731,7 +771,7 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false) {
 async function syncSince(env, space, since, me, { device = '', e2eClient = true } = {}) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
-  const s = await first(env, 'SELECT id, name, shape, long_distance, remove_rule, e2e, key_check, e2e_ready, rev, created_at FROM spaces WHERE id = ?', space);
+  const s = await first(env, 'SELECT id, name, shape, family, long_distance, remove_rule, e2e, key_check, e2e_ready, rev, created_at FROM spaces WHERE id = ?', space);
   const [votes, keyRequests, myKey, left] = await Promise.all([
     all(env, 'SELECT voter, want, at FROM privacy_votes WHERE space_id = ? AND at > ? ORDER BY at', space, Date.now() - VOTE_TTL_PRIVACY),
     s.e2e ? all(env, `SELECT id, person_id AS person, label, pub, created_at FROM key_requests WHERE space_id = ? AND status = 'pending'
@@ -772,7 +812,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
   return {
-    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at,
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at,
       e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
     key_requests: keyRequests, my_key: myKey || null,
     removals,
@@ -1034,7 +1074,13 @@ async function api(request, env, ctx, url) {
   if (path === '/api/link/claim' && method === 'POST') {
     const b = await body(request);
     const c = await takeCode(env, 'link', b.code, { ip: clientIp(request) });
-    return json({ account: c.account_id, token: await newDevice(env, c.account_id, b.label) }, 201);
+    // A device already signed in as this person keeps its sign-in and can open what the code's device can.
+    const me = await maybeAuth(request, env);
+    if (me?.accountId === c.account_id) {
+      await widen(env, me, readScope(c.scope));
+      return json({ account: c.account_id, same: true });
+    }
+    return json({ account: c.account_id, token: await newDevice(env, c.account_id, b.label, readScope(c.scope)) }, 201);
   }
   // A sign-in link for someone who already joined and then signed out (or lost their phone): made by anyone in
   // the space, it works once and signs this device in as that person's own account.
@@ -1056,17 +1102,24 @@ async function api(request, env, ctx, url) {
     if (r.status !== 'approved') return json({ status: r.status });
     await run(env, "UPDATE join_requests SET status = 'done' WHERE id = ?", r.id);
     const key = r.wrapped ? { wrapped: r.wrapped, pub: r.pub } : null;
-    if (r.kind === 'rejoin') return json({ status: 'approved', account: r.account_id, token: await newDevice(env, r.account_id, r.label), key });
+    if (r.kind === 'rejoin') {
+      const scope = readScope(r.scope), me = await maybeAuth(request, env);
+      if (me?.accountId === r.account_id) {
+        await widen(env, me, scope);
+        return json({ status: 'approved', account: r.account_id, same: true, space: r.space_id, key });
+      }
+      return json({ status: 'approved', account: r.account_id, token: await newDevice(env, r.account_id, r.label, scope), space: r.space_id, key });
+    }
     return json({ status: 'approved', space: r.space_id, me: r.person_id, key });
   }
   if (seg[0] === 'invites' && seg[1] && seg.length === 2 && method === 'GET') {
     const r = await takeCode(env, 'rejoin', seg[1], { consume: false }).catch(() => null);
     if (r) {
       const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', r.space_id);
-      const p = await first(env, 'SELECT display_name FROM people WHERE id = ? AND deleted = 0', r.person_id);
+      const p = await first(env, 'SELECT display_name, account_id FROM people WHERE id = ? AND deleted = 0', r.person_id);
       const from = await first(env, 'SELECT display_name FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', r.space_id, r.account_id);
       if (!s || !p) fail(404, 'That link has already been used.');
-      return json({ space: s.name, as: p.display_name, from: from?.display_name || 'Someone', rejoin: true });
+      return json({ space: s.name, as: p.display_name, from: from?.display_name || 'Someone', rejoin: true, mine: !!p.account_id && (await maybeAuth(request, env))?.accountId === p.account_id });
     }
     const c = await takeCode(env, 'invite', seg[1], { consume: false, ip: clientIp(request) });
     const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', c.space_id);
@@ -1081,17 +1134,21 @@ async function api(request, env, ctx, url) {
     : undefined);
 
   if (path === '/api/me' && method === 'GET') {
-    const spaces = await all(env, `SELECT s.id, s.name, s.shape, p.id AS me FROM people p JOIN spaces s ON s.id = p.space_id
+    const mine = await all(env, `SELECT s.id, s.name, s.shape, s.family, s.e2e, p.id AS me FROM people p JOIN spaces s ON s.id = p.space_id
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
+    const spaces = await Promise.all(mine.filter((s) => inScope(me.scope, s.id)).map(async (s) => ({ ...s, family: !!s.family, e2e: !!s.e2e, news_at: await newsAt(env, s, me.accountId) })));
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
-    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces });
+    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces, limited: !!me.scope });
   }
   if (path === '/api/me' && method === 'DELETE') {
+    // A device let into some of the spaces can't erase the others, which it isn't shown in full.
+    const mine = await all(env, 'SELECT space_id FROM people WHERE account_id = ? AND deleted = 0', me.accountId);
+    if (mine.some((p) => !inScope(me.scope, p.space_id))) fail(403, "You're in more spaces than this device can open. Delete your data from a device that has them all.");
     await deleteAccount(env, ctx, me.accountId);
     return json({ ok: true });
   }
   if (path === '/api/link' && method === 'POST') {
-    const code = await newCode(env, 'link', { account_id: me.accountId }, LINK_TTL);
+    const code = await newCode(env, 'link', { account_id: me.accountId, scope: me.scope }, LINK_TTL);
     return json({ code, expires_at: Date.now() + LINK_TTL });
   }
   if (path === '/api/devices' && method === 'GET') {
@@ -1118,8 +1175,9 @@ async function api(request, env, ctx, url) {
     return json({ ok: true });
   }
   if (path === '/api/notices' && method === 'GET') {
-    const list = await openAll(env, 'notices', await all(env, 'SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND seen = 0 ORDER BY created_at DESC LIMIT 10', me.accountId), me.accountId);
-    await run(env, 'UPDATE notices SET seen = 1 WHERE account_id = ? AND seen = 0', me.accountId);
+    const only = me.scope ? ` AND space_id IN (${me.scope.map(() => '?').join(',')})` : '', ids = me.scope || [];
+    const list = await openAll(env, 'notices', await all(env, `SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND seen = 0${only} ORDER BY created_at DESC LIMIT 10`, me.accountId, ...ids), me.accountId);
+    await run(env, `UPDATE notices SET seen = 1 WHERE account_id = ? AND seen = 0${only}`, me.accountId, ...ids);
     await run(env, 'DELETE FROM notices WHERE account_id = ? AND created_at < ?', me.accountId, Date.now() - 30 * 86400e3);
     return json(list);
   }
@@ -1133,6 +1191,7 @@ async function api(request, env, ctx, url) {
     if (await first(env, 'SELECT id FROM people WHERE space_id = ? AND account_id = ? AND deleted = 0', c.space_id, me.accountId)) fail(409, 'You are already in this space.');
     await spaceRoom(env, me.accountId);
     await run(env, 'DELETE FROM codes WHERE code = ?', c.code);
+    await widen(env, me, [c.space_id]); // it opens nothing until someone approves and the person is this account's
     if (validTimezone(b.timezone)) await run(env, 'UPDATE people SET timezone = ? WHERE id = ?', b.timezone, p.id);
     const d = await first(env, 'SELECT label FROM devices WHERE id = ?', me.deviceId);
     return json(await askToJoin(env, ctx, c.space_id, p, 'invite', me.accountId, b.label || d?.label, b.pub), 202);
@@ -1150,12 +1209,14 @@ async function api(request, env, ctx, url) {
     const tz = validTimezone(b.me?.timezone) ? b.me.timezone : 'UTC';
     const space = uid(), meId = uid(), now = Date.now();
     const ids = others.map(() => uid());
-    const title = cleanText(b.name, 60) || (shape === 'circle' ? `${name}'s circle` : shape === 'two' ? `${name} & ${others.find((o) => !o.local).name}` : `${name}'s journal`);
+    const family = b.family ? 1 : 0;
+    const title = cleanText(b.name, 60) || (family ? `${name}'s family` : shape === 'circle' ? `${name}'s circle` : shape === 'two' ? `${name} & ${others.find((o) => !o.local).name}` : `${name}'s journal`);
     await env.DB.batch([
-      q(env, 'INSERT INTO spaces (id, name, shape, rev, created_at, created_by) VALUES (?, ?, ?, 1, ?, ?)', space, title, shape, now, meId),
+      q(env, 'INSERT INTO spaces (id, name, shape, family, rev, created_at, created_by) VALUES (?, ?, ?, ?, 1, ?, ?)', space, title, shape, family, now, meId),
       q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', meId, space, name, cleanColor(b.me?.color, COLORS[0]), me.accountId, tz, now),
       ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, now)),
     ]);
+    await widen(env, me, [space]);
     const invites = [];
     for (const [i, id] of ids.entries()) if (!others[i].local) invites.push({ person: id, name: others[i].name, code: await newCode(env, 'invite', { account_id: me.accountId, space_id: space, person_id: id }, INVITE_TTL) });
     return json({ space, me: meId, shape, invite: invites[0]?.code || null, invites }, 201);
@@ -1163,7 +1224,7 @@ async function api(request, env, ctx, url) {
 
   if (seg[0] !== 'spaces' || !seg[1]) fail(404, 'Not found.');
   const space = seg[1];
-  const person = await member(env, me.accountId, space);
+  const person = await member(env, me, space);
   // Writing as a profile on this phone: the header names one; anything else writes as yourself.
   const asId = request.headers.get('x-heartmap-as');
   const actor = asId && asId !== person.id
@@ -1232,6 +1293,8 @@ async function api(request, env, ctx, url) {
   // Leaving: always yours to do.
   if (rest[0] === 'leave' && method === 'POST') {
     if (actor !== person) fail(400, 'Switch back to yourself to leave.');
+    // Nobody else joined: there is no one to keep it for, so the space goes.
+    if (!(await otherAccounts(env, space, me.accountId)).length) { await wipeSpace(env, space); return json({ rev: null, erased: true }); }
     return json({ rev: await removePerson(env, ctx, space, person, 'left', me.accountId) });
   }
   // Removing someone who joined: by the space's rule. A vote (POST) or taking your vote back (DELETE).
@@ -1313,8 +1376,10 @@ async function api(request, env, ctx, url) {
     const rev = await bump(env, space);
     await env.DB.batch([
       // In a private space the approving phone sends the space key wrapped for the new device's public key.
-      q(env, "UPDATE join_requests SET status = 'approved', decided_by = ?, wrapped = ? WHERE id = ?", person.id,
-        r.pub && typeof b.wrapped === 'string' && b.wrapped.length < 2000 ? b.wrapped : null, r.id),
+      // Approved by your own device, the new one can open what that one can; by anyone else, this space only.
+      q(env, "UPDATE join_requests SET status = 'approved', decided_by = ?, wrapped = ?, scope = ? WHERE id = ?", person.id,
+        r.pub && typeof b.wrapped === 'string' && b.wrapped.length < 2000 ? b.wrapped : null,
+        r.account_id === me.accountId ? me.scope && JSON.stringify(me.scope) : JSON.stringify([space]), r.id),
       ...(r.kind === 'invite' ? [q(env, 'UPDATE people SET account_id = ?, rev = ?, updated_at = ? WHERE id = ?', r.account_id, rev, Date.now(), p.id)] : []),
     ]);
     if (r.kind === 'invite') {

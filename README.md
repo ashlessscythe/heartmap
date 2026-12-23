@@ -33,7 +33,11 @@ solo profiles can switch on later without a migration.
   https on 443, host names only (no IPs or local names), each redirect re-checked, 4 hops, 10 MB, 8 s, sniffed image
   type, cached a day, 600 uncached per account per hour), so the other site never sees the phone. The web CSP no
   longer allows outside images.
-- **Setup and pairing**: "Who's in your story?" (just us two, just me, or a circle), then an invite link/code (`#/join/<code>`, 14 days).
+- **Several spaces**: one person can be in up to 10 (a couple, a family, friends), each with its own people, moments and
+  photos. Switch at the top of every tab; start one or join with a code any time from there or from Us. The phone keeps
+  each space's copy (`space:<id>` in IndexedDB) and a live socket per space; notifications name the space and open it.
+  A sign-in link opens only the space of whoever approved it (`devices.scope`), never the person's other spaces.
+- **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple comes with the iPhone shell.
 - **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
@@ -88,6 +92,7 @@ npx wrangler dev                      # http://127.0.0.1:8787
 node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
+node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left
 ```
 The iPhone app (Capacitor, same `public/`) is in `native/`; see `native/README.md`.

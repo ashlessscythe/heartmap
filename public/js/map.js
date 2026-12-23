@@ -47,7 +47,8 @@ function groupPins(list) {
   return [...pins.values()];
 }
 
-export async function showMap(root, { filter, onFilter, onOpen }) {
+export async function showMap(root, opts) {
+  const { filter, onFilter, pill = () => '' } = opts;
   const wrap = $('.mapwrap', root);
   if (!wrap) return;
   const list = filtered(filter);
@@ -61,7 +62,7 @@ export async function showMap(root, { filter, onFilter, onOpen }) {
   $('.map-card', wrap)?.remove();
   wrap.insertAdjacentHTML('beforeend', `<div class="map-chips" role="group" aria-label="Filter">${FILTERS.map(([k, l]) =>
     `<button class="chip dark" data-f="${k}" aria-pressed="${filter === k}">${l}</button>`).join('')}</div>
-    <div class="map-card"><h2>${plural(pins.length, 'place')}, ${plural(list.length, 'moment')}</h2>
+    <div class="map-card">${pill()}<h2>${plural(pins.length, 'place')}, ${plural(list.length, 'moment')}</h2>
       ${top && top[1] > 1 ? `<p class="small muted">Most visited: ${esc(top[0])} · ${top[1]} times</p>` : ''}
       ${unpinned.length ? `<div class="row"><p class="small grow">${plural(unpinned.length, 'moment')} ${unpinned.length === 1 ? 'has' : 'have'} a place but no pin.</p>
         <button class="btn ghost" data-find style="min-height:44px">${finding ? 'Finding…' : 'Find pins'}</button></div>` : ''}
@@ -70,7 +71,7 @@ export async function showMap(root, { filter, onFilter, onOpen }) {
     </div>`);
   wrap.querySelectorAll('[data-f]').forEach((b) => b.onclick = () => onFilter(b.dataset.f));
   const find = $('[data-find]', wrap);
-  if (find) find.onclick = () => findPins(unpinned, () => showMap(root, { filter, onFilter, onOpen }));
+  if (find) find.onclick = () => findPins(unpinned, () => showMap(root, opts));
 
   let ml;
   try { ml = await loadLib(); } catch {
@@ -117,16 +118,19 @@ async function findPins(list, done) {
   if (finding) return;
   if (!S.state.online) return toast('Finding pins needs a connection.');
   finding = true;
+  const space = S.state.spaceId; // stops if another space is opened: the rest can be found next time
   done();
   const cache = new Map();
   let found = 0, missed = 0;
   for (const m of list) {
+    if (S.state.spaceId !== space) break;
     let hit = cache.get(m.place_name);
     if (hit === undefined) {
       try { hit = (await S.api('GET', `/api/geo?q=${encodeURIComponent(m.place_name)}`))[0] || null; } catch { hit = null; }
       cache.set(m.place_name, hit);
       await new Promise((r) => setTimeout(r, 1100));
     }
+    if (S.state.spaceId !== space) break;
     if (hit) { await S.saveMoment({ ...m, lat: hit.lat, lng: hit.lng }); found++; } else missed++;
   }
   finding = false;

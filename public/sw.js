@@ -1,7 +1,7 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v17';
+const VERSION = 'heartmap-v18';
 const SHELL = [
   '/app', '/', '/welcome/go.js', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
   '/js/app.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/zip.js',
@@ -63,11 +63,11 @@ self.addEventListener('push', (e) => {
     if (!Array.isArray(list) || !list.length) list = [{ id: 'hm', kind: 'note', title: 'Heartmap', body: 'Something new in your story.' }];
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const n of list.slice(0, 3)) {
-      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', at: n.created_at, text: n.title });
+      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', at: n.created_at, text: n.title, space: n.space_id });
       await self.registration.showNotification(n.title, {
         body: n.body || '', tag: n.id, // one each: a shared tag would swap the old one out without a sound
         icon: '/icon-192.png', badge: '/icon-192.png',
-        data: { url: n.kind === 'reminder' ? '/app#/calendar' : '/app#/home' }, vibrate: n.kind === 'tap' ? [30, 60, 30, 60, 30] : [40],
+        data: { url: `/app#/${n.space_id ? `in/${n.space_id}/` : ''}${n.kind === 'reminder' ? 'calendar' : 'home'}` }, vibrate: n.kind === 'tap' ? [30, 60, 30, 60, 30] : [40],
       });
     }
   })());

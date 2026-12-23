@@ -303,6 +303,20 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .writer-menu button[aria-checked="true"] { background: var(--pink); }
 .top { position: relative; }
 
+/* several spaces */
+.space-pill { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 40px; padding: 4px 14px; margin-bottom: -4px; border: 2px solid var(--line); border-radius: 22px; background: var(--white); color: var(--ink); font-weight: 800; font-size: 15px; }
+.space-pill .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-pill svg { flex-shrink: 0; }
+.space-pill .news { width: 10px; height: 10px; border-radius: 50%; background: var(--rose); flex-shrink: 0; }
+.space-menu { position: fixed; inset: 0; z-index: 60; background: rgba(30, 20, 28, 0.35); padding: calc(14px + var(--safe-t)) 14px 14px; }
+.space-menu .box { max-width: 420px; max-height: 80dvh; overflow-y: auto; margin: 0 auto; background: var(--cream); border-radius: 26px; box-shadow: var(--shadow); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.space-menu .list, .space-list { gap: 4px; }
+.space-menu .list button, .space-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px; border: none; border-radius: 14px; background: none; color: var(--ink); text-align: left; font-weight: 700; overflow-wrap: anywhere; }
+.space-menu .list button[aria-checked="true"], .space-list button[aria-checked="true"] { background: var(--pink); }
+.space-menu .new, .space-list .new { font-size: 12px; font-weight: 800; padding: 2px 10px; border-radius: 12px; background: var(--rose); color: var(--on-rose); }
+.in-space { display: block; font: 700 13px var(--font-body); color: var(--muted); }
+.tap-burst .from { display: block; font: 700 15px var(--font-body); color: var(--muted); }
+
 /* app lock */
 .lock { position: fixed; inset: 0; z-index: 100; background: var(--cream); display: grid; place-items: center; padding: 24px; }
 .lock-box { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 14px; text-align: center; align-items: stretch; }

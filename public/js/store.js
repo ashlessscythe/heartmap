@@ -29,15 +29,23 @@ async function tx(storeName, mode, fn) {
 }
 export const kvGet = (k) => tx('kv', 'readonly', (s) => s.get(k));
 export const kvSet = (k, v) => tx('kv', 'readwrite', (s) => s.put(v, k));
+const kvDel = (k) => tx('kv', 'readwrite', (s) => s.delete(k));
 const outboxAll = () => tx('outbox', 'readonly', (s) => s.getAll());
 const outboxAdd = (op) => tx('outbox', 'readwrite', (s) => s.add(op));
+const outboxDrop = (space) => tx('outbox', 'readwrite', (s) => { s.openCursor().onsuccess = (e) => { const c = e.target.result; if (c) { if (c.value.space === space) c.delete(); c.continue(); } }; });
 const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 
 // ---------- state ----------
 
+// Someone can be in several spaces. `state` holds the one on screen; the others wait in IndexedDB as they were last
+// seen (kv 'space:<id>') and catch up when opened. Changes, photos and keys all carry their space, so work that is
+// still going when the person switches ends up where it started.
+const blank = () => ({
+  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {},
+  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null,
+});
 export const state = {
-  token: null, account: null, spaceId: null, meId: null, rev: 0,
-  space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {},
+  token: null, account: null, spaces: [], limited: false, spaceId: null, ...blank(),
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
 };
 const listeners = new Set();
@@ -45,13 +53,14 @@ export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn)
 const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
 
 let saveTimer = null;
-function persist() {
+function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
+function persistNow() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const { token, account, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes } = state;
-    kvSet('state', { account, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes }).catch(() => {});
-    if (token) kvSet('token', token).catch(() => {});
-  }, 150);
+  const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, locked } = state;
+  const saved = [kvSet('state', { account, spaces, limited, spaceId })];
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, locked }));
+  if (token) saved.push(kvSet('token', token));
+  return Promise.all(saved).catch(() => {});
 }
 
 /** Everyone in the space now. Someone who left stays in state.people so their moments and comments keep a name. */
@@ -97,6 +106,8 @@ const API = globalThis.HeartmapNative?.api || '';
 const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`);
 
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+/** A change to a private space this device has no key for yet: it waits, and other spaces' changes go ahead. */
+class NoKeyYet extends ApiError { constructor() { super(0, 'This device needs the key for this private space first.'); } }
 export async function api(method, path, body, { raw = false, as = null, headers: extra = {} } = {}) {
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
   const headers = { 'x-heartmap-e2e': '1', ...extra };
@@ -118,15 +129,23 @@ export async function api(method, path, body, { raw = false, as = null, headers:
 export async function init() {
   state.token = await kvGet('token').catch(() => null) || null;
   const saved = await kvGet('state').catch(() => null);
-  if (saved && state.token) Object.assign(state, saved);
+  if (saved && state.token) {
+    // Up to 1.19 the one space was saved in 'state' itself.
+    Object.assign(state, saved.spaceId && !saved.people ? await kvGet(`space:${saved.spaceId}`).catch(() => null) : null, saved);
+    state.meId ??= state.spaces?.find((s) => s.id === state.spaceId)?.me || null;
+    state.hasKey = !!(await spaceKey());
+    if (!state.spaces.length && state.spaceId) state.spaces = [{ id: state.spaceId, me: state.meId, name: state.space?.name || '', e2e: !!state.space?.e2e }];
+  }
   state.pending = (await outboxAll().catch(() => [])).length;
   state.loaded = true;
   addEventListener('online', () => { state.online = true; emit('net'); flush(); sync(); });
   addEventListener('offline', () => { state.online = false; emit('net'); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); if (many()) refreshSpaces(); } });
 }
 
-async function useAccount({ account, token }) {
+async function useAccount({ account, token, same }) {
+  if (same) return; // already signed in as this person; this device can just open more now
+  if (state.account && state.account !== account) await forgetAll();
   state.token = token; state.account = account;
   await kvSet('token', token);
 }
@@ -144,25 +163,108 @@ function deviceLabel() {
   return os;
 }
 
-/** Picks the space this device shows (the newest one the account is in). */
-export async function loadMe() {
+// ---------- several spaces ----------
+
+export const many = () => state.spaces.length > 1;
+export const spaceName = (id) => state.spaces.find((s) => s.id === id)?.name || '';
+
+// When each space was last on screen, by the server's clock: something newer in it is news.
+const seenKey = (id) => `heartmap-seen:${id}`;
+function markSeen(id = state.spaceId) {
+  const s = state.spaces.find((x) => x.id === id);
+  if (s?.news_at && document.visibilityState === 'visible') localStorage.setItem(seenKey(id), String(s.news_at));
+}
+/** Something happened in this space that hasn't been on this screen yet. */
+export const hasNews = (id) => id !== state.spaceId && (state.spaces.find((s) => s.id === id)?.news_at || 0) > (Number(localStorage.getItem(seenKey(id))) || 0);
+export const anyNews = () => state.spaces.some((s) => hasNews(s.id));
+
+// Answers can come back out of order: an older one must not undo a newer one (and forget a space just joined).
+let asked = 0, taken = 0;
+async function fetchMe() {
+  const n = ++asked, token = state.token;
   const r = await api('GET', '/api/me');
+  if (n > taken && token === state.token) { taken = n; takeMe(r); }
+  return r;
+}
+function takeMe(r) {
+  // A space seen here for the first time starts as read: only what comes after counts as news.
+  const known = new Set(state.spaces.map((s) => s.id));
   state.account = r.account;
   state.push = r.push;
   state.apns = !!r.apns;
-  const s = r.spaces.at(-1);
-  if (!s) { state.spaceId = null; persist(); return r; }
-  if (s.id !== state.spaceId) Object.assign(state, { spaceId: s.id, meId: s.me, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
+  state.limited = !!r.limited;
+  for (const s of r.spaces) if (!known.has(s.id)) {
+    if (!localStorage.getItem(seenKey(s.id))) localStorage.setItem(seenKey(s.id), String(s.news_at || 1));
+    if (!tapsAt(s.id)) localStorage.setItem(`${TAPS_AT}:${s.id}`, String(s.news_at || 1));
+  }
+  const gone = state.spaces.filter((s) => !r.spaces.some((x) => x.id === s.id));
+  state.spaces = r.spaces;
+  for (const s of gone) if (s.id !== state.spaceId) forgetSpace(s.id);
+  markSeen();
+}
+/** Looks again at which spaces there are and which have news, without touching the one on screen. */
+let refreshing = null;
+export function refreshSpaces() {
+  refreshing ??= (async () => {
+    try {
+      const r = await fetchMe();
+      persist();
+      if (state.spaceId && !r.spaces.some((s) => s.id === state.spaceId)) sync(); // finds out it's gone, and says so
+      connectLive();
+      emit('spaces');
+    } catch { /* next time */ } finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+let newsTimer = null;
+const newsSoon = () => { clearTimeout(newsTimer); newsTimer = setTimeout(refreshSpaces, 1200); };
+
+/** Puts another space on screen: its copy from this device at once, then what changed since. */
+let opening = 0;
+export async function switchSpace(id) {
+  if (id === state.spaceId) return true;
+  const s = state.spaces.find((x) => x.id === id);
+  if (!s) return false;
+  const turn = ++opening;
+  if (state.spaceId) await persistNow();
+  const [saved, key] = await Promise.all([kvGet(`space:${id}`).catch(() => null), spaceKey(id)]);
+  if (turn !== opening) return false; // another switch was asked for meanwhile
+  // Everything is replaced, never emptied in place: work still going on the last space keeps its own objects.
+  Object.assign(state, blank(), saved, { spaceId: id, meId: s.me, hasKey: !!key });
+  state.space ??= { id, name: s.name, e2e: s.e2e };
+  syncing = null; syncAgain = false;
+  markSeen();
+  persist();
+  emit('switched');
+  emit('change');
+  connectLive();
+  sync();
+  fetchTaps();
+  return true;
+}
+
+/** Asks the server who this is and which spaces they're in, and opens one: `prefer` if given (just made or joined),
+ *  else the one this device had open, else the newest. */
+export async function loadMe(prefer = null) {
+  const r = await fetchMe();
+  const has = (id) => id && r.spaces.some((s) => s.id === id);
+  const id = has(prefer) ? prefer : has(state.spaceId) ? state.spaceId : r.spaces.at(-1)?.id || null;
+  if (!id) { if (state.spaceId) await forgetSpace(state.spaceId); persist(); return r; }
+  if (id !== state.spaceId) {
+    const last = state.spaceId;
+    if (last && !has(last)) await forgetSpace(last);
+    await switchSpace(id);
+  }
   persist();
   await sync();
   connectLive();
   return r;
 }
 
-export async function createSpace({ myName, names, local = [] }) {
+export async function createSpace({ myName, names, local = [], title = null, family = false }) {
   await newAccount();
-  const r = await api('POST', '/api/spaces', { me: { name: myName, timezone: timezone() }, others: [...names.map((name) => ({ name })), ...local.map((name) => ({ name, local: true }))] });
-  await loadMe();
+  const r = await api('POST', '/api/spaces', { name: title || undefined, family, me: { name: myName, timezone: timezone() }, others: [...names.map((name) => ({ name })), ...local.map((name) => ({ name, local: true }))] });
+  await loadMe(r.space);
   return r;
 }
 /** A sign-back-in link asks to sign this device in as that person. Someone in the space approves it first. */
@@ -176,8 +278,11 @@ const PENDING = 'heartmap-pending';
 function savePending(p) { localStorage.setItem(PENDING, JSON.stringify(p)); return p; }
 export function pending() { try { const p = JSON.parse(localStorage.getItem(PENDING)); return p && p.expires_at > Date.now() ? p : null; } catch { return null; } }
 export const dropPending = () => localStorage.removeItem(PENDING);
-/** Asks once whether the request was approved. Returns 'pending', 'approved' (and signs in), 'denied' or 'expired'. */
-export async function checkPending() {
+/** The space the last approved request let this device into. */
+export let approved = null;
+/** Asks once whether the request was approved. Returns 'pending', 'approved' (and signs in), 'denied' or 'expired'.
+ *  With `open`, the new space is put on screen. */
+export async function checkPending(open = true) {
   const p = pending();
   if (!p) return 'expired';
   const r = await api('GET', `/api/requests/${p.request}`, undefined, { headers: { 'x-heartmap-secret': p.secret } });
@@ -188,24 +293,24 @@ export async function checkPending() {
   if (r.key?.wrapped) {
     const d = await deviceKeys();
     if (d.pub === r.key.pub) pendingKey = await E.unwrap(r.key.wrapped, d.privateKey, d.pub).catch(() => null);
+    if (pendingKey) await kvSet('e2e-offer', pendingKey).catch(() => {});
   }
-  if (p.kind === 'rejoin') {
-    Object.assign(state, { spaceId: null, meId: null, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
-    await useAccount(r);
-  }
-  await loadMe();
+  if (p.kind === 'rejoin') await useAccount(r);
+  // Someone already using Heartmap here isn't pulled away from what they're doing: the new space waits in the list.
+  if (state.spaceId && !open) await refreshSpaces(); else await loadMe(r.space);
+  approved = r.space || null;
   return 'approved';
 }
 export async function answerRequest(id, approve) {
-  const req = requests().find((x) => x.id === id);
+  const req = requests().find((x) => x.id === id), space = state.spaceId;
   let wrapped;
   if (approve && req?.pub) {
     // The number shown is worked out here from the device's key, so a key swapped on the way would not match.
     if (await E.pubCheck(req.pub) !== String(req.check)) throw new Error('The numbers don\u2019t match. Don\u2019t let this device in.');
-    const key = isPrivate() ? await spaceKey() : null;
+    const key = isPrivate() ? await spaceKey(space) : null;
     if (key) wrapped = await E.wrapFor(key, req.pub);
   }
-  await api('POST', `/api/spaces/${state.spaceId}/requests/${id}`, { approve, wrapped });
+  await api('POST', `/api/spaces/${space}/requests/${id}`, { approve, wrapped });
   await sync();
 }
 /** Marks photos to hide (or show) when presenting, for everyone in the space. */
@@ -217,11 +322,11 @@ export async function markDiscreet(ids, on) {
 }
 export const requests = () => (state.requests || []).filter((r) => r.expires_at > Date.now());
 export const peekInvite = (code) => api('GET', `/api/invites/${encodeURIComponent(code)}`);
-export async function acceptInvite(code) {
+export async function acceptInvite(code, spaceTitle = '') {
   await newAccount();
   const d = await deviceKeys();
   const r = await api('POST', `/api/invites/${encodeURIComponent(code)}/accept`, { timezone: timezone(), label: deviceLabel(), pub: d.pub });
-  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite' });
+  return savePending({ ...r, check: await E.pubCheck(d.pub), kind: 'invite', title: spaceTitle });
 }
 
 // ---------- sync ----------
@@ -231,25 +336,33 @@ export function sync() {
   if (!state.spaceId || !state.token) return Promise.resolve();
   // A change that lands while a sync is in flight may be newer than what that sync asked for: go once more after it.
   if (syncing) { syncAgain = true; return syncing; }
-  syncing = (async () => {
+  const space = state.spaceId;
+  const left = () => state.spaceId !== space; // switched to another space meanwhile: this answer isn't for the screen
+  const mine = (async () => {
     state.syncing = true; emit('net');
     try {
       const outbox = await outboxAll();
       const pendingIds = new Set(outbox.map((o) => o.id));
       // A new photo order not sent yet stays on screen over what the server still has.
       const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
-      let r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=${state.rev}`);
-      const key = await keyFor(r);
+      let r = await api('GET', `/api/spaces/${space}/sync?since=${state.rev}`);
+      if (left()) return;
+      const key = await keyFor(r, space);
+      if (left()) return;
       // The key just arrived: what came before it was kept locked, so start over.
-      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${state.spaceId}/sync?since=0`); }
+      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?since=0`); }
       const locked = await openIncoming(r, key);
+      const keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
+      if (left()) return;
       state.locked = locked || (state.rev !== 0 && state.locked);
       state.hasKey = !!key;
-      state.keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
+      state.keyRequests = keyRequests;
       if (key || !r.space.e2e) state.keyRequest = null;
       if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; state.notes = {}; }
       state.edits ??= {}; state.comments ??= {}; state.notes ??= {};
       state.space = r.space;
+      const listed = state.spaces.find((s) => s.id === space);
+      if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e });
       state.removals = r.removals || [];
       state.requests = r.requests || [];
       for (const p of r.people) state.people[p.id] = p;
@@ -263,19 +376,22 @@ export function sync() {
       emit('change');
       convertSoon();
     } catch (e) {
-      if (e.status === 403) { dropSpace(); emit('removed'); loadMe().catch(() => {}); }
+      if (e.status === 403) { const name = spaceName(space); await dropSpace(space); emit('removed', name); }
     } finally {
-      state.syncing = false; syncing = null; emit('net');
-      if (syncAgain) { syncAgain = false; sync(); }
+      if (syncing === mine) {
+        state.syncing = false; syncing = null; emit('net');
+        if (syncAgain) { syncAgain = false; sync(); }
+      }
     }
   })();
-  return syncing;
+  syncing = mine;
+  return mine;
 }
 
 // ---------- outbox: every change is saved here first, then sent ----------
 
 async function queue(op) {
-  op.as = actingId();
+  op.as ??= actingId();
   await outboxAdd(op);
   state.pending++;
   persist();
@@ -287,16 +403,21 @@ let flushing = null;
 export function flush() {
   if (!state.token || !state.spaceId) return Promise.resolve();
   flushing ??= (async () => {
+    const waiting = new Set(); // private spaces whose key isn't here yet
     try {
       for (const op of await outboxAll()) {
+        if (waiting.has(op.space)) continue;
         try {
           // 409: the space may have just turned private (or back): learn that and try once more.
-          await send(op).catch(async (e) => { if (e.status !== 409) throw e; await sync(); return send(op); });
+          await send(op).catch(async (e) => { if (e.status !== 409) throw e; await (op.space === state.spaceId ? sync() : refreshSpaces()); return send(op); });
         } catch (e) {
+          if (e instanceof NoKeyYet) { waiting.add(op.space); continue; }
           if (e.status === 0 || e.status >= 500 || e.status === 429) break; // offline or busy: try again later
           emit('error', `Couldn't save a change: ${e.message}`);
-          if (op.type === 'photoOrder') state.rev = 0;
-          if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment' || op.type === 'note') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes' }[op.type]][op.id]; state.rev = 0; }
+          // For a space that isn't on screen, its saved copy is fetched afresh when it's opened.
+          if (op.space !== state.spaceId) await kvDel(`space:${op.space}`).catch(() => {});
+          else if (op.type === 'photoOrder') state.rev = 0;
+          else if (op.type === 'moment' || op.type === 'photo' || op.type === 'comment' || op.type === 'note') { delete state[{ moment: 'moments', photo: 'photos', comment: 'comments', note: 'notes' }[op.type]][op.id]; state.rev = 0; }
         }
         await outboxDel(op.seq);
         state.pending = Math.max(0, state.pending - 1);
@@ -334,8 +455,8 @@ async function send(op) {
     const r = await api('POST', `${base}/photos`, f, o);
     const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
     if (cache) {
-      await cache.put(API + photoKey(op.id, 'f'), new Response(op.full)).catch(() => {});
-      await cache.put(API + photoKey(op.id, 't'), new Response(op.thumb)).catch(() => {});
+      await cache.put(API + photoKey(op.id, 'f', op.space), new Response(op.full)).catch(() => {});
+      await cache.put(API + photoKey(op.id, 't', op.space), new Response(op.thumb)).catch(() => {});
     }
     return r;
   }
@@ -380,19 +501,19 @@ export async function deleteNote(id) {
   if (state.notes[id]) state.notes[id].deleted = true;
   await queue({ type: 'deleteNote', space: state.spaceId, id });
 }
-export async function addPhoto(momentId, file, id = uid()) {
+export async function addPhoto(momentId, file, id = uid(), { space = state.spaceId, as = actingId() } = {}) {
   const s = await shrinkPhoto(file);
-  state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
+  if (space === state.spaceId) state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
   localBlobs.set(id + 't', URL.createObjectURL(s.thumb));
   localBlobs.set(id + 'f', URL.createObjectURL(s.full));
-  await queue({ type: 'photo', space: state.spaceId, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+  await queue({ type: 'photo', space, as, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
   return id;
 }
 /** Puts a moment's photos in this order (ids, first = cover), here at once and for everyone once it's sent. */
-export async function orderPhotos(momentId, ids) {
-  ids.forEach((id, i) => { if (state.photos[id]) state.photos[id].pos = i; });
-  for (const p of Object.values(state.photos)) if (p.moment_id === momentId && !ids.includes(p.id)) delete p.pos;
-  await queue({ type: 'photoOrder', space: state.spaceId, id: `order-${momentId}`, body: { moment_id: momentId, ids } });
+export async function orderPhotos(momentId, ids, { space = state.spaceId, as = actingId() } = {}) {
+  if (space === state.spaceId) ids.forEach((id, i) => { if (state.photos[id]) state.photos[id].pos = i; });
+  if (space === state.spaceId) for (const p of Object.values(state.photos)) if (p.moment_id === momentId && !ids.includes(p.id)) delete p.pos;
+  await queue({ type: 'photoOrder', space, as, id: `order-${momentId}`, body: { moment_id: momentId, ids } });
 }
 export async function deletePhoto(id) {
   if (state.photos[id]) state.photos[id].deleted = true;
@@ -402,23 +523,23 @@ export async function deletePhoto(id) {
 // ---------- photos on screen ----------
 
 const localBlobs = new Map();
-const photoKey = (id, size) => `/api/spaces/${state.spaceId}/photos/${id}${size === 'link' ? '/link' : size === 't' ? '?size=t' : ''}`;
+const photoKey = (id, size, space = state.spaceId) => `/api/spaces/${space}/photos/${id}${size === 'link' ? '/link' : size === 't' ? '?size=t' : ''}`;
 const inflight = new Map();
 /** An URL an <img> can show: a blob from this phone, or the photo fetched once and cached. A photo that is a link to
  *  another site is fetched through Heartmap's server (same for every size), so that site never sees this device. */
 export function photoUrl(p, size = 't') {
   if (p.url) size = 'link';
-  const k = p.id + size;
+  const k = p.id + size, space = state.spaceId;
   if (localBlobs.has(k)) return Promise.resolve(localBlobs.get(k));
   if (inflight.has(k)) return inflight.get(k);
   const job = (async () => {
     const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
-    let res = cache && await cache.match(API + photoKey(p.id, size)).catch(() => null);
+    let res = cache && await cache.match(API + photoKey(p.id, size, space)).catch(() => null);
     if (!res) {
-      res = await api('GET', photoKey(p.id, size), undefined, { raw: true });
-      if (cache) await cache.put(API + photoKey(p.id, size), res.clone()).catch(() => {});
+      res = await api('GET', photoKey(p.id, size, space), undefined, { raw: true });
+      if (cache) await cache.put(API + photoKey(p.id, size, space), res.clone()).catch(() => {});
     }
-    const bytes = await E.openBytes(await spaceKey(), await res.arrayBuffer());
+    const bytes = await E.openBytes(await spaceKey(space), await res.arrayBuffer());
     const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
     localBlobs.set(k, url);
     return url;
@@ -434,63 +555,108 @@ export function photoUrl(p, size = 't') {
 
 // ---------- live ----------
 
-let ws = null, wsTimer = null, wsBackoff = 1000, pingTimer = null;
+// One socket per space, so a heart from another space still arrives while this one is open.
+const sockets = new Map(); // space id -> { ws, timer, backoff, ping }
+function closeLive(id) {
+  const c = sockets.get(id);
+  if (!c) return;
+  sockets.delete(id);
+  clearTimeout(c.timer); clearInterval(c.ping);
+  try { c.ws?.close(); } catch { /* closed */ }
+}
+const closeAll = () => { for (const id of [...sockets.keys()]) closeLive(id); };
 export function connectLive() {
-  if (!state.spaceId || !state.token || (ws && ws.readyState <= 1)) return;
-  clearTimeout(wsTimer);
+  if (!state.spaceId || !state.token) return;
+  const ids = new Set([state.spaceId, ...state.spaces.map((s) => s.id)]);
+  for (const id of [...sockets.keys()]) if (!ids.has(id)) closeLive(id);
+  for (const id of ids) connectOne(id);
+}
+function connectOne(id) {
+  const c = sockets.get(id) || { ws: null, timer: null, backoff: 1000, ping: null };
+  if (c.ws && c.ws.readyState <= 1) return;
+  sockets.set(id, c);
+  clearTimeout(c.timer);
+  let ws;
   try {
-    ws = new WebSocket(`${wsBase()}/api/spaces/${state.spaceId}/live`, ['heartmap', state.token]);
+    ws = new WebSocket(`${wsBase()}/api/spaces/${id}/live`, ['heartmap', state.token]);
   } catch { return; }
-  ws.onopen = () => { wsBackoff = 1000; clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send('ping'), 25e3); sync(); fetchTaps(); };
+  c.ws = ws;
+  const here = () => id === state.spaceId;
+  ws.onopen = () => {
+    c.backoff = 1000;
+    clearInterval(c.ping); c.ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25e3);
+    if (here()) { sync(); fetchTaps(); } else newsSoon();
+  };
   ws.onmessage = (e) => {
     if (e.data === 'pong') return;
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
-    if (msg.type === 'changed' && msg.rev > state.rev) sync();
-    if (msg.type === 'tap') { sawTap(msg.at); emit('tap', msg); }
+    if (msg.type === 'changed') { if (!here()) newsSoon(); else { if (msg.rev > state.rev) sync(); if (many()) newsSoon(); } }
+    if (msg.type === 'tap') { if (here()) sawTap(id, msg.at); else newsSoon(); emit('tap', { ...msg, space: id }); }
   };
   ws.onclose = () => {
-    clearInterval(pingTimer);
-    ws = null;
-    if (document.visibilityState !== 'visible') return;
-    wsTimer = setTimeout(connectLive, wsBackoff);
-    wsBackoff = Math.min(wsBackoff * 2, 60e3);
+    clearInterval(c.ping);
+    if (c.ws === ws) c.ws = null;
+    if (sockets.get(id) !== c || document.visibilityState !== 'visible') return;
+    c.timer = setTimeout(() => { if (sockets.get(id) === c && state.token) connectOne(id); }, c.backoff);
+    c.backoff = Math.min(c.backoff * 2, 60e3);
   };
 }
 
 // Taps that arrive while the app is closed or asleep have no socket to come in on: fetch the ones since the last
-// one this device showed. TAPS_AT is the server's clock, kept per device.
+// one this device showed. TAPS_AT is the server's clock, kept per device and space (up to 1.19, per device).
 const TAPS_AT = 'heartmap-taps-at';
-function sawTap(at) { if (at > (Number(localStorage.getItem(TAPS_AT)) || 0)) localStorage.setItem(TAPS_AT, String(at)); }
-let fetchingTaps = false;
+const tapsAt = (space) => localStorage.getItem(`${TAPS_AT}:${space}`) || localStorage.getItem(TAPS_AT);
+function sawTap(space, at) { if (at > (Number(tapsAt(space)) || 0)) localStorage.setItem(`${TAPS_AT}:${space}`, String(at)); }
+const fetchingTaps = new Set();
 async function fetchTaps() {
-  if (fetchingTaps || !state.spaceId || !state.token) return;
-  fetchingTaps = true;
+  const space = state.spaceId;
+  if (!space || !state.token || fetchingTaps.has(space)) return;
+  fetchingTaps.add(space);
   try {
-    const since = localStorage.getItem(TAPS_AT);
-    const r = await api('GET', `/api/spaces/${state.spaceId}/taps${since ? `?since=${since}` : ''}`);
-    sawTap(since ? r.taps[0]?.at : r.now);
-    if (r.taps.length) emit('missed', r.taps);
-  } catch { /* next time */ } finally { fetchingTaps = false; }
+    const since = tapsAt(space);
+    const r = await api('GET', `/api/spaces/${space}/taps${since ? `?since=${since}` : ''}`);
+    sawTap(space, since ? r.taps[0]?.at : r.now);
+    if (r.taps.length) emit('missed', r.taps.map((t) => ({ ...t, space })));
+  } catch { /* next time */ } finally { fetchingTaps.delete(space); }
 }
-const clearTaps = () => { for (const k of ['heartmap-missed', TAPS_AT, 'heartmap-push-asked']) localStorage.removeItem(k); };
+const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:')) localStorage.removeItem(k); };
 
 let signingOut = false;
-/** Forgets this space on this device: its copy, unsent changes and cached photos. */
-function dropSpace() {
-  localStorage.removeItem('heartmap-missed');
-  forgetKey(state.spaceId);
-  Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, pending: 0 });
-  tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
-  globalThis.caches?.delete('heartmap-photos').catch(() => {});
+/** Forgets a space on this device: its copy, key, unsent changes and cached photos. */
+async function forgetSpace(id) {
+  closeLive(id);
+  for (const k of [seenKey(id), `${TAPS_AT}:${id}`, `heartmap-as:${id}`]) localStorage.removeItem(k);
+  state.spaces = state.spaces.filter((s) => s.id !== id);
+  if (state.spaceId === id) { Object.assign(state, blank(), { spaceId: null }); syncing = null; syncAgain = false; clearTimeout(saveTimer); }
+  emit('forgot', id);
+  await forgetKey(id);
+  await kvDel(`space:${id}`).catch(() => {});
+  await outboxDrop(id).catch(() => {});
+  state.pending = (await outboxAll().catch(() => [])).length;
+  const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
+  if (cache) for (const req of await cache.keys().catch(() => [])) if (req.url.includes(`/api/spaces/${id}/`)) await cache.delete(req).catch(() => {});
   persist();
-  emit('change');
 }
-/** Leaves the space for good. Your moments and comments stay with the others. */
+/** Forgets a space and, if it was on screen, opens another one the person is in. */
+async function dropSpace(id) {
+  const shown = state.spaceId === id;
+  await forgetSpace(id);
+  if (shown && !state.spaceId && state.spaces.length) await switchSpace(state.spaces.at(-1).id);
+  emit('change');
+  await loadMe().catch(() => {});
+}
+/** Everything about the account this device was signed in to. */
+async function forgetAll() {
+  for (const id of new Set([state.spaceId, ...state.spaces.map((s) => s.id)])) if (id) await forgetSpace(id);
+  await tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
+  state.pending = 0;
+}
+/** Leaves the space on screen for good. Your moments and comments stay with the others; if nobody else joined it,
+ *  it is erased. */
 export async function leaveSpace() {
-  await api('POST', `/api/spaces/${state.spaceId}/leave`);
-  ws?.close();
-  dropSpace();
-  await loadMe();
+  const id = state.spaceId;
+  await api('POST', `/api/spaces/${id}/leave`);
+  await dropSpace(id);
 }
 /** A vote to remove someone (or, with undo, taking it back). Returns {removed, votes, needed}. */
 export async function voteRemove(id, undo = false) {
@@ -503,10 +669,10 @@ export const removals = () => (state.removals || []).filter((r) => state.people[
 /** Deletes this person's account and data on the server, then clears this device. */
 export async function deleteMyData() {
   await api('DELETE', '/api/me');
-  await forgetKey(state.spaceId);
+  await forgetAll();
   signingOut = false;
   state.token = null;
-  ws?.close();
+  closeAll(); clearTimeout(saveTimer);
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
@@ -518,9 +684,9 @@ export async function signOutHere() {
   if (signingOut) return;
   signingOut = true;
   try { await api('DELETE', '/api/devices/this'); } catch { /* signed out anyway */ }
-  await forgetKey(state.spaceId);
+  await forgetAll();
   state.token = null;
-  ws?.close();
+  closeAll(); clearTimeout(saveTimer);
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
@@ -569,18 +735,23 @@ export const isPrivate = () => !!state.space?.e2e;
 export const canRead = () => !isPrivate() || !!state.hasKey;
 
 /** The space key for a sync result: the one kept here, or one handed over that matches the space's key check. */
-async function keyFor(r) {
-  let key = await spaceKey();
+async function keyFor(r, space) {
+  let key = await spaceKey(space);
   const check = r.space?.key_check;
   if (key || !check) return key;
   const found = [];
+  pendingKey ??= await kvGet('e2e-offer').catch(() => null) || null;
   if (pendingKey) found.push(pendingKey);
   if (r.my_key?.wrapped) {
     const d = await deviceKeys();
     if (d.pub === r.my_key.pub) found.push(await E.unwrap(r.my_key.wrapped, d.privateKey, d.pub).catch(() => null));
   }
   for (const k of found) {
-    if (k && await E.keyCheck(k) === check) { await saveKey(state.spaceId, k); pendingKey = null; return k; }
+    if (k && await E.keyCheck(k) === check) {
+      await saveKey(space, k);
+      if (k === pendingKey) { pendingKey = null; await kvDel('e2e-offer').catch(() => {}); }
+      return k;
+    }
   }
   return null;
 }
@@ -621,9 +792,10 @@ async function openIncoming(r, key) {
 
 /** A change about to be sent, sealed if the space is private. Without the key it waits in the outbox. */
 async function sealOut(op) {
-  if (!isPrivate() || !['moment', 'comment', 'note', 'photo'].includes(op.type)) return op;
-  const key = await spaceKey();
-  if (!key) throw new ApiError(0, 'This device needs the key for this private space first.');
+  const e2e = op.space === state.spaceId && state.space ? isPrivate() : !!state.spaces.find((s) => s.id === op.space)?.e2e;
+  if (!e2e || !['moment', 'comment', 'note', 'photo'].includes(op.type)) return op;
+  const key = await spaceKey(op.space);
+  if (!key) throw new NoKeyYet();
   if (op.type === 'photo') {
     const seal = async (b) => new Blob([await E.sealBytes(key, await b.arrayBuffer())], { type: 'application/octet-stream' });
     return { ...op, full: await seal(op.full), thumb: await seal(op.thumb) };
@@ -636,12 +808,12 @@ export async function votePrivacy(want) { await api('POST', `/api/spaces/${state
 export async function declinePrivacy() { await api('DELETE', `/api/spaces/${state.spaceId}/privacy`); await sync(); }
 /** Once everyone agreed: makes the key here, then turns Private on. Returns the recovery key to show. */
 export async function startPrivate() {
-  const key = await E.newSpaceKey();
-  await saveKey(state.spaceId, key); // kept first, so the key can't be lost between the server saying yes and here
+  const space = state.spaceId, key = await E.newSpaceKey();
+  await saveKey(space, key); // kept first, so the key can't be lost between the server saying yes and here
   try {
-    await api('POST', `/api/spaces/${state.spaceId}/privacy/start`, { key_check: await E.keyCheck(key) });
+    await api('POST', `/api/spaces/${space}/privacy/start`, { key_check: await E.keyCheck(key) });
   } catch (e) {
-    await forgetKey(state.spaceId);
+    await forgetKey(space);
     throw e;
   }
   await sync();
@@ -650,34 +822,38 @@ export async function startPrivate() {
 export async function stopPrivate() { await api('POST', `/api/spaces/${state.spaceId}/privacy/stop`); await sync(); }
 export async function recoveryKey() { const k = await spaceKey(); return k ? E.recoveryCode(k) : null; }
 export async function useRecoveryKey(code) {
+  const space = state.spaceId, check = state.space?.key_check;
   const k = await E.fromRecoveryCode(code);
-  if (await E.keyCheck(k) !== state.space?.key_check) throw new Error('That recovery key isn\u2019t for this space.');
-  await saveKey(state.spaceId, k);
-  state.rev = 0;
+  if (await E.keyCheck(k) !== check) throw new Error('That recovery key isn\u2019t for this space.');
+  await saveKey(space, k);
+  if (space === state.spaceId) state.rev = 0;
   await sync();
 }
 /** Asks the other devices in the space for the key. Returns { id, check }: the 6-digit number to compare. */
 export async function askForKey() {
-  const d = await deviceKeys();
-  const r = await api('POST', `/api/spaces/${state.spaceId}/privacy/keys`, { pub: d.pub });
-  state.keyRequest = { id: r.id, check: await E.pubCheck(d.pub, 6) };
+  const space = state.spaceId, d = await deviceKeys();
+  const r = await api('POST', `/api/spaces/${space}/privacy/keys`, { pub: d.pub });
+  const asked = { id: r.id, check: await E.pubCheck(d.pub, 6) };
+  if (space !== state.spaceId) return asked;
+  state.keyRequest = asked;
   emit('change');
   await sync();
   return state.keyRequest;
 }
 export const keyRequests = () => state.keyRequests || [];
 export async function answerKeyRequest(id, approve) {
-  const k = keyRequests().find((x) => x.id === id);
-  const key = await spaceKey();
+  const k = keyRequests().find((x) => x.id === id), space = state.spaceId;
+  const key = await spaceKey(space);
   if (approve && (!k || !key)) throw new Error('This device can\u2019t hand over the key.');
-  await api('POST', `/api/spaces/${state.spaceId}/privacy/keys/${id}`, approve ? { wrapped: await E.wrapFor(key, k.pub) } : { deny: true });
+  await api('POST', `/api/spaces/${space}/privacy/keys/${id}`, approve ? { wrapped: await E.wrapFor(key, k.pub) } : { deny: true });
   await sync();
 }
 
 /** The export file, with a private space's text opened here first. */
 export async function exportFile() {
-  const file = await api('GET', `/api/spaces/${state.spaceId}/export`);
-  const key = await spaceKey();
+  const space = state.spaceId;
+  const file = await api('GET', `/api/spaces/${space}/export`);
+  const key = await spaceKey(space);
   if (!key) return file;
   const open = async (kind, v) => (E.isE2E(v) ? E.openRow(key, kind, { [E.PACKED[kind][0]]: v }) : null);
   for (const m of file.moments || []) {
@@ -703,11 +879,11 @@ export async function exportFile() {
 let converting = null, convertTimer = null, convertFailed = 0;
 function convertSoon() { clearTimeout(convertTimer); convertTimer = setTimeout(() => convert().catch(() => {}), 800); }
 async function convert() {
-  if (converting || !state.space?.unconverted || state.pending || !state.online || Date.now() - convertFailed < 60e3) return;
-  const on = isPrivate();
-  const key = await spaceKey();
-  if (!key) return;
-  const space = state.spaceId, base = `/api/spaces/${space}`;
+  if (converting || !state.space?.unconverted || !state.online || Date.now() - convertFailed < 60e3) return;
+  const on = isPrivate(), space = state.spaceId;
+  const key = await spaceKey(space);
+  if (!key || (await outboxAll()).some((o) => o.space === space) || state.spaceId !== space || converting) return;
+  const base = `/api/spaces/${space}`;
   const todo = (row) => row && !row.deleted && !row.locked && !row.pending && !!row.e2e !== on;
   const out = (kind, body) => (on ? E.sealRow(key, kind, body) : body);
   let n = 0;
@@ -729,7 +905,7 @@ async function convert() {
     }
     for (const p of Object.values(state.photos).filter((p) => p.stored && todo(p))) {
       if (n++ >= 40 || state.spaceId !== space) return;
-      const get = async (size) => E.openBytes(key, await (await api('GET', photoKey(p.id, size), undefined, { raw: true })).arrayBuffer());
+      const get = async (size) => E.openBytes(key, await (await api('GET', photoKey(p.id, size, space), undefined, { raw: true })).arrayBuffer());
       const [full, thumb] = await Promise.all([get('f'), get('t')]);
       const blob = async (b) => (on ? new Blob([await E.sealBytes(key, b)], { type: 'application/octet-stream' }) : new Blob([b], { type: 'image/jpeg' }));
       const f = new FormData();

@@ -25,7 +25,7 @@ const store = (p, fn, arg) => p.evaluate(async ([src, a]) => { const S = await i
 const syncBoth = async () => { for (const p of [A, B]) await store(p, (S) => S.sync()); };
 
 await A.goto(`${BASE}/app`);
-await A.getByText("Who's in your story?").waitFor();
+await A.getByText("Who is this for?").waitFor();
 await A.fill('input[name=me]', 'Yael');
 await A.fill('input[name=other]', 'Riley');
 await A.click('text=Start our story');

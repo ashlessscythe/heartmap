@@ -66,7 +66,7 @@ const zipPath = join(OUT, 'tmp', 'demo.zip');
 execFileSync('python3', ['-c', 'import zipfile,sys,os\nz=zipfile.ZipFile(sys.argv[1],"w")\nfor f in os.listdir(sys.argv[2]): z.write(os.path.join(sys.argv[2],f),f)\nz.close()', zipPath, zipDir]);
 
 // ---- Maya sets up, Jordan joins ----
-await A.getByText("Who's in your story?").waitFor();
+await A.getByText("Who is this for?").waitFor();
 await A.fill('input[name=me]', 'Maya');
 await A.fill('input[name=other]', 'Jordan');
 await A.click('text=Start our story');
@@ -189,7 +189,7 @@ const ctxC = await browser.newContext({ ...phone, timezoneId: 'America/Denver' }
 const C = await ctxC.newPage();
 C.on('pageerror', (e) => errors.push(`C: ${e.message}`));
 await C.goto(`${BASE}/app`);
-await C.getByText("Who's in your story?").waitFor();
+await C.getByText("Who is this for?").waitFor();
 await C.click('[data-act="shape"][data-shape="circle"]');
 await C.click('[data-act="circle-more"]');
 await C.click('[data-act="circle-more"]');

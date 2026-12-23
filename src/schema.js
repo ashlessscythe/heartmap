@@ -130,4 +130,11 @@ export const MIGRATIONS = [
   'ALTER TABLE photos ADD COLUMN bytes INTEGER',
   // The iPhone app's push target is 'apns:<token>' in push_endpoint; push_key (sealed) encrypts the words for that phone.
   'ALTER TABLE devices ADD COLUMN push_key TEXT',
+  // Which of the account's spaces a device may open, as a JSON list; NULL is all of them (see readScope in worker.js).
+  // On a device code: what the device that made it can open. On a join request: what the approver let the device into.
+  'ALTER TABLE devices ADD COLUMN scope TEXT',
+  'ALTER TABLE codes ADD COLUMN scope TEXT',
+  'ALTER TABLE join_requests ADD COLUMN scope TEXT',
+  // 1 when whoever started the space said it's for their family. shape still follows how many people are in it.
+  'ALTER TABLE spaces ADD COLUMN family INTEGER NOT NULL DEFAULT 0',
 ];

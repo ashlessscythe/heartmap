@@ -58,7 +58,7 @@ async function enablePush(key, ask) {
 }
 PushNotifications.addListener('pushNotificationActionPerformed', ({ notification }) => {
   const to = notification?.data?.route;
-  if (typeof to === 'string' && /^#\/[a-z]+$/.test(to)) location.hash = to;
+  if (typeof to === 'string' && /^#\/(in\/[\w-]+\/)?[a-z]+$/.test(to)) location.hash = to;
 }).catch(() => {});
 
 const BACKUPS = 'Backups';

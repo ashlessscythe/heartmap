@@ -51,9 +51,9 @@ export async function sealForPhone(pushKey, words) {
   return b64(out);
 }
 
-export async function apnsPayload(pushKey, { title, body, kind }) {
+export async function apnsPayload(pushKey, { title, body, kind, space }) {
   // Apple takes at most 4 KB in all, so a long body is cut.
-  const words = { title: String(title).slice(0, 200), body: String(body || '').slice(0, 400), route: kind === 'reminder' ? '#/calendar' : '#/home' };
+  const words = { title: String(title).slice(0, 200), body: String(body || '').slice(0, 400), route: `#/${space ? `in/${space}/` : ''}${kind === 'reminder' ? 'calendar' : 'home'}` };
   return {
     aps: { alert: { title: 'Heartmap', body: 'Something new in your story.' }, sound: 'default', 'mutable-content': 1 },
     e: await sealForPhone(pushKey, words),

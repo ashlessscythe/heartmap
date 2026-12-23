@@ -8,6 +8,12 @@ const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
 const OUT = process.argv[3] || '/tmp';
+/** Us, then someone's page, then Edit details (where it has been since their page was added). */
+async function editPerson(p, name) {
+  await p.goto(`${BASE}/app#/us`);
+  await p.click(`a.item[href^="#/person/"]:has-text("${name}")`);
+  await p.click('#sheet [data-act="person"]');
+}
 const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
 const browser = await chromium.launch();
 const phone = { ...devices['iPhone 13'], deviceScaleFactor: 1 };
@@ -184,11 +190,11 @@ ok(await never(cy, 'Our anniversary dinner'), 'taken off again, it disappears fr
 
 // 9. Eli never joined: Ana removes Eli; joined people can't be removed
 await ana.goto(`${BASE}/app#/us`);
-await ana.click('[data-act="person"]:has-text("Ben")');
+await editPerson(ana, 'Ben');
 ok(await ana.locator('[data-act="remove-person"]').count() === 0 && await ana.locator('[data-act="propose-remove"]:has-text("Ask to remove Ben")').count() === 1,
   'someone who joined has no plain Remove, only "Ask to remove"');
 await ana.click('[data-act="person-cancel"]');
-await ana.click('[data-act="person"]:has-text("Eli")');
+await editPerson(ana, 'Eli');
 await ana.click('[data-act="remove-person"]');
 await ana.waitForSelector('h3:has-text("Invite Eli")', { state: 'detached' });
 const eli = await newPhone('Eli');
@@ -200,7 +206,7 @@ await eli.context().close();
 // 10. Dee signs out; Cy (not the one who started the circle) sends Dee a sign-in link
 await dee.goto(`${BASE}/app#/us`);
 await dee.click('[data-act="signout"]');
-await dee.waitForSelector("text=Who's in your story?");
+await dee.waitForSelector("text=Who is this for?");
 await cy.goto(`${BASE}/app#/us`);
 await cy.click('[data-act="rejoin-link"]:has-text("Dee")');
 const back = (await cy.locator('.code').first().textContent()).replace(/-/g, '');
@@ -214,7 +220,7 @@ await shot(dee2, 'c04-dee-back');
 
 // 11. A vote to remove Dee: four joined, so 2 of the other 3 must agree (majority is the default)
 await ana.goto(`${BASE}/app#/us`);
-await ana.click('[data-act="person"]:has-text("Dee")');
+await editPerson(ana, 'Dee');
 await ana.click('[data-act="propose-remove"]');
 await sees(ana, 'Asked. 1 of 2 so far.');
 await home(ben); await sync(ben);
@@ -229,12 +235,12 @@ ok(await ben.locator('.vote').count() === 0, 'Ben chooses to keep Dee and the ca
 await cy.click('[data-act="vote-remove"]');
 await sees(cy, 'Dee was removed');
 await sync(dee2).catch(() => {});
-await dee2.waitForSelector("text=Who's in your story?", { timeout: 10000 });
+await dee2.waitForSelector("text=Who is this for?", { timeout: 10000 });
 ok(true, 'Cy agrees, Dee is removed, and Dee\'s phone drops the space');
 await home(ana); await sync(ana);
 await sees(ana, 'Game night at Dee');
 await ana.goto(`${BASE}/app#/us`);
-ok(await ana.locator('[data-act="person"]:has-text("Dee")').count() === 0, 'Dee is gone from People, and the moments from before stay');
+ok(await ana.locator('a.item[href^="#/person/"]:has-text("Dee")').count() === 0, 'Dee is gone from People, and the moments from before stay');
 
 // 12. The rule: only Ana, who started the circle, can change it
 await ana.click('[data-act="remove-rule"][data-rule="all"]');
@@ -245,7 +251,7 @@ ok(await cy.locator('[data-act="remove-rule"]').count() === 0, 'Ana sets "everyo
 
 // 13. Cy leaves; the circle becomes two
 await cy.click('[data-act="leave"]');
-await cy.waitForSelector("text=Who's in your story?");
+await cy.waitForSelector("text=Who is this for?");
 await home(ana); await sync(ana);
 ok(await ana.locator('#tap-to').count() === 0, 'Cy leaves; Ana and Ben are a pair now');
 await shot(ana, 'c06-after');

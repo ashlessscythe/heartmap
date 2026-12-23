@@ -133,7 +133,7 @@ test('sign back in: a partner who signed out gets back in with a link from the o
   const inv = await a.post(`/api/spaces/${space}/invite`, { person: riley });
   assert.equal(inv.status, 200);
   const peek = await client(env).get(`/api/invites/${inv.body.code}`);
-  assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael', rejoin: true });
+  assert.deepEqual(peek.body, { space: 'Yael & Riley', as: 'Riley', from: 'Yael', rejoin: true, mine: false });
   const fresh2 = client(env);
   const ask = await fresh2.post(`/api/invites/${inv.body.code}/rejoin`, { label: 'New phone' });
   assert.equal(ask.status, 202);
@@ -1392,4 +1392,150 @@ test('a broken Apple key does not stop browser notifications', async () => {
   const accts = await Promise.all([a, b].map(async (c) => (await c.get('/api/me')).body.account));
   const err = console.error; console.error = () => {};
   try { assert.equal(await notify(env, accts, { kind: 'tap', title: 'hi' }, async () => new Response(null, { status: 201 })), 1); } finally { console.error = err; }
+});
+
+// ---------- several spaces ----------
+
+/** Yael and Riley as a couple, plus Yael's family with Mum in it. Yael is in both. */
+async function twoSpaces() {
+  const c = await couple();
+  const fam = await c.a.post('/api/spaces', { name: 'Family', me: { name: 'Yael', timezone: 'America/Denver' }, others: [{ name: 'Mum' }, { name: 'Dan' }] });
+  assert.equal(fam.status, 201);
+  const mum = client(c.env);
+  await mum.signUp();
+  await join(mum, fam.body.invites[0].code, c.a, fam.body.space);
+  return { ...c, fam: fam.body.space, mum, mumId: fam.body.invites[0].person, yaelInFam: fam.body.me };
+}
+/** Someone in `space` makes a sign-in link for `person`, a device uses it, and `approver` lets it in. */
+async function signInLink(dev, maker, approver, space, person) {
+  const { code } = (await maker.post(`/api/spaces/${space}/invite`, { person })).body;
+  const ask = (await dev.post(`/api/invites/${code}/rejoin`, { label: 'Another phone' })).body;
+  assert.equal((await approver.post(`/api/spaces/${space}/requests/${ask.request}`, { approve: true })).status, 200);
+  return (await dev.req('GET', `/api/requests/${ask.request}`, undefined, { 'x-heartmap-secret': ask.secret })).body;
+}
+const names = async (c) => (await c.get('/api/me')).body.spaces.map((s) => s.name);
+
+test('several spaces: one person in two; the others see only theirs', async () => {
+  const { a, b, mum, space, fam } = await twoSpaces();
+  assert.deepEqual(await names(a), ['Yael & Riley', 'Family']);
+  assert.deepEqual(await names(b), ['Yael & Riley']);
+  assert.deepEqual(await names(mum), ['Family']);
+  await a.put(`/api/spaces/${space}/moments/mmmmmmmm-0900`, { kind: 'date', title: 'Just us', starts_at: '2026-02-14' });
+  assert.equal((await mum.get(`/api/spaces/${space}/sync?since=0`)).status, 403);
+  assert.ok(!JSON.stringify((await mum.get(`/api/spaces/${fam}/sync?since=0`)).body).includes('Just us'));
+  // The same id can't be written into the other space.
+  assert.notEqual((await a.put(`/api/spaces/${fam}/moments/mmmmmmmm-0900`, { kind: 'date', title: 'Moved', starts_at: '2026-02-14' })).status, 200);
+});
+
+test('several spaces: news in a space is what others did there, never a private moment or a gift idea', async () => {
+  const { a, mum, fam, yaelInFam, mumId } = await twoSpaces();
+  const news = async (c) => (await c.get('/api/me')).body.spaces.find((s) => s.id === fam).news_at;
+  const before = await news(a), wait = () => new Promise((r) => setTimeout(r, 5));
+  await wait();
+  await a.put(`/api/spaces/${fam}/moments/mmmmmmmm-0910`, { kind: 'date', title: 'Mine', starts_at: '2026-01-01' });
+  assert.equal(await news(a), before, 'my own changes are not news to me');
+  await mum.put(`/api/spaces/${fam}/moments/mmmmmmmm-0911`, { kind: 'date', title: 'Secret party', starts_at: '2026-01-02', private: true, with: [mumId] });
+  await mum.put(`/api/spaces/${fam}/notes/nnnnnnnn-0911`, { kind: 'gift', about: yaelInFam, body: 'A kite' });
+  assert.equal(await news(a), before, 'nothing I can\'t see shows as news');
+  await wait();
+  await mum.put(`/api/spaces/${fam}/moments/mmmmmmmm-0912`, { kind: 'date', title: 'Sunday lunch', starts_at: '2026-01-03' });
+  assert.ok(await news(a) > before);
+});
+
+test('several spaces: notifications name the space for whoever is in more than one, and open it', async () => {
+  const { env, a, b, space, fam, mum } = await twoSpaces();
+  await a.get('/api/notices'); await mum.get('/api/notices');
+  await mum.post(`/api/spaces/${fam}/tap`, { say: 'hug' });
+  const [n] = (await a.get('/api/notices')).body;
+  assert.match(n.body, /^Family( · |$)/);
+  assert.equal(n.space_id, fam);
+  await a.post(`/api/spaces/${fam}/tap`);
+  assert.doesNotMatch((await mum.get('/api/notices')).body[0].body || '', /Family/, 'Mum is only in one');
+  // To the iPhone: the words carry the space, and the route opens it.
+  const { pem } = await p8();
+  Object.assign(env, { APNS_KEY: pem, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456' });
+  const pushKey = Buffer.alloc(32, 9).toString('base64');
+  await a.post('/api/push', { endpoint: `apns:${'ef'.repeat(32)}`, key: pushKey });
+  await b.post('/api/push', { endpoint: `apns:${'ab'.repeat(32)}`, key: pushKey });
+  const accts = await Promise.all([a, b].map(async (c) => (await c.get('/api/me')).body.account)), sent = {};
+  await notify(env, accts, { space_id: space, kind: 'reminder', title: 'Today: Dinner', body: 'at 19:00' }, async (u, init) => {
+    const box = Buffer.from(JSON.parse(init.body).e, 'base64'), key = await crypto.subtle.importKey('raw', Buffer.alloc(32, 9), 'AES-GCM', false, ['decrypt']);
+    sent[u.split('/').pop().slice(0, 2)] = JSON.parse(Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.subarray(0, 12) }, key, box.subarray(12))).toString());
+    return new Response(null, { status: 200 });
+  });
+  assert.deepEqual(sent.ef, { title: 'Today: Dinner', body: 'Yael & Riley · at 19:00', route: `#/in/${space}/calendar` });
+  assert.deepEqual(sent.ab, { title: 'Today: Dinner', body: 'at 19:00', route: '#/calendar' });
+});
+
+test('a sign-in link approved by someone in one space never opens the person\'s other spaces', async () => {
+  const { env, a, b, mum, space, fam, yaelInFam, yael } = await twoSpaces();
+  // Mum makes a link for Yael and lets the device in herself.
+  const dev = client(env);
+  const got = await signInLink(dev, mum, mum, fam, yaelInFam);
+  dev.token = got.token;
+  const me = (await dev.get('/api/me')).body;
+  assert.deepEqual(me.spaces.map((s) => s.name), ['Family']);
+  assert.equal(me.limited, true);
+  assert.equal((await dev.get(`/api/spaces/${space}/sync?since=0`)).status, 403);
+  assert.equal((await dev.post(`/api/spaces/${space}/tap`)).status, 403);
+  assert.equal((await dev.req('GET', `/api/spaces/${space}/live`, undefined, { 'sec-websocket-protocol': `heartmap, ${dev.token}`, upgrade: 'websocket' })).status, 403);
+  // Nor by way of a device code made there, notices, or deleting the account.
+  const dev2 = client(env);
+  dev2.token = (await dev2.post('/api/link/claim', { code: (await dev.post('/api/link')).body.code })).body.token;
+  assert.deepEqual(await names(dev2), ['Family']);
+  await b.post(`/api/spaces/${space}/tap`, { say: 'miss' });
+  assert.ok(!(await dev.get('/api/notices')).body.some((n) => n.space_id !== fam));
+  assert.ok((await a.get('/api/notices')).body.some((n) => n.space_id === space), 'and it is still unseen for the real one');
+  assert.equal((await dev.del('/api/me')).status, 403);
+  assert.deepEqual(await names(a), ['Yael & Riley', 'Family']);
+  // Pushes about the other space don't go there either.
+  await dev.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/limited' });
+  const acct = me.account, urls = [];
+  await notify(env, [acct], { space_id: space, kind: 'tap', title: 'x' }, async (u) => { urls.push(u); return new Response(null, { status: 201 }); });
+  assert.deepEqual(urls, []);
+  // Riley letting the same device in adds the couple's space, on the sign-in it already has.
+  const more = await signInLink(dev, b, b, space, yael);
+  assert.equal(more.same, true);
+  assert.equal(more.token, undefined);
+  assert.deepEqual(await names(dev), ['Yael & Riley', 'Family']);
+  // A space started on a limited device opens there.
+  await dev.post('/api/spaces', { name: 'Friends', me: { name: 'Yael' }, others: [{ name: 'Sam' }] });
+  assert.deepEqual(await names(dev), ['Yael & Riley', 'Family', 'Friends']);
+});
+
+test('a sign-in approved on your own device, or a device code from it, opens everything', async () => {
+  const { env, a, mum, fam, yaelInFam } = await twoSpaces();
+  const dev = client(env);
+  dev.token = (await signInLink(dev, mum, a, fam, yaelInFam)).token;
+  assert.deepEqual(await names(dev), ['Yael & Riley', 'Family']);
+  const lim = client(env);
+  lim.token = (await signInLink(lim, mum, mum, fam, yaelInFam)).token;
+  assert.deepEqual(await names(lim), ['Family']);
+  const claim = (await lim.post('/api/link/claim', { code: (await a.post('/api/link')).body.code })).body;
+  assert.equal(claim.same, true);
+  assert.deepEqual(await names(lim), ['Yael & Riley', 'Family']);
+  assert.equal((await lim.get('/api/me')).body.limited, false);
+});
+
+test('leaving a space nobody else joined erases it; the other spaces stay', async () => {
+  const { env, a, space } = await couple();
+  const s = (await a.post('/api/spaces', { name: 'Oops', me: { name: 'Yael' }, others: [{ name: 'Nobody' }] })).body;
+  await a.put(`/api/spaces/${s.space}/moments/mmmmmmmm-0950`, { kind: 'date', title: 'x', starts_at: '2026-01-01' });
+  assert.deepEqual((await a.post(`/api/spaces/${s.space}/leave`)).body, { rev: null, erased: true });
+  assert.deepEqual((await a.get('/api/me')).body.spaces.map((x) => x.id), [space]);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM moments WHERE space_id = ?').get(s.space).n, 0);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM spaces').get().n, 1);
+});
+
+test('a family space: the choice is kept, names the space, and changes nothing about who is in it', async () => {
+  const env = fresh(), a = client(env);
+  await a.signUp();
+  const s = (await a.post('/api/spaces', { family: true, me: { name: 'Yael' }, others: [{ name: 'Mum' }, { name: 'Dan' }] })).body;
+  assert.equal(s.shape, 'circle');
+  const { space } = (await a.get(`/api/spaces/${s.space}/sync?since=0`)).body;
+  assert.equal(space.name, "Yael's family");
+  assert.equal(space.family, true);
+  assert.equal((await a.get('/api/me')).body.spaces[0].family, true);
+  const two = (await a.post('/api/spaces', { me: { name: 'Yael' }, partner: { name: 'Riley' } })).body;
+  assert.equal((await a.get(`/api/spaces/${two.space}/sync?since=0`)).body.space.family, false);
 });

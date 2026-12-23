@@ -34,14 +34,20 @@ export function due(s = settings(), now = Date.now()) {
 }
 
 const pad = (n) => String(n).padStart(2, '0');
-/** heartmap-backup-2026-12-18-0930.zip: names sort oldest to newest. */
-export function fileName(d = new Date()) {
-  return `${PREFIX}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.zip`;
+/** heartmap-backup-2026-12-18-0930.zip: names sort oldest to newest. In several spaces, each has its own file with
+ *  the space's name (and a bit of its id, since two can share a name) at the end. */
+export function fileName(d = new Date(), space = null) {
+  const words = space && `${space.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)}-${space.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 4)}`.replace(/^-/, '');
+  return `${PREFIX}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${words ? `-${words}` : ''}.zip`;
 }
-/** The backups to delete so that only the newest `keep` remain. Other files in the folder are never touched. */
+/** The backups to delete so that only the newest `keep` remain, counting the files of one run (one per space) as one.
+ *  Other files in the folder are never touched. */
 export function toPrune(names, keep) {
+  const run = (n) => n.slice(PREFIX.length, PREFIX.length + 15);
   const ours = names.filter((n) => n.startsWith(PREFIX) && /\.(zip|json)$/.test(n)).sort();
-  return ours.slice(0, Math.max(0, ours.length - keep));
+  const runs = [...new Set(ours.map(run))];
+  const old = new Set(runs.slice(0, Math.max(0, runs.length - keep)));
+  return ours.filter((n) => old.has(run(n)));
 }
 
 /** The photos/<id>.jpg names the export lists (photos stored in Heartmap; links stay links). */
@@ -76,14 +82,19 @@ export function backUp() {
     try {
       if (!n) throw new Error('Automatic backups need the Heartmap app.');
       if (!S.state.spaceId) throw new Error('Nothing to back up yet.');
-      const base = `/api/spaces/${S.state.spaceId}`;
-      const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
-      const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
-      const stats = {};
-      await n.write(fileName(), zipParts(json, photo, stats));
+      const at = new Date(), total = { photos: 0, missing: 0 };
+      const spaces = S.many() ? S.state.spaces.slice() : [{ id: S.state.spaceId }];
+      for (const space of spaces) {
+        const base = `/api/spaces/${space.id}`;
+        const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
+        const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
+        const stats = {};
+        await n.write(fileName(at, spaces.length > 1 ? space : null), zipParts(json, photo, stats));
+        total.photos += stats.photos; total.missing += stats.missing;
+      }
       const s = settings();
       for (const old of toPrune(await n.list().catch(() => []), s.keep)) await n.remove(old).catch(() => {});
-      return saveSettings({ last: Date.now(), error: null, photos: stats.photos, missing: stats.missing });
+      return saveSettings({ last: Date.now(), error: null, photos: total.photos, missing: total.missing });
     } catch (e) {
       return saveSettings({ error: e?.message || 'The backup failed.' });
     } finally { running = null; }

@@ -7,6 +7,12 @@ import { writeFileSync, readFileSync } from 'node:fs';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
 const OUT = process.argv[3] || '/tmp';
+/** Us, then someone's page, then Edit details (where it has been since their page was added). */
+async function editPerson(p, name) {
+  await p.goto(`${BASE}/app#/us`);
+  await p.click(`a.item[href^="#/person/"]:has-text("${name}")`);
+  await p.click('#sheet [data-act="person"]');
+}
 const ok = (c, msg) => { if (!c) throw new Error('FAIL: ' + msg); console.log('ok -', msg); };
 const browser = await chromium.launch();
 const phone = { ...devices['iPhone 13'], deviceScaleFactor: 1 };
@@ -20,7 +26,7 @@ for (const [n, p] of [['A', A], ['B', B]]) {
 const shot = (p, name) => p.screenshot({ path: `${OUT}/${name}.png` });
 
 await A.goto(`${BASE}/app`);
-await A.getByText("Who's in your story?").waitFor();
+await A.getByText("Who is this for?").waitFor();
 await shot(A, '01-setup');
 await A.fill('input[name=me]', 'Yael');
 await A.fill('input[name=other]', 'Riley');
@@ -195,13 +201,13 @@ ok((await B.textContent('.anniv .big')).trim() === '3 days', 'anniversary counts
 await A.goto(`${BASE}/app#/us`);
 await A.check('input[data-act="long-distance"]');
 await A.waitForSelector('text=Long distance is on');
-await A.click('[data-act="person"] >> nth=0');
+await editPerson(A, 'Yael');
 await A.fill('#person-edit input[name=home]', 'Denver');
 await A.selectOption('#person-edit select[name=timezone]', 'America/Denver');
 await A.click('#person-edit button:has-text("Save")');
 await A.waitForSelector('.item:has-text("Denver")', { timeout: 10000 });
 await B.goto(`${BASE}/app#/us`);
-await B.click('[data-act="person"]:has-text("Riley")');
+await editPerson(B, 'Riley');
 await B.fill('#person-edit input[name=home]', 'Berlin');
 await B.selectOption('#person-edit select[name=timezone]', 'Europe/Berlin');
 await B.click('#person-edit button:has-text("Save")');
@@ -284,7 +290,7 @@ ok(true, 'replay closes back to the app');
 B.on('dialog', (d) => d.accept());
 await B.goto(`${BASE}/app#/us`);
 await B.click('[data-act="signout"]');
-await B.waitForSelector("text=Who's in your story?");
+await B.waitForSelector("text=Who is this for?");
 await A.goto(`${BASE}/app#/us`);
 await A.click('[data-act="rejoin-link"]');
 const back = (await A.textContent('.code')).replace(/-/g, '');
@@ -339,7 +345,7 @@ await E.waitForSelector('text=Coffee, just us', { timeout: 10000 });
 await shot(D, '16-circle-private');
 ok(true, 'a private moment reaches who was there');
 await D.goto(`${BASE}/app#/us`);
-await D.click('[data-act="person"]:has-text("Dee")');
+await editPerson(D, 'Dee');
 D.on('dialog', (d) => d.accept());
 await D.click('[data-act="remove-person"]');
 await D.waitForSelector('h3:has-text("Invite Dee")', { state: 'detached' });

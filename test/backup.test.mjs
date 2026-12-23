@@ -38,6 +38,16 @@ test('only the newest backups are kept, and other files are left alone', () => {
   assert.deepEqual(B.toPrune(names, 5), []);
 });
 
+test('in several spaces each has its own file, and one run counts as one backup', () => {
+  const at = new Date(2026, 0, 5, 7, 3);
+  const fam = B.fileName(at, { id: 'ab-cd1234', name: 'Our Familia ♥ Peña' }), us = B.fileName(at, { id: 'zzzz9999', name: 'Tú & yo' });
+  assert.equal(fam, 'heartmap-backup-2026-01-05-0703-Our-Familia-Pena-abcd.zip');
+  assert.notEqual(B.fileName(at, { id: 'yyyy9999', name: 'Tú & yo' }), us);
+  const old = 'heartmap-backup-2026-01-04-0703.zip', older = 'heartmap-backup-2026-01-03-0703-X-abcd.zip';
+  assert.deepEqual(B.toPrune([fam, us, old, older], 2), [older]);
+  assert.deepEqual(B.toPrune([fam, us, old], 1), [old]);
+});
+
 test('settings are saved on this device', () => {
   B.saveSettings({ every: 'weekly', keep: 5 });
   assert.equal(B.settings().every, 'weekly');
