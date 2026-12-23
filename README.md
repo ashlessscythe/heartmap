@@ -46,7 +46,9 @@ solo profiles can switch on later without a migration.
 - **Map**: MapLibre with OpenFreeMap tiles, a pin per place (nearby moments share a pin), filters (all, favorites,
   trips, this year), counts, most visited, and "Find pins" for imported places without coordinates.
 - **Gallery**: every photo by month, and albums (one per moment with photos, trips first, plus Favorites).
-- **Send a tap**: live over the space's WebSocket (heart burst and vibration) and as a Web Push notification.
+- **Send a tap**: live over the space's WebSocket (the heart or the note's words, big, with a vibration) and as a notification:
+  Web Push in browsers, Apple's push in the iPhone app (`src/apns.js`; the words are encrypted for that phone, so Apple
+  can't read them). Taps that arrive while the app is closed wait in a "While you were away" card on Home.
 - **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day, and
   "Happy anniversary" for yearly milestones (milestones repeat every year by default; Feb 29 falls on Feb 28).
 - **Long distance** (switch in Us): each person's home city and time zone; Home shows both clocks, the distance or hour

@@ -221,10 +221,12 @@ input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-an
   padding: 12px 18px; border-radius: 18px; font-weight: 700; max-width: calc(100vw - 40px); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); transition: opacity 0.3s; }
 .toast.out { opacity: 0; }
 .tap-burst { position: fixed; inset: 0; z-index: 70; pointer-events: none; display: grid; place-items: center; }
-.tap-burst svg { width: 160px; height: 160px; color: var(--rose); animation: burst 1.4s ease-out forwards; filter: drop-shadow(0 10px 30px color-mix(in srgb, var(--rose) 50%, transparent)); }
-.tap-burst p { position: absolute; top: calc(50% + 100px); font-family: var(--font-head); font-weight: var(--head-weight); font-size-adjust: var(--head-adjust); font-size: 22px; color: var(--rose-ink); animation: fade 1.6s ease-out forwards; }
-@keyframes burst { 0% { transform: scale(0.3); opacity: 0; } 25% { transform: scale(1.15); opacity: 1; } 45% { transform: scale(0.95); } 65% { transform: scale(1.08); } 100% { transform: scale(1); opacity: 0; } }
-@keyframes fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+.tap-burst svg { width: 160px; height: 160px; color: var(--rose); animation: burst 3.2s ease-out forwards; filter: drop-shadow(0 10px 30px color-mix(in srgb, var(--rose) 50%, transparent)); }
+.tap-burst .tap-art { line-height: 1; animation: burst 3.2s ease-out forwards; }
+.tap-burst p { position: absolute; top: calc(50% + 96px); max-width: min(86vw, 420px); margin: 0; padding: 12px 22px; border-radius: 24px; text-align: center; background: var(--white); box-shadow: 0 10px 30px rgb(0 0 0 / 0.18); font-family: var(--font-head); font-weight: var(--head-weight); font-size-adjust: var(--head-adjust); font-size: 26px; color: var(--rose-ink); animation: fade 3.2s ease-out forwards; }
+.missed .miss-art { width: 30px; display: grid; place-items: center; color: var(--rose); }
+@keyframes burst { 0% { transform: scale(0.3); opacity: 0; } 10% { transform: scale(1.15); opacity: 1; } 20% { transform: scale(0.95); } 30% { transform: scale(1.08); } 40%, 85% { transform: scale(1); opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+@keyframes fade { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
 .status { font-size: 12px; font-weight: 800; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
 .banner { background: var(--lav); border-radius: 22px; padding: 14px 16px; display: flex; gap: 12px; align-items: center; }
 .banner p { flex: 1; font-weight: 700; font-size: 15px; }
@@ -236,7 +238,7 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 
 @media (prefers-reduced-motion: reduce) {
   .sheet, .tap-burst svg, .tap-burst p { animation-duration: 0.01s; }
-  .tap-burst svg { animation: fade 1.6s forwards; }
+  .tap-burst svg, .tap-burst .tap-art, .tap-burst p { animation: fade 3.2s forwards; }
 }
 
 /* quick sends under Send a tap */

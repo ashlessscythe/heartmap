@@ -9,6 +9,8 @@
 //    web view would open the file full screen with no way back.
 //  - Face ID (BiometricPlugin.swift, iOS's LocalAuthentication) can unlock the app lock; the passcode stays the fallback.
 //  - Private spaces' keys are also kept in the iOS Keychain (KeychainPlugin.swift), which outlives the web view's storage.
+//  - Notifications come from Apple (@capacitor/push-notifications). What they say is encrypted for this phone;
+//    NotifyExtension decrypts it with the key put in the Keychain here. Tapping one opens the page it names.
 //  - Automatic backups (public/js/backup.js) go to Documents/Backups, which the Files app shows under
 //    On My iPhone › Heartmap › Backups (UIFileSharingEnabled + LSSupportsOpeningDocumentsInPlace in Info.plist).
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -20,6 +22,7 @@ const Filesystem = registerPlugin('Filesystem');
 const Share = registerPlugin('Share');
 const Keychain = registerPlugin('Keychain');
 const Biometric = registerPlugin('Biometric');
+const PushNotifications = registerPlugin('PushNotifications');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -34,6 +37,29 @@ async function saveFile(blob, name, title) {
   try { await Share.share({ title, files: [uri], dialogTitle: title }); return 'shared'; }
   catch (e) { if (/cancel/i.test(e?.message || '')) return false; throw e; }
 }
+
+/** Asks iOS for permission (only if `ask`) and for this phone's push address. Resolves the address, or null when
+ *  notifications aren't allowed. `key` is what NotifyExtension decrypts the words with. */
+async function enablePush(key, ask) {
+  let { receive } = await PushNotifications.checkPermissions();
+  if (receive === 'prompt' && ask) ({ receive } = await PushNotifications.requestPermissions());
+  if (receive !== 'granted') return null;
+  await Keychain.setShared({ key: 'push', value: key });
+  const got = [];
+  try {
+    return await new Promise((res, rej) => {
+      const timer = setTimeout(() => rej(new Error("Apple didn't answer. Check your connection and try again.")), 15e3);
+      const done = (fn) => (v) => { clearTimeout(timer); fn(v); };
+      got.push(PushNotifications.addListener('registration', done((t) => res(t.value))));
+      got.push(PushNotifications.addListener('registrationError', done((e) => rej(new Error(e?.error || "This iPhone couldn't turn on notifications.")))));
+      Promise.all(got).then(() => PushNotifications.register()).catch(done(rej));
+    });
+  } finally { for (const h of got) Promise.resolve(h).then((l) => l.remove()).catch(() => {}); }
+}
+PushNotifications.addListener('pushNotificationActionPerformed', ({ notification }) => {
+  const to = notification?.data?.route;
+  if (typeof to === 'string' && /^#\/[a-z]+$/.test(to)) location.hash = to;
+}).catch(() => {});
 
 const BACKUPS = 'Backups';
 const backup = {
@@ -65,6 +91,7 @@ globalThis.HeartmapNative = {
   platform: Capacitor.getPlatform(),
   saveFile,
   backup,
+  push: { enable: enablePush },
   keychain: {
     get: async (key) => (await Keychain.get({ key })).value ?? null,
     set: (key, value) => Keychain.set({ key, value }),

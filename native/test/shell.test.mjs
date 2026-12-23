@@ -14,7 +14,8 @@ test('the app id and name match the iOS project', () => {
   assert.equal(cfg.appName, 'Heartmap');
   assert.equal(cfg.webDir, 'www');
   const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
-  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => m[1] !== cfg.appId).length, 0);
+  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => m[1] !== cfg.appId && m[1] !== `${cfg.appId}.notify`).length, 0);
+  assert.equal(new Set([...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1])).size, 1, 'the app and its extension share a version');
   assert.match(read(here, 'ios', 'App', 'App', 'Info.plist'), /<key>CFBundleDisplayName<\/key>\s*<string>Heartmap<\/string>/);
 });
 
@@ -89,4 +90,21 @@ test('Face ID unlock: the permission text is in Info.plist and the plugin is bui
   assert.match(read(here, 'native-entry.js'), /registerPlugin\('Biometric'\)/);
   assert.match(read(pub, 'js', 'lock.js'), /HeartmapNative\?\.biometric/);
   assert.match(read(here, 'ios', 'App', 'App', 'BiometricPlugin.swift'), /\.deviceOwnerAuthentication :/, 'the iPhone passcode can stand in when there is no Heartmap passcode');
+});
+
+test('notifications: the extension is embedded and both sides agree on the Keychain group, key name and payload field', () => {
+  const ios = path.join(here, 'ios', 'App');
+  const pbx = read(ios, 'App.xcodeproj', 'project.pbxproj');
+  assert.equal(pbx.match(/NotifyExtension\.appex in Embed Foundation Extensions/g)?.length, 2);
+  const ext = read(ios, 'NotifyExtension', 'NotificationService.swift'), kc = read(ios, 'App', 'KeychainPlugin.swift'), entry = read(here, 'native-entry.js');
+  for (const s of [ext, kc]) assert.ok(s.includes('"info.tonysapps.heartmap.shared"') && s.includes('"HeartmapSharedKeychain"'));
+  for (const f of [['App', 'Info.plist'], ['NotifyExtension', 'Info.plist']]) assert.match(read(ios, ...f), /<key>HeartmapSharedKeychain<\/key>\s*<string>\$\(AppIdentifierPrefix\)info\.tonysapps\.heartmap\.shared<\/string>/);
+  for (const f of [['App', 'App.entitlements'], ['NotifyExtension', 'NotifyExtension.entitlements']]) assert.ok(read(ios, ...f).includes('$(AppIdentifierPrefix)info.tonysapps.heartmap.shared'));
+  // The app's own group stays first: new Keychain items (private spaces' keys) go to the first group listed.
+  assert.match(read(ios, 'App', 'App.entitlements'), /<array>\s*<string>\$\(AppIdentifierPrefix\)info\.tonysapps\.heartmap<\/string>/);
+  assert.match(read(ios, 'App', 'App.entitlements'), /aps-environment/);
+  assert.match(ext, /userInfo\["e"\]/);
+  assert.match(ext, /kSecAttrAccount as String: "push"/);
+  assert.match(entry, /setShared\(\{ key: 'push'/);
+  assert.match(read(ios, 'App', 'AppDelegate.swift'), /capacitorDidRegisterForRemoteNotifications/);
 });

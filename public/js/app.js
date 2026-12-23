@@ -197,6 +197,7 @@ S.on((type, data) => {
   }
   if (type === 'net') updateStatus();
   if (type === 'tap') receiveTap(data);
+  if (type === 'missed') addMissed(data);
   if (type === 'error') toast(data, 4000);
   if (type === 'removed') toast("You're no longer in that space.", 5000);
   if (type === 'signedout') { toast('This device was signed out.'); S.signOutHere(); }
@@ -312,7 +313,7 @@ function viewHome() {
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
       <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${S.requests().map(requestCard).join('')}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
+    ${S.requests().map(requestCard).join('')}${missedCard()}${pushCard()}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -349,6 +350,7 @@ function writerMenu() {
     `<button role="menuitemradio" aria-checked="${p.id === S.actingId()}" data-act="as" data-id="${esc(p.id)}">${avatar(p)}<span class="grow">${esc(p.display_name)}</span>${p.id === S.state.meId ? '<small class="muted">you</small>' : ''}</button>`).join('')}</div>`;
 }
 
+const TAP_ART = { miss: '💌', hug: '🤗', morning: '☀️', night: '🌙' };
 const QUICK = [['miss', 'Miss you'], ['hug', 'Big hug'], ['morning', 'Good morning'], ['night', 'Goodnight']];
 
 /** Long-distance mode: both clocks, how far apart, the next visit and a good time to call. */
@@ -383,16 +385,45 @@ async function sendTap(say) {
   try {
     const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`, say || to ? { say, to: to || undefined } : undefined);
     const who = p?.display_name || (S.isCircle() ? 'everyone' : 'your person');
-    toast(r.to ? `Sent to ${who} ♥` : p ? `${p.display_name} will feel it once they join.` : 'They will feel it once they join.');
+    const note = QUICK.find(([k]) => k === say)?.[1];
+    toast(r.to ? (note ? `“${note}” sent to ${who} ♥` : `Sent to ${who} ♥`) : p ? `${p.display_name} will feel it once they join.` : 'They will feel it once they join.');
   } catch (e) { toast(e.message); }
 }
+const tapArt = (say, size) => (TAP_ART[say] ? `<span class="tap-art" style="font-size:${Math.round(size * 0.8)}px" aria-hidden="true">${TAP_ART[say]}</span>` : icon('heart', size, 'fill="currentColor"'));
+const shownTaps = new Set(); // the live socket, the service worker and the catch-up fetch can each bring the same one
 function receiveTap(msg) {
+  if (msg.at) { if (shownTaps.has(msg.at)) return; if (document.hidden) return addMissed([msg]); shownTaps.add(msg.at); }
   buzz([30, 60, 30, 60, 30]);
   const el = document.createElement('div');
   el.className = 'tap-burst';
-  el.innerHTML = `${icon('heart', 160, 'fill="currentColor"')}<p>${esc(msg.text || `${msg.name} is thinking of you`)}</p>`;
+  el.setAttribute('role', 'status');
+  el.innerHTML = `${tapArt(msg.say, 160)}<p>${esc(msg.text || `${msg.name} is thinking of you`)}</p>`;
   document.body.append(el);
-  setTimeout(() => el.remove(), 1800);
+  setTimeout(() => el.remove(), 3400);
+}
+
+// Taps that came while the app was closed or in the background wait in a card on Home until you've seen them.
+const MISSED = 'heartmap-missed';
+function missedTaps() { try { return JSON.parse(localStorage.getItem(MISSED)) || []; } catch { return []; } }
+function addMissed(taps) {
+  const fresh = taps.filter((t) => !shownTaps.has(t.at));
+  if (!fresh.length) return;
+  for (const t of fresh) shownTaps.add(t.at);
+  const list = [...missedTaps(), ...fresh.map(({ at, text, say }) => ({ at, text, say }))].sort((a, b) => b.at - a.at).slice(0, 20);
+  localStorage.setItem(MISSED, JSON.stringify(list));
+  if (tab === 'home' && !sheetRoute && app.querySelector('.page') && !app.contains(document.activeElement)) renderTab();
+}
+function ago(at) {
+  const min = Math.round((Date.now() - at) / 60e3);
+  return min < 1 ? 'just now' : min < 60 ? `${min} min ago` : min < 24 * 60 ? `${plural(Math.round(min / 60), 'hour')} ago` : fmtDay(ymd(new Date(at)));
+}
+function missedCard() {
+  const list = missedTaps();
+  if (!list.length) return '';
+  return `<div class="card pink missed"><p class="eyebrow">While you were away</p><div class="list">
+    ${list.slice(0, 5).map((t) => `<div class="item"><span class="miss-art">${tapArt(t.say, 26)}</span><span class="grow"><span class="t">${esc(t.text)}</span></span><span class="d">${esc(ago(t.at))}</span></div>`).join('')}
+    </div>${list.length > 5 ? `<p class="small muted">and ${plural(list.length - 5, 'more')}</p>` : ''}
+    <button class="btn quiet" data-act="missed-ok" style="align-self:flex-start;min-height:40px">Got it</button></div>`;
 }
 
 // ---------- Calendar ----------
@@ -840,7 +871,7 @@ async function privacyAct(act, el) {
 function viewUs() {
   const ppl = S.people();
   const partner = S.partner();
-  const pushOk = 'PushManager' in window && 'serviceWorker' in navigator && !globalThis.HeartmapNative;
+  const pushOk = canPush();
   const ios = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
   return `<section class="page">
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
@@ -869,9 +900,9 @@ function viewUs() {
     ${circleRulesCard()}
     ${privacyCard()}
     <div class="card"><h3>Notifications</h3>
-      ${pushOk ? `<label class="switch"><span>Taps and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
-        ${ios ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
-        : '<p class="small muted">This browser can\'t show notifications. Taps still arrive while Heartmap is open.</p>'}
+      ${pushOk ? `<label class="switch"><span>Hearts, notes, comments and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
+        ${ios && !nativePush() ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
+        : `<p class="small muted">${nativePush() ? "iPhone notifications aren't ready yet." : ios ? 'On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn notifications on there.' : "This browser can't show notifications."} Hearts and notes you miss wait for you on Home.</p>`}
     </div>
     <div class="card"><h3>Your devices</h3>
       <p class="small muted">Heartmap has no password. To use it on another phone or computer, get a code here and type it there.</p>
@@ -1576,7 +1607,32 @@ async function shareInvite(code, rejoin = false) {
 // ---------- push ----------
 
 const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const nativePush = () => globalThis.HeartmapNative?.push;
+/** Whether this device can get notifications: the iPhone app (once the server can reach Apple), or a browser with Web Push. */
+const canPush = () => (globalThis.HeartmapNative ? !!nativePush() && !!S.state.apns : 'PushManager' in window && 'serviceWorker' in navigator);
+const PUSH_ASKED = 'heartmap-push-asked';
+/** Home asks once, since the switch is easy to miss at the bottom of Us. */
+function pushCard() {
+  if (solo() || S.state.push !== false || !canPush() || localStorage.getItem(PUSH_ASKED)) return '';
+  if (!nativePush() && globalThis.Notification?.permission === 'denied') return '';
+  return `<div class="card lav"><p style="font-weight:700">Know when a heart arrives</p>
+    <p class="small">Turn on notifications to see hearts, notes and comments when Heartmap is closed.</p>
+    <div class="chips"><button class="btn primary" data-act="push-on" style="min-height:44px">Turn on</button><button class="btn quiet" data-act="push-later" style="min-height:44px">Not now</button></div></div>`;
+}
+/** The iPhone app: the words are encrypted for this phone with a key only it and Heartmap have, so Apple can't read them. */
+async function setNativePush(on, ask = true) {
+  if (on) {
+    let key = localStorage.getItem('heartmap-push-key');
+    if (!key) { key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))); localStorage.setItem('heartmap-push-key', key); }
+    const token = await nativePush().enable(key, ask);
+    if (!token && ask) throw new Error('Notifications are off for Heartmap. Turn them on in iPhone Settings › Notifications › Heartmap.');
+    await S.api('POST', '/api/push', token ? { endpoint: `apns:${token}`, key } : { endpoint: null });
+    on = !!token;
+  } else await S.api('POST', '/api/push', { endpoint: null });
+  S.state.push = on;
+}
 async function setPush(on) {
+  if (nativePush()) return setNativePush(on);
   const reg = await navigator.serviceWorker.ready;
   if (on) {
     if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked in your settings.');
@@ -1602,6 +1658,13 @@ document.addEventListener('click', async (e) => {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
     case 'tap': sendTap(el.dataset.say); break;
+    case 'missed-ok': localStorage.removeItem(MISSED); renderTab(); break;
+    case 'push-later': localStorage.setItem(PUSH_ASKED, '1'); renderTab(); toast('You can turn them on any time in Us.'); break;
+    case 'push-on':
+      el.disabled = true;
+      try { await setPush(true); toast('Notifications on'); renderTab(); }
+      catch (err) { el.disabled = false; toast(err.message, 5000); }
+      break;
     case 'day': ui.cal.sel = el.dataset.day; renderTab(); break;
     case 'month': changeMonth(Number(el.dataset.d)); break;
     case 'cal-today': { const d = new Date(); ui.cal = { y: d.getFullYear(), m: d.getMonth(), sel: today() }; renderTab(); break; }
@@ -2006,7 +2069,10 @@ document.addEventListener('submit', async (e) => {
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
   await S.init();
   if (S.state.token) {
-    S.loadMe().catch(() => {}).finally(() => { route(); S.flush(); B.watch(refreshBackupCard); });
+    S.loadMe().then(() => {
+      // Apple can give the phone a new address, and permission can be switched off in Settings: check at every start.
+      if (nativePush() && S.state.push && S.state.apns) setNativePush(true, false).catch(() => {});
+    }).catch(() => {}).finally(() => { route(); S.flush(); B.watch(refreshBackupCard); });
     if (S.state.spaceId) route();
   } else route();
 })();

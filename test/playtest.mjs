@@ -105,6 +105,27 @@ await A.waitForSelector('.tap-burst', { timeout: 8000 });
 ok(true, 'tap arrived live');
 await A.waitForTimeout(400);
 await shot(A, '07-tap');
+await A.waitForSelector('.tap-burst', { state: 'detached' });
+await B.click('[data-say="morning"]');
+await B.waitForSelector('text=“Good morning” sent to Yael');
+await A.waitForSelector('.tap-burst:has-text("Riley says good morning")', { timeout: 8000 });
+await A.waitForTimeout(600);
+await shot(A, '07b-note');
+ok(true, 'a quick note arrives with its words');
+
+// A closes the app; what Riley sends meanwhile waits on Home, once
+await A.goto('about:blank');
+await B.click('[data-say="miss"]');
+await B.waitForSelector('text=“Miss you” sent to Yael');
+await A.goto(`${BASE}/app#/home`);
+await A.waitForSelector('.missed:has-text("Riley misses you")', { timeout: 8000 });
+ok(await A.locator('.missed .item').count() === 1, 'a note sent while the app was closed waits on Home, without the ones already seen');
+await shot(A, '07c-missed');
+await A.click('[data-act="missed-ok"]');
+await A.reload();
+await A.waitForSelector('.quick');
+await A.waitForTimeout(1200);
+ok(await A.locator('.missed').count() === 0, 'and is gone once seen');
 
 for (const tab of ['calendar', 'gallery', 'map', 'us']) {
   await B.click(`a[data-tab=${tab}]`);

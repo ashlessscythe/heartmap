@@ -123,7 +123,7 @@ export async function init() {
   state.loaded = true;
   addEventListener('online', () => { state.online = true; emit('net'); flush(); sync(); });
   addEventListener('offline', () => { state.online = false; emit('net'); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); } });
 }
 
 async function useAccount({ account, token }) {
@@ -149,6 +149,7 @@ export async function loadMe() {
   const r = await api('GET', '/api/me');
   state.account = r.account;
   state.push = r.push;
+  state.apns = !!r.apns;
   const s = r.spaces.at(-1);
   if (!s) { state.spaceId = null; persist(); return r; }
   if (s.id !== state.spaceId) Object.assign(state, { spaceId: s.id, meId: s.me, rev: 0, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {} });
@@ -440,12 +441,12 @@ export function connectLive() {
   try {
     ws = new WebSocket(`${wsBase()}/api/spaces/${state.spaceId}/live`, ['heartmap', state.token]);
   } catch { return; }
-  ws.onopen = () => { wsBackoff = 1000; clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send('ping'), 25e3); sync(); };
+  ws.onopen = () => { wsBackoff = 1000; clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send('ping'), 25e3); sync(); fetchTaps(); };
   ws.onmessage = (e) => {
     if (e.data === 'pong') return;
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.type === 'changed' && msg.rev > state.rev) sync();
-    if (msg.type === 'tap') emit('tap', msg);
+    if (msg.type === 'tap') { sawTap(msg.at); emit('tap', msg); }
   };
   ws.onclose = () => {
     clearInterval(pingTimer);
@@ -456,9 +457,27 @@ export function connectLive() {
   };
 }
 
+// Taps that arrive while the app is closed or asleep have no socket to come in on: fetch the ones since the last
+// one this device showed. TAPS_AT is the server's clock, kept per device.
+const TAPS_AT = 'heartmap-taps-at';
+function sawTap(at) { if (at > (Number(localStorage.getItem(TAPS_AT)) || 0)) localStorage.setItem(TAPS_AT, String(at)); }
+let fetchingTaps = false;
+async function fetchTaps() {
+  if (fetchingTaps || !state.spaceId || !state.token) return;
+  fetchingTaps = true;
+  try {
+    const since = localStorage.getItem(TAPS_AT);
+    const r = await api('GET', `/api/spaces/${state.spaceId}/taps${since ? `?since=${since}` : ''}`);
+    sawTap(since ? r.taps[0]?.at : r.now);
+    if (r.taps.length) emit('missed', r.taps);
+  } catch { /* next time */ } finally { fetchingTaps = false; }
+}
+const clearTaps = () => { for (const k of ['heartmap-missed', TAPS_AT, 'heartmap-push-asked']) localStorage.removeItem(k); };
+
 let signingOut = false;
 /** Forgets this space on this device: its copy, unsent changes and cached photos. */
 function dropSpace() {
+  localStorage.removeItem('heartmap-missed');
   forgetKey(state.spaceId);
   Object.assign(state, { spaceId: null, meId: null, rev: 0, space: null, removals: [], people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, pending: 0 });
   tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
@@ -492,6 +511,7 @@ export async function deleteMyData() {
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
+  clearTaps();
   location.replace(globalThis.HeartmapNative ? '/' : '/app');
 }
 export async function signOutHere() {
@@ -505,6 +525,7 @@ export async function signOutHere() {
   await tx('outbox', 'readwrite', (s) => s.clear());
   await globalThis.caches?.delete('heartmap-photos').catch(() => {});
   localStorage.removeItem('heartmap-lock');
+  clearTaps();
   location.replace(globalThis.HeartmapNative ? '/' : '/app');
 }
 

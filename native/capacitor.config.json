@@ -9,6 +9,7 @@
     "preferredContentMode": "mobile"
   },
   "plugins": {
-    "Keyboard": { "resize": "none" }
+    "Keyboard": { "resize": "none" },
+    "PushNotifications": { "presentationOptions": [] }
   }
 }

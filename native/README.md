@@ -12,7 +12,9 @@ website, the public mirror and the store apps: change `public/` and every one of
   app comes back to the front.
 - The worker allows `capacitor://localhost` (iPhone) and `https://localhost` (Android) by CORS. Sign-in is a bearer
   token, never a cookie.
-- Not in this first build: notifications (web push doesn't run in the app; APNs comes next), Sign in with Apple, and
+- Notifications come from Apple (web push doesn't run in the app): the worker's `src/apns.js` sends them with the words
+  encrypted for that phone, and `ios/App/NotifyExtension` (`info.tonysapps.heartmap.notify`) decrypts them there.
+- Not in the app yet: Sign in with Apple, and
   opening invite links straight in the app (universal links). Invites still work: "I have an invite code".
 
 ## Build
@@ -42,4 +44,7 @@ node --test test/*.test.mjs
    English (U.S.), bundle ID `info.tonysapps.heartmap`, SKU `heartmap`, full access.
 3. Run the workflow with "upload" ticked (or set `HEARTMAP_TESTFLIGHT` to `on`). The build shows in TestFlight after
    Apple processes it (about 15 minutes); add yourself as an internal tester.
-4. For notifications later: the team's existing APNs key (.p8, the one Deadrop uses) works for every app on the team.
+4. Notifications: developer.apple.com, Keys, "+", tick Apple Push Notifications service (Sandbox & Production, team
+   scoped) and download the .p8, or reuse the team's existing APNs key (the one Deadrop uses). Then add three secrets to
+   the `heartmap` Worker (Cloudflare dashboard, Settings, Variables and Secrets, type Secret): `APNS_KEY` (everything in
+   the .p8 file), `APNS_KEY_ID` and `APNS_TEAM_ID`. They take effect at once; no new app build is needed.

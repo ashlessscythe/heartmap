@@ -12,6 +12,7 @@ public class KeychainPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "get", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "set", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "remove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setShared", returnType: CAPPluginReturnPromise),
     ]
     private let service = "info.tonysapps.heartmap.keys"
 
@@ -37,6 +38,20 @@ public class KeychainPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let key = call.getString("key"), let value = call.getString("value") else { call.reject("key and value are required"); return }
         SecItemDelete(query(key) as CFDictionary)
         var q = query(key)
+        q[kSecValueData as String] = Data(value.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(q as CFDictionary, nil)
+        if status == errSecSuccess { call.resolve() } else { call.reject("Keychain write failed (\(status))") }
+    }
+
+    /// Keeps a value where the notification extension can read it too (a Keychain group shared by the two). Only the
+    /// key that decrypts notifications goes here; private spaces' keys stay in the app's own group.
+    @objc func setShared(_ call: CAPPluginCall) {
+        guard let key = call.getString("key"), let value = call.getString("value") else { call.reject("key and value are required"); return }
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "HeartmapSharedKeychain") as? String else { call.reject("No shared Keychain group"); return }
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "info.tonysapps.heartmap.shared",
+                                kSecAttrAccount as String: key, kSecAttrAccessGroup as String: group]
+        SecItemDelete(q as CFDictionary)
         q[kSecValueData as String] = Data(value.utf8)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(q as CFDictionary, nil)

@@ -5,7 +5,8 @@
   // made by the worker on first use and kept in D1. One secret, HEARTMAP_DATA_KEY (32 random bytes, base64), seals
   // photos and free text at rest (src/seal.js); set with `npx wrangler secret put HEARTMAP_DATA_KEY`. Keep a copy:
   // without it the sealed data can't be read. Changing it is refused (the worker answers 503). Served at heartmap.tonysapps.info (custom domain,
-  // set in Cloudflare). Deploy: npx wrangler deploy
+  // set in Cloudflare). Notifications in the iPhone app need three more secrets, APNS_KEY, APNS_KEY_ID and
+  // APNS_TEAM_ID (src/apns.js); without them only the iPhone app's notifications are off. Deploy: npx wrangler deploy
   "name": "heartmap",
   "main": "src/worker.js",
   "compatibility_date": "2026-10-31",

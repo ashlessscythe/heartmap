@@ -1320,3 +1320,76 @@ test('link photos: SSRF guards on the address, every redirect, size and type', a
   assert.equal(await fetchLinkPhoto('https://a.example.com/p', site({ 'https://a.example.com/p': () => new Response(huge) })), null);
   assert.equal(await fetchLinkPhoto('https://a.example.com/p', async () => { throw new Error('down'); }), null);
 });
+
+test('taps since: a phone that was asleep gets what it missed, per device, without touching the notices', async () => {
+  const { a, b, space } = await couple();
+  const start = (await b.get(`/api/spaces/${space}/taps`)).body;
+  assert.deepEqual(start.taps, [], 'a device that never asked starts from now');
+  await new Promise((r) => setTimeout(r, 3));
+  await a.post(`/api/spaces/${space}/tap`, { say: 'morning' });
+  await new Promise((r) => setTimeout(r, 3));
+  await a.post(`/api/spaces/${space}/tap`);
+  const got = (await b.get(`/api/spaces/${space}/taps?since=${start.now}`)).body.taps;
+  assert.deepEqual(got.map((t) => [t.say, t.text]), [['tap', 'Yael is thinking of you'], ['morning', 'Yael says good morning']]);
+  assert.equal((await b.get(`/api/spaces/${space}/taps?since=${got[0].at}`)).body.taps.length, 0);
+  assert.equal((await a.get(`/api/spaces/${space}/taps?since=${start.now}`)).body.taps.length, 0, 'not your own');
+  assert.equal((await b.get('/api/notices')).body.length, 2, 'still there for the service worker');
+});
+
+const p8 = async () => {
+  const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const b = Buffer.from(await crypto.subtle.exportKey('pkcs8', k.privateKey)).toString('base64');
+  return { pem: `-----BEGIN PRIVATE KEY-----\n${b.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`, pub: k.publicKey };
+};
+test('iPhone notifications: refused until set up, then encrypted for the phone, signed for Apple, and dead tokens forgotten', async () => {
+  const { env, a, b, space } = await couple();
+  const token = 'ab'.repeat(32), pushKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  assert.equal((await b.get('/api/me')).body.apns, false);
+  assert.equal((await b.post('/api/push', { endpoint: `apns:${token}`, key: pushKey })).status, 409);
+  const { pem, pub } = await p8();
+  Object.assign(env, { APNS_KEY: pem, APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: 'TEAM123456' });
+  assert.equal((await b.get('/api/me')).body.apns, true);
+  assert.equal((await b.post('/api/push', { endpoint: `apns:${token}` })).status, 400, 'no key, no words');
+  assert.equal((await b.post('/api/push', { endpoint: 'apns:../../x', key: pushKey })).status, 400);
+  assert.equal((await b.post('/api/push', { endpoint: `apns:${token}`, key: pushKey })).status, 200);
+  assert.equal((await b.get('/api/me')).body.push, true);
+  if (!process.env.HEARTMAP_TEST_PLAIN) assert.ok(!JSON.stringify(env.DB.raw.prepare('SELECT * FROM devices').all()).includes(pushKey), 'the key is sealed at rest');
+
+  const acct = (await b.get('/api/me')).body.account, calls = [];
+  const apple = (status, reason) => async (u, init) => { calls.push({ u, ...init }); return new Response(reason ? JSON.stringify({ reason }) : null, { status }); };
+  const notice = { space_id: space, kind: 'tap', title: 'Yael misses you', body: 'Send one back?' };
+  assert.equal(await notify(env, [acct], notice, apple(200)), 1);
+  const c = calls[0];
+  assert.equal(c.u, `https://api.push.apple.com/3/device/${token}`);
+  assert.equal(c.headers['apns-topic'], 'info.tonysapps.heartmap');
+  assert.ok(!/Yael|misses/.test(c.body), 'Apple never sees the words');
+  const sent = JSON.parse(c.body);
+  assert.equal(sent.aps['mutable-content'], 1);
+  // What NotifyExtension does: CryptoKit's combined box is iv + ciphertext + tag.
+  const box = Buffer.from(sent.e, 'base64'), key = await crypto.subtle.importKey('raw', Buffer.from(pushKey, 'base64'), 'AES-GCM', false, ['decrypt']);
+  const words = JSON.parse(Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.subarray(0, 12) }, key, box.subarray(12))).toString());
+  assert.deepEqual(words, { title: 'Yael misses you', body: 'Send one back?', route: '#/home' });
+  const jwt = c.headers.authorization.replace('bearer ', ''), [h, p, sig] = jwt.split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(h, 'base64url')), { alg: 'ES256', kid: 'KEY1234567' });
+  assert.equal(JSON.parse(Buffer.from(p, 'base64url')).iss, 'TEAM123456');
+  assert.ok(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, Buffer.from(sig, 'base64url'), Buffer.from(`${h}.${p}`)));
+
+  await notify(env, [acct], notice, apple(200));
+  assert.equal(calls[1].headers.authorization, c.headers.authorization, 'the provider token is reused');
+  // The same iPhone signed in as someone else: only the newest sign-in is notified.
+  await a.post('/api/push', { endpoint: `apns:${token}`, key: pushKey });
+  assert.equal((await b.get('/api/me')).body.push, false);
+  const other = (await a.get('/api/me')).body.account;
+  assert.equal(await notify(env, [other], notice, apple(410, 'Unregistered')), 0);
+  assert.equal((await a.get('/api/me')).body.push, false, 'a dead token is forgotten');
+});
+
+test('a broken Apple key does not stop browser notifications', async () => {
+  const { env, a, b } = await couple();
+  Object.assign(env, { APNS_KEY: 'nonsense', APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T' });
+  await a.post('/api/push', { endpoint: `apns:${'cd'.repeat(32)}`, key: Buffer.alloc(32, 1).toString('base64') });
+  await b.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  const accts = await Promise.all([a, b].map(async (c) => (await c.get('/api/me')).body.account));
+  const err = console.error; console.error = () => {};
+  try { assert.equal(await notify(env, accts, { kind: 'tap', title: 'hi' }, async () => new Response(null, { status: 201 })), 1); } finally { console.error = err; }
+});

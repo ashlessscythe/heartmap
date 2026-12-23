@@ -1,10 +1,11 @@
 // Heartmap: a shared log of time together, as a calendar, a gallery and a map of every place you've been.
 // This worker is the only API: device accounts, spaces and people, moments, photos (R2), sync, taps and reminders
-// (Web Push), import and export. Everything else is the PWA in public/, served as static assets.
+// (Web Push, and Apple's for the iPhone app), import and export. Everything else is the PWA in public/, served as static assets.
 
 import { SCHEMA, MIGRATIONS } from './schema.js';
 import { SpaceHub } from './hub.js';
 import { generateVapid, sendPush, validEndpoint } from './push.js';
+import { apnsReady, apnsJwt, sendApns, validApns, validPushKey, APNS_PREFIX, JWT_FRESH } from './apns.js';
 import { seal, open, openAll, sealBytes, openBytes, convertSome, dataKey, sealText, openText, isSealed } from './seal.js';
 import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, LIMITS, validDate } from './importer.js';
 
@@ -97,7 +98,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '15';
+const SCHEMA_VERSION = '16';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -318,10 +319,44 @@ async function vapidKeys(env) {
   return JSON.parse(text);
 }
 
-/** Stores a notice for each account and sends each of their devices an empty push. Never throws. */
+/** Apple's provider token, shared by every isolate through D1: Apple refuses ones that change too often. */
+async function apnsAuth(env) {
+  const row = await first(env, "SELECT v FROM config WHERE k = 'apns_jwt'");
+  if (row) {
+    try {
+      const t = JSON.parse(await openText(env, 'apns_jwt', row.v));
+      if (t.kid === env.APNS_KEY_ID && Date.now() - t.at < JWT_FRESH) return t.jwt;
+    } catch { /* made afresh below */ }
+  }
+  const t = { kid: env.APNS_KEY_ID, at: Date.now(), jwt: await apnsJwt(env) };
+  await run(env, "INSERT OR REPLACE INTO config (k, v) VALUES ('apns_jwt', ?)", await sealText(env, 'apns_jwt', JSON.stringify(t)));
+  return t.jwt;
+}
+
+const pushKeyAad = (deviceId) => `push_key:${deviceId}`;
+/** Sends one device its push: the words (encrypted for that phone) to the iPhone app, an empty one to a browser. */
+async function pushTo(env, d, notice, keys, fetchImpl) {
+  let ok, gone;
+  if (d.push_endpoint.startsWith(APNS_PREFIX)) {
+    const r = await sendApns(d.push_endpoint, await openText(env, pushKeyAad(d.id), d.push_key), keys.apns, notice, fetchImpl);
+    ({ gone } = r);
+    ok = r.status === 200;
+    if (!ok) console.error(`apns ${r.status} ${r.reason}`);
+    // A refused provider token (a key just replaced): make a new one next time.
+    if (/ProviderToken$/.test(r.reason || '') && r.status === 403) await run(env, "DELETE FROM config WHERE k = 'apns_jwt'");
+  } else {
+    const status = await sendPush(d.push_endpoint, keys.vapid, env.PUBLIC_ORIGIN || 'https://heartmap.tonysapps.info', fetchImpl);
+    gone = status === 404 || status === 410;
+    ok = status >= 200 && status < 300;
+  }
+  if (gone) await run(env, 'UPDATE devices SET push_endpoint = NULL, push_key = NULL WHERE id = ? AND push_endpoint = ?', d.id, d.push_endpoint);
+  return ok;
+}
+
+/** Stores a notice for each account and sends each of their devices a push. Never throws. */
 export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = null) {
   try {
-    const now = Date.now();
+    const now = notice.at || Date.now();
     const fresh = [];
     for (const a of accountIds) {
       const id = notice.id ? `${notice.id}:${a}` : uid();
@@ -331,15 +366,18 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
       if (r.meta.changes) fresh.push(a);
     }
     if (!fresh.length) return 0;
-    const devices = await all(env, `SELECT id, push_endpoint FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh);
+    const devices = (await all(env, `SELECT id, push_endpoint, push_key FROM devices WHERE push_endpoint IS NOT NULL AND account_id IN (${fresh.map(() => '?').join(',')})`, ...fresh))
+      .filter((d) => !d.push_endpoint.startsWith(APNS_PREFIX) || (apnsReady(env) && d.push_key));
     if (!devices.length) return 0;
-    const keys = await vapidKeys(env);
+    const native = (d) => d.push_endpoint.startsWith(APNS_PREFIX);
+    // One kind failing (say, a mistyped Apple key) must not stop the other.
+    const keys = {
+      vapid: devices.some((d) => !native(d)) ? await vapidKeys(env) : null,
+      apns: devices.some(native) ? await apnsAuth(env).catch((e) => { console.error(`apns key: ${e?.message}`); return null; }) : null,
+    };
     let sent = 0;
-    const pushes = Promise.all(devices.map(async (d) => {
-      const status = await sendPush(d.push_endpoint, keys, env.PUBLIC_ORIGIN || 'https://heartmap.tonysapps.info', fetchImpl);
-      if (status === 404 || status === 410) await run(env, 'UPDATE devices SET push_endpoint = NULL WHERE id = ?', d.id);
-      if (status >= 200 && status < 300) sent++;
-    })).catch(() => {});
+    const pushes = Promise.all(devices.filter((d) => !native(d) || keys.apns).map((d) => pushTo(env, d, notice, keys, fetchImpl)
+      .then((ok) => { if (ok) sent++; }, (e) => console.error(`push: ${e?.message}`))));
     // With a ctx, the notices are stored before this returns and the pushes finish in the background.
     if (ctx?.waitUntil) { ctx.waitUntil(pushes); return devices.length; }
     await pushes;
@@ -1046,7 +1084,7 @@ async function api(request, env, ctx, url) {
     const spaces = await all(env, `SELECT s.id, s.name, s.shape, p.id AS me FROM people p JOIN spaces s ON s.id = p.space_id
       WHERE p.account_id = ? AND p.deleted = 0 ORDER BY s.created_at`, me.accountId);
     const d = await first(env, 'SELECT push_endpoint IS NOT NULL AS push FROM devices WHERE id = ?', me.deviceId);
-    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, spaces });
+    return json({ account: me.accountId, device: me.deviceId, push: !!d?.push, apns: apnsReady(env), spaces });
   }
   if (path === '/api/me' && method === 'DELETE') {
     await deleteAccount(env, ctx, me.accountId);
@@ -1068,8 +1106,15 @@ async function api(request, env, ctx, url) {
   if (path === '/api/push/key' && method === 'GET') return json({ key: (await vapidKeys(env)).pub });
   if (path === '/api/push' && method === 'POST') {
     const b = await body(request);
-    if (b.endpoint != null && !validEndpoint(b.endpoint)) fail(400, 'That push service is not supported.');
-    await run(env, 'UPDATE devices SET push_endpoint = ? WHERE id = ?', b.endpoint ?? null, me.deviceId);
+    let key = null;
+    if (validApns(b.endpoint)) {
+      if (!apnsReady(env)) fail(409, "iPhone notifications aren't ready yet. Try again soon.");
+      if (!validPushKey(b.key)) fail(400, 'Bad notification key.');
+      key = await sealText(env, pushKeyAad(me.deviceId), b.key);
+      // One phone, one sign-in: an earlier sign-in on this iPhone stops getting its notifications.
+      await run(env, 'UPDATE devices SET push_endpoint = NULL, push_key = NULL WHERE push_endpoint = ? AND id != ?', b.endpoint, me.deviceId);
+    } else if (b.endpoint != null && !validEndpoint(b.endpoint)) fail(400, 'That push service is not supported.');
+    await run(env, 'UPDATE devices SET push_endpoint = ?, push_key = ? WHERE id = ?', b.endpoint ?? null, key, me.deviceId);
     return json({ ok: true });
   }
   if (path === '/api/notices' && method === 'GET') {
@@ -1441,10 +1486,21 @@ async function api(request, env, ctx, url) {
     }
     const say = SAYS[b.say] ? b.say : 'tap';
     const [line, sub] = SAYS[say];
-    const text = `${person.display_name} ${line}`;
-    poke(env, ctx, space, { type: 'tap', say, from: person.id, name: person.display_name, text, except: me.accountId, ...(only && { only: only.account_id || 'nobody' }) });
-    await notify(env, to, { id: `tap:${person.id}:${Date.now()}:${randomToken(6)}`, space_id: space, kind: 'tap', title: text, body: sub }, fetch, ctx);
+    const text = `${person.display_name} ${line}`, at = Date.now();
+    poke(env, ctx, space, { type: 'tap', at, say, from: person.id, name: person.display_name, text, except: me.accountId, ...(only && { only: only.account_id || 'nobody' }) });
+    await notify(env, to, { id: `tap:${person.id}:${at}:${randomToken(6)}`, at, space_id: space, kind: 'tap', title: text, body: sub }, fetch, ctx);
     return json({ to: to.length });
+  }
+  // Taps sent to you after `since` (this server's clock), so a phone that was asleep can show what it missed.
+  // Each device keeps its own `since`; the service worker's "seen" marks are left alone.
+  if (rest[0] === 'taps' && method === 'GET') {
+    const now = Date.now(), since = Number(url.searchParams.get('since')) || now;
+    const rows = await all(env, "SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND space_id = ? AND kind = 'tap' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
+      me.accountId, space, Math.max(since, now - 3 * 86400e3));
+    const taps = (await openAll(env, 'notices', rows, me.accountId)).map((n) => ({
+      at: n.created_at, text: n.title, say: Object.keys(SAYS).find((k) => n.title.endsWith(` ${SAYS[k][0]}`)) || 'tap',
+    }));
+    return json({ now, taps });
   }
   if (rest[0] === 'export' && method === 'GET') {
     const [s, people, moments, photos] = await Promise.all([

@@ -128,4 +128,6 @@ export const MIGRATIONS = [
   'ALTER TABLE photos ADD COLUMN pos INTEGER',
   // Stored size of a photo (full + thumbnail, bytes), for the per-space storage cap. NULL for photos stored before.
   'ALTER TABLE photos ADD COLUMN bytes INTEGER',
+  // The iPhone app's push target is 'apns:<token>' in push_endpoint; push_key (sealed) encrypts the words for that phone.
+  'ALTER TABLE devices ADD COLUMN push_key TEXT',
 ];
