@@ -11,13 +11,13 @@ import { checkFile, planImport, toExport, dedupeKey, noteKey, KINDS, STICKERS, L
 
 export { SpaceHub };
 
-const MAX_PEOPLE = 8;
+const MAX_PEOPLE = 25;
 const LINK_TTL = 10 * 60e3;
 // Invites and sign-in links only ask to get in: someone already in the space approves the device (REQUEST_TTL to do it).
 const INVITE_TTL = 2 * 86400e3;
 const REJOIN_TTL = 15 * 60e3;
 const REQUEST_TTL = 60 * 60e3;
-const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
+const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B', '#E58B7B', '#5BB8D4', '#B39A5E', '#A9A3F0'];
 const ID = /^[A-Za-z0-9_-]{8,40}$/;
 const NOTE_KINDS = ['thing', 'gift'];
 // Private spaces: text a phone encrypted ('e2e1:' + base64) is stored and passed on, never read. Photos arrive as
@@ -98,7 +98,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '17';
+const SCHEMA_VERSION = '18';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -181,6 +181,15 @@ function cleanHome(h) {
   if (!name) return { name: null, lat: null, lng: null };
   const ok = typeof h.lat === 'number' && typeof h.lng === 'number' && Math.abs(h.lat) <= 90 && Math.abs(h.lng) <= 180;
   return { name, lat: ok ? h.lat : null, lng: ok ? h.lng : null };
+}
+/** A birthday: 'YYYY-MM-DD', or 'MM-DD' when the year isn't said. { md, year }, both null to clear it. */
+export function cleanBirthday(v, now = Date.now()) {
+  if (v == null || v === '') return { md: null, year: null };
+  const m = /^(?:(\d{4})-)?(\d{2}-\d{2})$/.exec(String(v));
+  if (!m || !validDate(`${m[1] || '2000'}-${m[2]}`)) fail(400, 'Pick a real day for the birthday.');
+  const year = m[1] ? Number(m[1]) : null;
+  if (year && (year < 1900 || `${year}-${m[2]}` > new Date(now + 86400e3).toISOString().slice(0, 10))) fail(400, 'Check the year of the birthday.');
+  return { md: m[2], year };
 }
 const cleanColor = (c, fallback) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c.toUpperCase() : fallback);
 
@@ -478,6 +487,29 @@ export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
       }, fetchImpl);
     }
   }
+  return sent + await sendBirthdays(env, now, fetchImpl);
+}
+
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+/** Birthdays: at 8 in the morning, each person's own time, to everyone in the space but the person themselves. */
+async function sendBirthdays(env, now, fetchImpl) {
+  const mds = [-1, 0, 1].map((o) => new Date(now + o * 86400e3).toISOString().slice(5, 10));
+  const born = await all(env, `SELECT id, space_id, display_name, birthday, account_id FROM people
+    WHERE deleted = 0 AND gone = 0 AND (birthday IN (?, ?, ?) OR birthday = '02-29')`, ...mds);
+  let sent = 0;
+  for (const b of born) {
+    const people = await all(env, 'SELECT account_id, timezone FROM people WHERE space_id = ? AND deleted = 0 AND id != ? AND account_id IS NOT NULL', b.space_id, b.id);
+    // Someone you share two spaces with has one birthday: the same id in both, so you hear about it once.
+    const who = b.account_id ? (await sha256(`heartmap-bday:${b.account_id}`)).slice(0, 24) : b.id;
+    for (const p of people) {
+      const { date, hour } = localNow(validTimezone(p.timezone) ? p.timezone : 'UTC', now);
+      const md = b.birthday === '02-29' && !isLeap(Number(date.slice(0, 4))) ? '02-28' : b.birthday;
+      if (hour !== 8 || date.slice(5) !== md || p.account_id === b.account_id) continue;
+      sent += await notify(env, [p.account_id], {
+        id: `bday:${who}:${date.slice(0, 4)}`, space_id: b.space_id, kind: 'reminder', title: `It's ${b.display_name}'s birthday today 🎂`, body: 'Send them some love.',
+      }, fetchImpl);
+    }
+  }
   return sent;
 }
 
@@ -540,6 +572,12 @@ async function creatorOf(env, space) {
   const id = s?.created_by || (await first(env, 'SELECT id FROM people WHERE space_id = ? AND local = 0 ORDER BY rowid LIMIT 1', space))?.id;
   return id ? first(env, 'SELECT * FROM people WHERE id = ? AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL', id) : null;
 }
+/** Who runs the space: whoever started it, and the admins they picked. Empty once they have all left. */
+async function adminsOf(env, space) {
+  const [creator, rest] = await Promise.all([creatorOf(env, space),
+    all(env, 'SELECT * FROM people WHERE space_id = ? AND admin = 1 AND deleted = 0 AND gone = 0 AND account_id IS NOT NULL ORDER BY rowid', space)]);
+  return [...(creator ? [creator] : []), ...rest.filter((p) => p.id !== creator?.id)];
+}
 /** The people who vote on removing `target`: everyone else who has joined. */
 const votersOn = (env, space, target) => all(env, `SELECT id, account_id, display_name FROM people WHERE space_id = ? AND id != ?
   AND deleted = 0 AND gone = 0 AND local = 0 AND account_id IS NOT NULL`, space, target);
@@ -550,7 +588,7 @@ async function removePerson(env, ctx, space, p, how, by) {
   const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, 'UPDATE people SET account_id = NULL, gone = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
+    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
     q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
@@ -783,11 +821,11 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
       + (SELECT COUNT(*) FROM notes WHERE space_id = ?1 AND deleted = 0 AND e2e != ?2)
       + (SELECT COUNT(*) FROM photos WHERE space_id = ?1 AND deleted = 0 AND r2_key IS NOT NULL AND e2e != ?2) AS n`, space, s.e2e),
   ]);
-  const [creator, removals, requests] = await Promise.all([creatorOf(env, space), openRemovals(env, space, pid),
+  const [admins, creator, removals, requests] = await Promise.all([adminsOf(env, space), creatorOf(env, space), openRemovals(env, space, pid),
     all(env, `SELECT id, person_id AS person, kind, label, check_code AS "check", pub, created_at, expires_at FROM join_requests
       WHERE space_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at`, space, Date.now())]);
   const [people, moments, photos, edits, comments, notes] = await Promise.all([
-    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, rev, deleted FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.rev, p.deleted, ${VISIBLE} AS vis
@@ -812,7 +850,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true 
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
   return {
-    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, created_at: s.created_at,
+    rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, admins: admins.map((p) => p.id), created_at: s.created_at,
       e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
     key_requests: keyRequests, my_key: myKey || null,
     removals,
@@ -1203,7 +1241,7 @@ async function api(request, env, ctx, url) {
     const name = cleanText(b.me?.name, LIMITS.name) || fail(400, 'Tell us your name.');
     // Two people (partner) or a circle (others, up to MAX_PEOPLE in all).
     const others = (Array.isArray(b.others) ? b.others : b.partner ? [b.partner] : [])
-      .map((o) => ({ name: cleanText(o?.name, LIMITS.name), color: o?.color, local: o?.local ? 1 : 0 })).filter((o) => o.name).slice(0, MAX_PEOPLE - 1);
+      .map((o) => ({ name: cleanText(o?.name, LIMITS.name), color: o?.color, local: o?.local ? 1 : 0, relation: cleanText(o?.relation, LIMITS.relation) })).filter((o) => o.name).slice(0, MAX_PEOPLE - 1);
     const members = others.filter((o) => !o.local).length;
     const shape = members > 1 ? 'circle' : members ? 'two' : 'solo';
     const tz = validTimezone(b.me?.timezone) ? b.me.timezone : 'UTC';
@@ -1211,10 +1249,12 @@ async function api(request, env, ctx, url) {
     const ids = others.map(() => uid());
     const family = b.family ? 1 : 0;
     const title = cleanText(b.name, 60) || (family ? `${name}'s family` : shape === 'circle' ? `${name}'s circle` : shape === 'two' ? `${name} & ${others.find((o) => !o.local).name}` : `${name}'s journal`);
+    // A family is run by whoever starts it (and the admins they pick); a circle votes, unless they change it.
+    const labels = await Promise.all(others.map((o, i) => (o.relation ? seal(env, 'people', { relation: o.relation }, space, ids[i]) : {})));
     await env.DB.batch([
-      q(env, 'INSERT INTO spaces (id, name, shape, family, rev, created_at, created_by) VALUES (?, ?, ?, ?, 1, ?, ?)', space, title, shape, family, now, meId),
+      q(env, 'INSERT INTO spaces (id, name, shape, family, remove_rule, rev, created_at, created_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?)', space, title, shape, family, family ? 'creator' : 'majority', now, meId),
       q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', meId, space, name, cleanColor(b.me?.color, COLORS[0]), me.accountId, tz, now),
-      ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, now)),
+      ...others.map((o, i) => q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, home_name, relation, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?)', ids[i], space, o.name, cleanColor(o.color, COLORS[(i + 1) % COLORS.length]), tz, o.local, labels[i].home_name ?? null, labels[i].relation ?? null, now)),
     ]);
     await widen(env, me, [space]);
     const invites = [];
@@ -1254,8 +1294,8 @@ async function api(request, env, ctx, url) {
     let rule = s.remove_rule;
     if ('remove_rule' in b && b.remove_rule !== rule) {
       if (!REMOVE_RULES.includes(b.remove_rule)) fail(400, 'Pick creator, majority or all.');
-      const c = await creatorOf(env, space);
-      if (c && c.id !== person.id) fail(403, `Only ${c.display_name}, who started this space, can change how people are removed.`);
+      const run = await adminsOf(env, space);
+      if (run.length && !run.some((c) => c.id === person.id)) fail(403, `Only ${run[0].display_name}${run.length > 1 ? ' and the other admins' : ', who started this space,'} can change how people are removed.`);
       rule = b.remove_rule;
     }
     const rev = await bump(env, space);
@@ -1268,27 +1308,49 @@ async function api(request, env, ctx, url) {
     const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
     if (!p) fail(404, 'No such person.');
     await open(env, 'people', p);
+    const relation = 'relation' in b ? cleanText(b.relation, LIMITS.relation) : p.relation;
+    const bday = 'birthday' in b ? cleanBirthday(b.birthday) : { md: p.birthday, year: p.birth_year };
     const home = 'home' in b ? cleanHome(b.home) : { name: p.home_name, lat: p.home_lat, lng: p.home_lng };
     const rev = await bump(env, space);
-    const t = await seal(env, 'people', { home_name: home.name, home_lat: home.lat, home_lng: home.lng }, space, p.id);
-    await run(env, 'UPDATE people SET display_name = ?, color = ?, timezone = ?, home_name = ?, home_lat = ?, home_lng = ?, rev = ?, updated_at = ? WHERE id = ?',
+    const t = await seal(env, 'people', { home_name: home.name, home_lat: home.lat, home_lng: home.lng, relation, birth_year: bday.year }, space, p.id);
+    await run(env, 'UPDATE people SET display_name = ?, color = ?, timezone = ?, home_name = ?, home_lat = ?, home_lng = ?, relation = ?, birth_year = ?, birthday = ?, rev = ?, updated_at = ? WHERE id = ?',
       cleanText(b.name, LIMITS.name) || p.display_name, cleanColor(b.color, p.color), validTimezone(b.timezone) ? b.timezone : p.timezone,
-      t.home_name, t.home_lat, t.home_lng, rev, Date.now(), p.id);
+      t.home_name, t.home_lat, t.home_lng, t.relation, t.birth_year, bday.md, rev, Date.now(), p.id);
     return changed(rev);
   }
   if (rest[0] === 'people' && !rest[1] && method === 'POST') {
     const b = await body(request);
     const n = await first(env, 'SELECT COUNT(*) AS n FROM people WHERE space_id = ? AND deleted = 0 AND gone = 0', space);
     if (n.n >= MAX_PEOPLE) fail(400, `A space holds up to ${MAX_PEOPLE} people.`);
-    const id = uid();
+    const id = uid(), name = cleanText(b.name, LIMITS.name) || fail(400, 'Give them a name.');
+    const relation = cleanText(b.relation, LIMITS.relation), bday = cleanBirthday(b.birthday);
+    const t = relation || bday.year ? await seal(env, 'people', { relation, birth_year: bday.year }, space, id) : {};
     const rev = await bump(env, space);
     await env.DB.batch([
-      q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)',
-        id, space, cleanText(b.name, LIMITS.name) || fail(400, 'Give them a name.'), cleanColor(b.color, COLORS[n.n % COLORS.length]), person.timezone, b.local ? 1 : 0, rev, Date.now()),
+      q(env, 'INSERT INTO people (id, space_id, display_name, color, account_id, timezone, local, home_name, relation, birth_year, birthday, rev, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, space, name, cleanColor(b.color, COLORS[n.n % COLORS.length]), person.timezone, b.local ? 1 : 0, t.home_name ?? null, t.relation ?? null, t.birth_year ?? null, bday.md, rev, Date.now()),
       reshape(env, space),
     ]);
     poke(env, ctx, space, { type: 'changed', rev });
     return json({ rev, id }, 201);
+  }
+  // Admins help whoever started the space run it. Whoever started it picks them; once they've left, the admins do.
+  if (rest[0] === 'people' && rest[1] && rest[2] === 'admin' && method === 'POST') {
+    const b = await body(request);
+    if (actor !== person) fail(400, 'Switch back to yourself first.');
+    const creator = await creatorOf(env, space), run_ = await adminsOf(env, space);
+    if (creator ? creator.id !== person.id : !run_.some((a) => a.id === person.id)) fail(403, creator ? `Only ${creator.display_name}, who started this space, can pick admins.` : 'Only an admin can pick admins.');
+    const p = await first(env, 'SELECT * FROM people WHERE id = ? AND space_id = ? AND deleted = 0 AND gone = 0', rest[1], space);
+    if (!p) fail(404, 'No such person.');
+    if (p.id === creator?.id) fail(400, 'Whoever started the space always runs it.');
+    if (!p.account_id || p.local) fail(400, `${p.display_name} has to join first.`);
+    const rev = await bump(env, space);
+    await run(env, 'UPDATE people SET admin = ?, rev = ?, updated_at = ? WHERE id = ?', b.admin ? 1 : 0, rev, Date.now(), p.id);
+    if (b.admin && !p.admin) {
+      const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
+      await notify(env, [p.account_id], { space_id: space, kind: 'admin', title: `You're an admin of ${s.name} now`, body: `${person.display_name} asked you to help run it.` }, fetch, ctx);
+    }
+    return changed(rev);
   }
   // Leaving: always yours to do.
   if (rest[0] === 'leave' && method === 'POST') {
@@ -1308,9 +1370,10 @@ async function api(request, env, ctx, url) {
       await run(env, 'DELETE FROM removal_votes WHERE space_id = ? AND target = ? AND voter = ?', space, p.id, person.id);
       return changed(await bump(env, space));
     }
-    const creator = s.remove_rule === 'creator' ? await creatorOf(env, space) : null;
-    if (creator) {
-      if (creator.id !== person.id) fail(403, `In this space only ${creator.display_name} can remove people.`);
+    const deciders = s.remove_rule === 'creator' ? await adminsOf(env, space) : [];
+    if (deciders.length) {
+      if (!deciders.some((a) => a.id === person.id)) fail(403, `In this space only ${deciders.map((a) => a.display_name).join(' or ')} can remove people.`);
+      if (p.id === (await creatorOf(env, space))?.id) fail(403, `${p.display_name} started this space and can't be removed.`);
       return json({ removed: true, rev: await removePerson(env, ctx, space, p, `${person.display_name} removed you.`, me.accountId) });
     }
     const now = Date.now();
@@ -1570,14 +1633,14 @@ async function api(request, env, ctx, url) {
   if (rest[0] === 'export' && method === 'GET') {
     const [s, people, moments, photos] = await Promise.all([
       first(env, 'SELECT name, shape FROM spaces WHERE id = ?', space),
-      all(env, 'SELECT id, display_name, color FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
+      all(env, 'SELECT id, display_name, color, home_name, relation, birthday, birth_year FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
       all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
         WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE} ORDER BY m.starts_at`, space, person.id, person.id),
       all(env, 'SELECT id, moment_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
     ]);
     const comments = await all(env, 'SELECT id, moment_id, person_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     const notes = await all(env, "SELECT id, about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?) ORDER BY created_at", space, person.id);
-    await Promise.all([openAll(env, 'moments', moments, space), openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space)]);
+    await Promise.all([openAll(env, 'people', people, space), openAll(env, 'moments', moments, space), openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space)]);
     // ?files=1 (automatic backups): photos stored in Heartmap are listed as photos/<id>.jpg; the app zips the files in.
     const file = toExport({ space: s, people, moments, photos, comments, notes }, { files: url.searchParams.get('files') === '1' });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });

@@ -48,17 +48,26 @@ export const state = {
   token: null, account: null, spaces: [], limited: false, spaceId: null, ...blank(),
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
 };
+// What the copy on this device holds. A phone that updates the app may have skipped over things its older version
+// didn't know (it synced past them), so a copy saved in an older format is fetched again from the start.
+const FORMAT = 2;
 const listeners = new Set();
 export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
 
+/** A saved copy, ready to put in state. What's in it shows at once; an older format syncs from the start. */
+function fromSaved(saved) {
+  if (!saved) return null;
+  const { format, ...rest } = saved;
+  return format === FORMAT ? rest : { ...rest, rev: 0 };
+}
 let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
   const { token, account, spaces, limited, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, locked } = state;
   const saved = [kvSet('state', { account, spaces, limited, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, locked }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, locked, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -68,6 +77,8 @@ export const people = () => Object.values(state.people).filter((p) => !p.deleted
 export const me = () => state.people[state.meId];
 /** The real people besides you (not profiles on this phone). */
 export const others = () => people().filter((p) => p.id !== state.meId && !p.local);
+/** You help run this space: you started it, or whoever did made you an admin. */
+export const isAdmin = (id = state.meId) => (state.space?.admins || []).includes(id);
 /** Profiles that live on this phone: a solo journal's selves, headmates, companions. */
 export const profiles = () => people().filter((p) => p.local);
 /** Who is writing on this device: you, or one of the profiles. */
@@ -131,7 +142,7 @@ export async function init() {
   const saved = await kvGet('state').catch(() => null);
   if (saved && state.token) {
     // Up to 1.19 the one space was saved in 'state' itself.
-    Object.assign(state, saved.spaceId && !saved.people ? await kvGet(`space:${saved.spaceId}`).catch(() => null) : null, saved);
+    Object.assign(state, saved.spaceId && !saved.people ? fromSaved(await kvGet(`space:${saved.spaceId}`).catch(() => null)) : null, saved.people ? fromSaved(saved) : saved);
     state.meId ??= state.spaces?.find((s) => s.id === state.spaceId)?.me || null;
     state.hasKey = !!(await spaceKey());
     if (!state.spaces.length && state.spaceId) state.spaces = [{ id: state.spaceId, me: state.meId, name: state.space?.name || '', e2e: !!state.space?.e2e }];
@@ -230,7 +241,7 @@ export async function switchSpace(id) {
   const [saved, key] = await Promise.all([kvGet(`space:${id}`).catch(() => null), spaceKey(id)]);
   if (turn !== opening) return false; // another switch was asked for meanwhile
   // Everything is replaced, never emptied in place: work still going on the last space keeps its own objects.
-  Object.assign(state, blank(), saved, { spaceId: id, meId: s.me, hasKey: !!key });
+  Object.assign(state, blank(), fromSaved(saved), { spaceId: id, meId: s.me, hasKey: !!key });
   state.space ??= { id, name: s.name, e2e: s.e2e };
   syncing = null; syncAgain = false;
   markSeen();
@@ -263,7 +274,7 @@ export async function loadMe(prefer = null) {
 
 export async function createSpace({ myName, names, local = [], title = null, family = false }) {
   await newAccount();
-  const r = await api('POST', '/api/spaces', { name: title || undefined, family, me: { name: myName, timezone: timezone() }, others: [...names.map((name) => ({ name })), ...local.map((name) => ({ name, local: true }))] });
+  const r = await api('POST', '/api/spaces', { name: title || undefined, family, me: { name: myName, timezone: timezone() }, others: [...names.map((n) => (typeof n === 'string' ? { name: n } : n)), ...local.map((name) => ({ name, local: true }))] });
   await loadMe(r.space);
   return r;
 }
@@ -358,7 +369,12 @@ export function sync() {
       state.hasKey = !!key;
       state.keyRequests = keyRequests;
       if (key || !r.space.e2e) state.keyRequest = null;
-      if (state.rev === 0) { state.people = {}; state.moments = {}; state.photos = {}; state.edits = {}; state.comments = {}; state.notes = {}; }
+      if (state.rev === 0) {
+        // Starting over: everything is replaced, except what was made here and hasn't been sent yet.
+        const unsent = (rows) => Object.fromEntries(Object.entries(rows || {}).filter(([id]) => pendingIds.has(id)));
+        state.people = {}; state.edits = {};
+        for (const k of ['moments', 'photos', 'comments', 'notes']) state[k] = unsent(state[k]);
+      }
       state.edits ??= {}; state.comments ??= {}; state.notes ??= {};
       state.space = r.space;
       const listed = state.spaces.find((s) => s.id === space);

@@ -1,5 +1,5 @@
 // Encryption at rest for Standard spaces. Photos in R2 and the free text in D1 (titles, notes, places, comments,
-// edit history, little things, gift ideas, notices, home cities) are stored scrambled with AES-GCM under one key,
+// edit history, little things, gift ideas, notices, home cities, family labels, birth years) are stored scrambled with AES-GCM under one key,
 // the Worker secret HEARTMAP_DATA_KEY (32 random bytes, base64). The worker unscrambles on the way out, so phones
 // see exactly what they did before. This keeps the data unreadable in the Cloudflare dashboard; it is not
 // end-to-end, since the worker holds the key.
@@ -33,7 +33,7 @@ export const SEALED = {
   notes: ['body', 'label'],
   moment_edits: ['changes'],
   notices: ['title', 'body'],
-  people: ['home_name', 'home_lat', 'home_lng'],
+  people: ['home_name', 'home_lat', 'home_lng', 'relation', 'birth_year'], // only ever add at the end: older rows hold fewer
 };
 
 const te = new TextEncoder(), td = new TextDecoder();
@@ -89,7 +89,7 @@ export async function open(env, table, row, scope = row?.[scopeCol(table)]) {
   if (!key) throw new Error(`A ${table} row is sealed but HEARTMAP_DATA_KEY is not set.`);
   const aad = isLegacy(v) ? table : aadOf(table, scope, row.id);
   const values = JSON.parse(td.decode(await decrypt(key, unb64(v.slice(4)), aad)));
-  fields.forEach((f, i) => { if (i === 0 || f in row) row[f] = values[i]; });
+  fields.forEach((f, i) => { if (i === 0 || f in row) row[f] = values[i] ?? null; });
   return row;
 }
 export const openAll = (env, table, rows, scope) => Promise.all(rows.map((r) => open(env, table, r, scope ?? r?.[scopeCol(table)])));

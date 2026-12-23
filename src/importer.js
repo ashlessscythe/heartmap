@@ -6,7 +6,7 @@ export const KINDS = ['date', 'happening', 'trip', 'milestone', 'plan'];
 export const STICKERS = ['heart', 'star', 'laugh', 'cozy', 'spicy', 'sparkle', 'flower', 'coffee'];
 export const MAX_MOMENTS = 2000;
 export const MAX_NOTES = 500;
-export const LIMITS = { title: 120, place: 160, note: 2000, name: 40, noteLabel: 60, noteBody: 1000 };
+export const LIMITS = { title: 120, place: 160, note: 2000, name: 40, noteLabel: 60, noteBody: 1000, relation: 24 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -197,7 +197,8 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
     app: 'heartmap',
     exported_at: new Date().toISOString(),
     space: { name: space.name, shape: space.shape },
-    people: people.map((p) => ({ name: p.display_name, color: p.color })),
+    people: people.map((p) => ({ name: p.display_name, color: p.color, ...(p.relation && { relation: p.relation }),
+      ...(p.birthday && { birthday: p.birth_year ? `${p.birth_year}-${p.birthday}` : p.birthday }) })),
     moments: moments.map((m) => {
       const [date, time] = m.starts_at.split('T');
       const o = { date };

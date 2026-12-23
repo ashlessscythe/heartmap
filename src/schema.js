@@ -137,4 +137,10 @@ export const MIGRATIONS = [
   'ALTER TABLE join_requests ADD COLUMN scope TEXT',
   // 1 when whoever started the space said it's for their family. shape still follows how many people are in it.
   'ALTER TABLE spaces ADD COLUMN family INTEGER NOT NULL DEFAULT 0',
+  // What someone is in a family ("Grandma", "Uncle"; relation, sealed) and their birthday: MM-DD as it is, since the
+  // reminders look for it, and the year (optional, sealed). admin = 1: helps whoever started the space run it.
+  'ALTER TABLE people ADD COLUMN relation TEXT',
+  'ALTER TABLE people ADD COLUMN birthday TEXT',
+  'ALTER TABLE people ADD COLUMN birth_year INTEGER',
+  'ALTER TABLE people ADD COLUMN admin INTEGER NOT NULL DEFAULT 0',
 ];

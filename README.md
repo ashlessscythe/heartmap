@@ -12,7 +12,7 @@ solo profiles can switch on later without a migration.
 - License: MIT (see `LICENSE`). Self-contained so it can move to its own repo.
 
 ## What works
-- **Circles**: "A circle" at setup (or adding a third person in Us) holds up to 8 people, a color each, with an
+- **Circles**: "A circle" at setup (or adding a third person in Us) holds up to 25 people, a color each, with an
   invite per person. A moment can be "only who was there": others never get it in sync (it goes out as deleted if it
   was made private), nor its photos, comments, pushes or reminders, and it's left out of their export. Taps go to
   everyone or one person. People who haven't joined can be removed.

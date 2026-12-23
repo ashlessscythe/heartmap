@@ -343,3 +343,11 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
   padding: 14px 18px; border: 3px dashed var(--rose); border-radius: 22px; background: var(--cream); color: var(--rose-ink); font-weight: 800; font-size: 17px; text-align: center;
   box-shadow: 0 8px 24px rgba(30, 20, 28, 0.2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drop-on { outline: 3px solid var(--rose); outline-offset: 2px; border-radius: 16px; }
+
+/* families: labels, birthdays, more people */
+.rel { display: inline-block; vertical-align: middle; font: 800 12px var(--font-body); letter-spacing: 0; text-transform: none; padding: 2px 9px; border-radius: 10px; background: var(--lav); color: var(--lav-ink); }
+.avatar.more { background: var(--line); font-size: 12px; }
+.bday { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.bday select, .bday input { padding: 0 8px; }
+.cal .cake { font-size: 9px; line-height: 6px; font-weight: 400; }
+.chips.scroll.rels { margin: 0 -18px; padding: 2px 18px 4px; }

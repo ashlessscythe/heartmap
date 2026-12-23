@@ -1539,3 +1539,69 @@ test('a family space: the choice is kept, names the space, and changes nothing a
   const two = (await a.post('/api/spaces', { me: { name: 'Yael' }, partner: { name: 'Riley' } })).body;
   assert.equal((await a.get(`/api/spaces/${two.space}/sync?since=0`)).body.space.family, false);
 });
+
+test('family: labels and birthdays are stored sealed, shown to everyone, kept when an older app saves without them', async () => {
+  const env = fresh(), a = client(env);
+  await a.signUp();
+  const s = (await a.post('/api/spaces', { family: true, me: { name: 'Yael', timezone: 'UTC' }, others: [{ name: 'Mum', relation: 'Grandma' }, { name: 'Dan' }] })).body;
+  const b = `/api/spaces/${s.space}`;
+  const ppl = async () => Object.fromEntries((await a.get(`${b}/sync?since=0`)).body.people.map((p) => [p.display_name, p]));
+  assert.equal((await ppl()).Mum.relation, 'Grandma');
+  const mum = (await ppl()).Mum.id;
+  assert.equal((await a.put(`${b}/people/${mum}`, { birthday: '1961-02-29' })).status, 400);
+  assert.equal((await a.put(`${b}/people/${mum}`, { birthday: '2999-02-20' })).status, 400);
+  assert.equal((await a.put(`${b}/people/${mum}`, { birthday: '1960-02-29' })).status, 200);
+  assert.equal((await a.put(`${b}/people/${mum}`, { name: 'Mama' })).status, 200);
+  const m = (await ppl()).Mama;
+  assert.deepEqual([m.relation, m.birthday, m.birth_year], ['Grandma', '02-29', 1960]);
+  if (!process.env.HEARTMAP_TEST_PLAIN) {
+    const raw = env.DB.raw.prepare('SELECT * FROM people WHERE id = ?').get(mum);
+    assert.ok(raw.home_name.startsWith('hm2:') && raw.relation == null && raw.birth_year == null);
+  }
+  const kid = (await a.post(`${b}/people`, { name: 'Bo', local: true, relation: 'Kid', birthday: '06-01' })).body;
+  assert.equal(kid.id && (await ppl()).Bo.relation, 'Kid');
+  assert.equal((await a.get(`${b}/export`)).body.people.find((p) => p.name === 'Mama').birthday, '1960-02-29');
+  await a.put(`${b}/people/${mum}`, { birthday: null, relation: null });
+  assert.deepEqual([(await ppl()).Mama.birthday, (await ppl()).Mama.relation], [null, null]);
+});
+
+test('birthdays: a reminder at 8 for the others, once even when two spaces are shared, never for the person', async () => {
+  const { env, a, b, space, riley } = await couple();
+  // The same two people in a second space.
+  const s2 = (await a.post('/api/spaces', { family: true, me: { name: 'Yael', timezone: 'America/Denver' }, others: [{ name: 'Riley' }] })).body;
+  const r2 = (await join(b, s2.invite, a, s2.space)).body.me;
+  await a.put(`/api/spaces/${space}/people/${riley}`, { birthday: '1990-02-29' });
+  await a.put(`/api/spaces/${s2.space}/people/${r2}`, { birthday: '02-29' });
+  await sendReminders(env, Date.parse('2027-02-28T15:05:00Z')); // 8 in Denver, not a leap year
+  await sendReminders(env, Date.parse('2027-02-28T07:05:00Z')); // 8 in Berlin, where Riley is
+  const titles = async (c) => (await c.get('/api/notices')).body.filter((n) => /birthday/.test(n.title)).map((n) => n.title);
+  assert.deepEqual(await titles(a), ["It's Riley's birthday today 🎂"]);
+  assert.deepEqual(await titles(b), []);
+});
+
+test('family: whoever starts it runs it and picks admins, who can remove people but not the one who started it', async () => {
+  const env = fresh(), a = client(env), m = client(env), d = client(env);
+  await a.signUp(); await m.signUp(); await d.signUp();
+  const s = (await a.post('/api/spaces', { family: true, me: { name: 'Yael' }, others: [{ name: 'Mum' }, { name: 'Dan' }] })).body;
+  const b = `/api/spaces/${s.space}`, [mum, dan] = s.invites.map((i) => i.person);
+  assert.equal((await a.post(`${b}/people/${mum}/admin`, { admin: true })).status, 400, 'not before joining');
+  await join(m, s.invites[0].code, a, s.space); await join(d, s.invites[1].code, a, s.space);
+  assert.equal((await m.post(`${b}/people/${dan}/remove`)).status, 403);
+  assert.equal((await m.post(`${b}/people/${mum}/admin`, { admin: true })).status, 403);
+  assert.equal((await a.post(`${b}/people/${mum}/admin`, { admin: true })).status, 200);
+  const sp = (await d.get(`${b}/sync?since=0`)).body.space;
+  assert.deepEqual([sp.remove_rule, sp.admins], ['creator', [s.me, mum]]);
+  assert.equal((await m.post(`${b}/people/${s.me}/remove`)).status, 403);
+  assert.equal((await m.post(`${b}/people/${dan}/remove`)).body.removed, true);
+  // The creator leaves: the admin runs it.
+  await a.post(`${b}/leave`);
+  assert.deepEqual((await m.get(`${b}/sync?since=0`)).body.space.admins, [mum]);
+});
+
+test('a space holds 25 people', async () => {
+  const env = fresh(), a = client(env);
+  await a.signUp();
+  const s = (await a.post('/api/spaces', { family: true, me: { name: 'Yael' }, others: Array.from({ length: 30 }, (_, i) => ({ name: `P${i}` })) })).body;
+  assert.equal(s.invites.length, 24);
+  assert.equal((await a.post(`/api/spaces/${s.space}/people`, { name: 'One more' })).status, 400);
+});

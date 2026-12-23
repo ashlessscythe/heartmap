@@ -12,7 +12,7 @@ export const KINDS = {
   milestone: { label: 'Milestone', color: '#3FA39A', soft: '#D7F0EC' },
   plan: { label: 'Plan', color: '#8E7CE0', soft: '#E6E0FA' },
 };
-export const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B'];
+export const COLORS = ['#F29A5B', '#F2A3B5', '#8E7CE0', '#3FA39A', '#E9A23B', '#5B8DEF', '#C76BB8', '#6FAF5B', '#E58B7B', '#5BB8D4', '#B39A5E', '#A9A3F0'];
 
 const H = 'M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z';
 export const STICKERS = {
@@ -107,6 +107,15 @@ export function nextAnniversary(m, from = today()) {
   if (day < from) day = onYear(m, y + 1);
   const years = Number(day.slice(0, 4)) - start;
   return years >= 1 ? { day, years, days: daysBetween(from, day) } : null;
+}
+/** Someone's next birthday, today included: { day, days, turns } (turns is null when the year isn't known), or null. */
+export function nextBirthday(p, from = today()) {
+  if (!p?.birthday) return null;
+  const on = (y) => onYear({ starts_at: `2000-${p.birthday}` }, y);
+  const y = Number(from.slice(0, 4));
+  let day = on(y);
+  if (day < from) day = on(y + 1);
+  return { day, days: daysBetween(from, day), turns: p.birth_year ? Number(day.slice(0, 4)) - p.birth_year : null };
 }
 export const yearsLabel = (n) => (n === 1 ? '1 year' : `${n} years`);
 

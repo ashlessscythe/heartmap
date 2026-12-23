@@ -68,7 +68,7 @@ CLOSE, EVEN WHEN APART
 • Long distance mode shows both clocks, how far apart you are, the next visit and a good time to call.
 
 FOR RELATIONSHIPS OF ANY SHAPE
-• Just the two of you, a circle of up to 8 (partners, a polycule, close friends), or just you as a journal.
+• Just the two of you, a circle of up to 25 (partners, a polycule, close friends), or just you as a journal.
 • In a circle, a moment can be for everyone or only for who was there.
 • Profiles let more than one of you write from the same phone.
 

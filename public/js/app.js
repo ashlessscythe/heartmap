@@ -5,7 +5,7 @@ import * as S from './store.js';
 import {
   $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
   daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid, timezone, onYear, nextAnniversary, yearsLabel,
-  distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
+  nextBirthday, distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
@@ -227,7 +227,7 @@ S.on((type, data) => {
     if (!sheetRoute || viewing) {
       const y = scrollY;
       const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
-      if (app.querySelector('.page, .mapwrap') && !typing && !$('#person-edit form', app)) { renderTab(); scrollTo(0, y); }
+      if (app.querySelector('.page, .mapwrap') && !typing && !$('#person-edit form, #add-person form', app)) { renderTab(); scrollTo(0, y); }
     }
   }
   if (type === 'net') updateStatus();
@@ -252,6 +252,8 @@ const photoImg = (p, size = 't', alt = '') => `<img data-photo="${esc(p.id)}" da
 // ---------- small pieces ----------
 
 const avatar = (p, cls = '') => p ? `<span class="avatar ${cls}" style="background:${esc(p.color)}" aria-hidden="true">${esc(p.display_name[0]?.toUpperCase() || '?')}</span>` : '';
+/** Everyone's circles, up to `max`, then how many more. */
+const avatarRow = (list, max = 5) => { const n = list.length > max ? max - 1 : max; return `<span class="avatars">${list.slice(0, n).map((p) => avatar(p)).join('')}${list.length > max ? `<span class="avatar more" aria-label="and ${list.length - n} more">+${list.length - n}</span>` : ''}</span>`; };
 const nameOf = (id) => S.state.people[id]?.display_name || 'Someone';
 function withLine(m) {
   const others = (m.with || []).filter((id) => id !== S.state.meId).map(nameOf);
@@ -390,8 +392,8 @@ function viewHome() {
     .map((r) => voteCard(r)).join('');
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
-      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : `<span class="avatars">${ppl.map((p) => avatar(p)).join('')}</span>`}</header>
-    ${pendingCard()}${S.requests().map(requestCard).join('')}${missedCard()}${pushCard()}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${replayCard()}${memoryCard}
+      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${S.profiles().length ? writerButton() : avatarRow(ppl)}</header>
+    ${pendingCard()}${S.requests().map(requestCard).join('')}${missedCard()}${pushCard()}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${birthdayCard()}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${solo() ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
@@ -401,6 +403,15 @@ function viewHome() {
            <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div>`}
     </div>
   </section>`;
+}
+
+/** Birthdays coming up in the next two weeks (not your own). */
+function birthdayCard() {
+  const soon = S.people().filter((p) => p.id !== S.state.meId).map((p) => ({ p, b: nextBirthday(p) })).filter((x) => x.b && x.b.days <= 14).sort((a, b) => a.b.days - b.b.days);
+  if (!soon.length) return '';
+  return `<div class="card lav"><p class="eyebrow" style="color:var(--lav-ink)">Birthdays</p><div class="list">${soon.slice(0, 4).map(({ p, b }) => `<a class="item" href="#/person/${esc(p.id)}">
+    ${avatar(p)}<span class="grow"><span class="t">${esc(p.display_name)}${b.turns > 0 ? ` turns ${b.turns}` : '\u2019s birthday'}</span><span class="d">${esc(fmtDay(b.day, { weekday: true }))}</span></span>
+    <b>${b.days === 0 ? 'Today 🎂' : b.days === 1 ? 'Tomorrow' : `${b.days} days`}</b></a>`).join('')}</div></div>`;
 }
 
 /** In December and January, the year just gone (or going) as a replay. */
@@ -534,6 +545,15 @@ function viewCalendar() {
     if (!byDay.has(k)) byDay.set(k, []);
     byDay.get(k).push(mo);
   }
+  // Birthdays, by day of this month (Feb 29 shows on the 28th in other years).
+  const bdays = new Map();
+  for (const p of S.people()) {
+    if (!p.birthday) continue;
+    const k = onYear({ starts_at: `2000-${p.birthday}` }, y);
+    if (Number(k.slice(5, 7)) !== m + 1 || (p.birth_year && y < p.birth_year)) continue;
+    if (!bdays.has(k)) bdays.set(k, []);
+    bdays.get(k).push(p);
+  }
   const cells = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w, i) => `<span class="wk" aria-hidden="true">${w}</span>`);
   for (let i = 0; i < first.getDay(); i++) cells.push('<span></span>');
   for (let d = 1; d <= days; d++) {
@@ -543,8 +563,8 @@ function viewCalendar() {
     // A day with photos shows the first one behind the date.
     const cover = [...list].sort(byStart).map((x) => S.photosOf(x.id)[0]).find(Boolean);
     cells.push(`<button data-act="day" data-day="${k}" data-moments="${list.map((x) => esc(x.id)).join(' ')}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''}" aria-pressed="${k === sel}"
-      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}">
-      ${cover ? `<span class="cover" aria-hidden="true">${photoImg(cover)}</span>` : ''}<span>${d}</span><span class="dots">${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
+      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}${bdays.has(k) ? `, ${esc(bdays.get(k).map((p) => p.display_name).join(' and '))}'s birthday` : ''}">
+      ${cover ? `<span class="cover" aria-hidden="true">${photoImg(cover)}</span>` : ''}<span>${d}</span><span class="dots">${bdays.has(k) ? '<b class="cake">🎂</b>' : ''}${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
   }
   const selAnniv = annivs.get(sel) || [];
   const dayList = (byDay.get(sel) || []).filter((x) => !selAnniv.includes(x)).sort(byStart);
@@ -561,8 +581,9 @@ function viewCalendar() {
     <div class="cal">${cells.join('')}</div>
     <div class="card"><div class="row"><h3 class="grow">${esc(fmtDay(sel, { weekday: true }))}</h3>
       <button class="btn quiet" data-act="log" data-day="${sel}">${icon('plus', 18)} Add</button></div>
+      ${(bdays.get(sel) || []).map((p) => `<a class="item" href="#/person/${esc(p.id)}"><span aria-hidden="true">🎂</span><span class="grow"><span class="t">${esc(p.display_name)}${p.birth_year && Number(sel.slice(0, 4)) > p.birth_year ? ` turns ${Number(sel.slice(0, 4)) - p.birth_year}` : '\u2019s birthday'}</span></span></a>`).join('')}
       ${selAnniv.map((x) => `<a class="item" href="#/moment/${esc(x.id)}">${icon('heart', 18, 'style="color:var(--rose)"')}<span class="grow"><span class="t">${esc(yearsLabel(Number(sel.slice(0, 4)) - Number(dayOf(x).slice(0, 4))))} since ${esc(x.title)}</span></span></a>`).join('')}
-      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false, thumb: true })).join('')}</div>` : selAnniv.length ? '' : '<p class="muted small">Nothing on this day.</p>'}
+      ${dayList.length ? `<div class="list">${dayList.map((x) => momentRow(x, { showDate: false, thumb: true })).join('')}</div>` : selAnniv.length || bdays.has(sel) ? '' : '<p class="muted small">Nothing on this day.</p>'}
     </div>
     ${up.length ? `<div class="card pink"><p class="eyebrow">Coming up</p><div class="list">${up.map((x) => momentRow(x)).join('')}</div></div>` : ''}
     ${postponedPlans().length ? `<div class="card"><p class="eyebrow">Postponed</p><p class="small muted">Open one and edit it to pick a new day.</p><div class="list">${postponedPlans().map((x) => momentRow(x)).join('')}</div></div>` : ''}
@@ -802,8 +823,8 @@ function openViewer(list, i) {
 
 // ---------- leaving and removing ----------
 
-const RULES = { creator: 'Whoever started it decides', majority: 'Most of the others agree', all: 'Everyone else agrees' };
-const ruleNow = () => (S.state.space?.remove_rule === 'creator' && !S.state.space?.creator ? 'majority' : S.state.space?.remove_rule || 'majority');
+const RULES = { creator: 'Whoever runs it decides', majority: 'Most of the others agree', all: 'Everyone else agrees' };
+const ruleNow = () => (S.state.space?.remove_rule === 'creator' && !S.state.space?.admins?.length ? 'majority' : S.state.space?.remove_rule || 'majority');
 function voteLine(r) {
   const days = Math.max(1, Math.ceil((r.expires_at - Date.now()) / 86400e3));
   return `${r.voters.length} of ${r.needed} agree so far · ${plural(days, 'day')} left${r.voters.length ? ` · asked by ${esc(r.voters.map((v) => (v === S.state.meId ? 'you' : nameOf(v))).join(', '))}` : ''}`;
@@ -818,10 +839,10 @@ function voteCard(r) {
 }
 function circleRulesCard() {
   if (!S.isCircle()) return '';
-  const rule = ruleNow(), mine = !S.state.space?.creator || S.state.space.creator === S.state.meId;
+  const rule = ruleNow(), admins = S.state.space?.admins || [], mine = !admins.length || S.isAdmin();
   const open = S.removals();
   return `<div class="card"><h3>Removing someone</h3>
-    <p class="small muted">Anyone can leave any time. To remove someone who joined: ${esc(RULES[rule].toLowerCase())}${rule === 'creator' ? ` (${esc(nameOf(S.state.space.creator))})` : ''}. Votes last 7 days, and the person doesn't vote on themselves.</p>
+    <p class="small muted">Anyone can leave any time. To remove someone who joined: ${esc(RULES[rule].toLowerCase())}${rule === 'creator' ? ` (${esc(admins.map((id) => (id === S.state.meId ? 'you' : nameOf(id))).join(', '))})` : ''}. Votes last 7 days, and the person doesn't vote on themselves.</p>
     ${mine ? `<div class="chips" role="group" aria-label="How people are removed">${Object.entries(RULES).map(([k, label]) =>
     `<button class="chip" data-act="remove-rule" data-rule="${k}" aria-pressed="${rule === k}">${label}</button>`).join('')}</div>` : ''}
     ${open.map((r) => `<div class="row">${avatar(S.state.people[r.person])}<p class="small grow"><b>Remove ${esc(S.state.people[r.person].display_name)}?</b> ${voteLine(r)}</p>
@@ -831,11 +852,19 @@ function circleRulesCard() {
 function removeButton(p) {
   if (!p.joined || p.local || p.id === S.state.meId || !S.isCircle()) return '';
   const rule = ruleNow();
-  if (rule === 'creator' && S.state.space.creator !== S.state.meId) return '';
+  if (rule === 'creator' && (!S.isAdmin() || p.id === S.state.space.creator)) return '';
   if (S.removals().some((r) => r.person === p.id && r.voters.includes(S.state.meId))) return '';
   return `<button type="button" class="btn danger" data-act="propose-remove" data-id="${esc(p.id)}">${rule === 'creator' ? 'Remove' : 'Ask to remove'} ${esc(p.display_name)}</button>`;
 }
-
+/** Making someone an admin (or not any more): for whoever started the space, or its admins once they've left. */
+function adminButton(p) {
+  const sp = S.state.space || {};
+  if (!p.joined || p.local || p.id === S.state.meId || p.id === sp.creator || !S.isCircle()) return '';
+  if (sp.creator ? sp.creator !== S.state.meId : !S.isAdmin()) return '';
+  const on = S.isAdmin(p.id);
+  return `<div><button type="button" class="btn ghost" data-act="set-admin" data-id="${esc(p.id)}" data-on="${on ? '' : '1'}">${on ? `Stop ${esc(p.display_name)} being an admin` : `Make ${esc(p.display_name)} an admin`}</button>
+    <p class="small muted" style="margin-top:6px">Admins can change how people are removed, and remove people when that's up to whoever runs the space.</p></div>`;
+}
 
 // ---------- private space (end-to-end) ----------
 
@@ -896,7 +925,7 @@ function privacyCard() {
     <p class="code" style="font-size:17px;overflow-wrap:anywhere" aria-label="Recovery key">${esc(ui.recovery)}</p>
     <div class="chips"><button class="btn ghost" data-act="recovery-copy">Copy</button><button class="btn ghost" data-act="recovery-save">Save as a file</button><button class="btn quiet" data-act="recovery-hide">Done</button></div></div>` : '';
   if (S.isPrivate()) {
-    return `<div class="card"><h3>Private space 🔒</h3><p class="small muted">${PRIVATE_WHAT} Names, days, kinds of moment and who was there are not locked: Heartmap needs them to sort, remind and decide who sees what. Notifications don't say what a moment is called.</p>
+    return `<div class="card"><h3>Private space 🔒</h3><p class="small muted">${PRIVATE_WHAT} Names, family labels, birthdays, days, kinds of moment and who was there are not locked: Heartmap needs them to sort, remind and decide who sees what. Notifications don't say what a moment is called.</p>
       ${sp.unconverted ? `<p class="small">Still locking ${plural(sp.unconverted, 'item')}. Each device locks what it can see, so some wait for the others to open Heartmap.</p>` : ''}
       ${S.state.hasKey ? (ui.recovery ? rec : '<button class="btn ghost" data-act="recovery-show" style="align-self:flex-start">Show the recovery key</button>') : '<p class="small">This device doesn\u2019t have the key yet: see Home.</p>'}
       ${votes.length ? `<p class="small">${mine ? 'You asked to turn Private off.' : 'Someone asked to turn Private off.'} ${voteStatus(votes)}</p>${mine ? '<button class="btn quiet" data-act="privacy-decline" style="align-self:flex-start">Cancel</button>' : ''}`
@@ -960,10 +989,10 @@ function viewUs() {
     <header class="top"><h2>${esc(S.state.space?.name || 'Us')}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
     <div class="card"><h3>People</h3><div class="list">
       ${ppl.map((p) => `<a class="item" href="#/person/${esc(p.id)}">${avatar(p, 'lg')}
-        <span class="grow"><span class="t">${esc(p.display_name)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('heart', 18)}</a>`).join('')}
+        <span class="grow"><span class="t">${esc(p.display_name)}${relTag(p)}</span><span class="d" style="display:block">${p.id === S.state.meId ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${S.isAdmin(p.id) && S.isCircle() ? ' · Admin' : ''}${p.home_name ? ` · ${esc(p.home_name)}` : p.timezone ? ` · ${esc(p.timezone.replace(/_/g, ' '))}` : ''}</span></span>${icon('heart', 18)}</a>`).join('')}
     </div><p class="small muted">Tap someone for their little things${S.others().length ? ' and your secret gift ideas' : ''}.</p>
-    ${S.people().length < 8 ? `<div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
-      <button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button></div>` : ''}
+    ${S.people().length < MAX_PEOPLE ? `<div id="add-person"></div><div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
+      ${S.state.space?.family ? '' : `<button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button>`}</div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     ${spacesCard()}
     <div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>
@@ -1069,7 +1098,7 @@ function giftForm(p, n = null) {
     : '<span class="grow"></span><button class="btn primary" style="min-height:44px">Tuck it away</button>'}</div></form>`;
 }
 function viewPerson(p) {
-  const self = p.id === S.state.meId;
+  const self = p.id === S.state.meId, bday = nextBirthday(p);
   const things = S.notesAbout(p.id, 'thing');
   const gifts = self ? [] : S.notesAbout(p.id, 'gift');
   const open = gifts.filter((g) => !g.done), given = gifts.filter((g) => g.done);
@@ -1080,8 +1109,8 @@ function viewPerson(p) {
       <button class="icon-btn" data-act="note-edit" data-id="${esc(g.id)}" aria-label="Edit">${icon('edit', 16)}</button></div>`);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
       <button class="btn quiet" data-act="person" data-id="${esc(p.id)}">${icon('edit', 16)} Edit details</button></header>
-    <div class="row">${avatar(p, 'lg')}<div class="grow"><h2 style="font-size:30px">${esc(p.display_name)}</h2>
-      <p class="small muted">${self ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${p.home_name ? ` · ${esc(p.home_name)}` : ''}</p></div></div>
+    <div class="row">${avatar(p, 'lg')}<div class="grow"><h2 style="font-size:30px">${esc(p.display_name)}${relTag(p)}</h2>
+      <p class="small muted">${self ? 'You' : p.local ? 'On this phone' : p.joined ? 'Joined' : 'Not joined yet'}${S.isAdmin(p.id) && S.isCircle() ? ' · Admin' : ''}${p.home_name ? ` · ${esc(p.home_name)}` : ''}${bday ? `<br>🎂 ${esc(fmtBirthday(p))}${bday.days === 0 ? ' · today!' : bday.days <= 60 ? ` · in ${plural(bday.days, 'day')}` : ''}` : ''}</p></div></div>
     <div id="person-edit"></div>
     <div class="card"><h3>${icon('heart', 18)} Little things</h3>
       <p class="small muted">${self ? 'Things about you worth remembering.' : `The things to remember about ${esc(p.display_name)}.`} Everyone in ${esc(S.state.space?.name || 'this space')} can see and add to these.</p>
@@ -1099,15 +1128,49 @@ function viewPerson(p) {
     </div>`}`;
 }
 
+// What someone is in the family. One label for everybody to see, so it's how the family as a whole knows them.
+const RELATIONS = ['Parent', 'Kid', 'Partner', 'Sibling', 'Grandparent', 'Grandkid', 'Uncle', 'Aunt', 'Cousin', 'Nephew', 'Niece', 'In-law', 'Family friend'];
+const MAX_PEOPLE = 25;
+const relTag = (p) => (S.state.space?.family && p.relation ? ` <span class="rel">${esc(p.relation)}</span>` : '');
+const relationField = (now = '') => `<fieldset class="f"><legend>In the family</legend><input type="text" name="relation" value="${esc(now || '')}" maxlength="24" placeholder="Pick one, or write your own" aria-label="In the family" autocomplete="off">
+    <div class="chips scroll rels">${RELATIONS.map((r) => `<button type="button" class="chip" data-act="relation" data-r="${r}" aria-pressed="${r === now}">${r}</button>`).join('')}</div>
+    <p class="small muted" style="font-weight:600">Everyone in the space sees the same label, so “Nana” or “Uncle” works best for how most of you know them.</p></fieldset>`;
+const fmtBirthday = (p) => { const [m, d] = p.birthday.split('-').map(Number); return `${MONTHS[m - 1]} ${d}${p.birth_year ? `, ${p.birth_year}` : ''}`; };
+function birthdayField(p = {}) {
+  const [m, d] = (p.birthday || '').split('-').map(Number);
+  return `<fieldset class="f"><legend>Birthday (optional)</legend><div class="bday">
+    <select name="bmonth" aria-label="Month"><option value="">Month</option>${MONTHS.map((x, i) => `<option value="${i + 1}" ${m === i + 1 ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <select name="bday" aria-label="Day"><option value="">Day</option>${Array.from({ length: 31 }, (_, i) => `<option ${d === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+    <input type="text" name="byear" inputmode="numeric" maxlength="4" value="${p.birth_year || ''}" placeholder="Year" aria-label="Year, optional" autocomplete="off"></div>
+    <p class="small muted" style="font-weight:600">Everyone in the space sees it, and gets a reminder that morning. Leave the year out if you'd rather.</p></fieldset>`;
+}
+/** 'YYYY-MM-DD', 'MM-DD' or null, from the birthday fields of a form. */
+function readBirthday(d) {
+  const m = d.get('bmonth'), day = d.get('bday'), y = String(d.get('byear') || '').trim();
+  if (!m && !day && !y) return null;
+  if (!m || !day) throw new Error('Pick both the month and the day of the birthday.');
+  if (y && !/^\d{4}$/.test(y)) throw new Error('Write the birth year with four digits, or leave it out.');
+  return `${y ? `${y}-` : ''}${m.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+/** Adding someone to a family: who they are, and whether they have a phone of their own. */
+const addPersonForm = () => `<form data-form="add-person" class="card lav"><label class="f">Name<input type="text" name="name" maxlength="40" required autocomplete="off"></label>
+    ${relationField()}${birthdayField()}
+    <fieldset class="f"><legend>How will they use it?</legend>
+      <label class="switch"><span>They have their own phone<small class="d" style="display:block;font-weight:600">They get an invite. Turn this off for a young kid, or anyone who'll write from this phone.</small></span><input type="checkbox" name="phone" checked></label></fieldset>
+    <p class="err" role="alert"></p>
+    <div class="row"><button class="btn primary grow">Add</button><button type="button" class="btn ghost" data-act="add-person-cancel">Cancel</button></div></form>`;
+
 function personForm(p) {
   return `<form data-form="person" data-id="${esc(p.id)}" class="card lav" style="margin-top:8px">
     <label class="f">Name<input type="text" name="name" value="${esc(p.display_name)}" maxlength="40" required></label>
+    ${S.state.space?.family ? relationField(p.relation) : ''}
+    ${birthdayField(p)}
     <label class="f">Home city<input type="text" name="home" value="${esc(p.home_name || '')}" maxlength="160" placeholder="Denver" autocomplete="off"></label>
     <label class="f">Time zone<select name="timezone">${zoneOptions(p.timezone)}</select></label>
     <fieldset class="f"><legend>Color</legend><div class="chips">${COLORS.map((c) => `<label class="chip" style="padding:0 10px"><input type="radio" name="color" value="${c}" ${c.toUpperCase() === p.color.toUpperCase() ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></fieldset>
     <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="person-cancel">Cancel</button></div>
     ${!p.joined && p.id !== S.state.meId && (S.people().length > 2 || p.local) ? `<button type="button" class="btn danger" data-act="remove-person" data-id="${esc(p.id)}">Remove ${esc(p.display_name)}</button>` : ''}
-    ${removeButton(p)}
+    ${adminButton(p)}${removeButton(p)}
   </form>`;
 }
 
@@ -1568,8 +1631,8 @@ async function saveForm() {
 /** What a space can be for. Circles and families both hold several people. */
 const SHAPES = [
   ['two', 'Just us two', 'You and your person, each on your own phone', ['#F29A5B', '#F2A3B5']],
-  ['family', 'My family', 'Parents, kids, siblings, uncles, grandparents. Up to 8 for now', ['#F29A5B', '#F2A3B5', '#3FA39A']],
-  ['circle', 'A circle', 'Up to 8 of you: partners, a polycule, close friends. Each moment can be for everyone or only who was there', ['#8E7CE0', '#3FA39A', '#E9A23B']],
+  ['family', 'My family', 'Parents, kids, siblings, uncles, grandparents. Up to 25 of you', ['#F29A5B', '#F2A3B5', '#3FA39A']],
+  ['circle', 'A circle', 'Up to 25 of you: partners, a polycule, close friends. Each moment can be for everyone or only who was there', ['#8E7CE0', '#3FA39A', '#E9A23B']],
   ['me', 'Just me', 'A journal of places and days. Add profiles if more than one of you shares this phone', ['#3FA39A']],
 ];
 const several = () => ui.shape === 'circle' || ui.shape === 'family';
@@ -1591,9 +1654,11 @@ function setupScreen(step = 'start') {
         ${more || ui.shape === 'family' ? `<label class="f">Name of the space (optional)<input type="text" name="title" maxlength="60" placeholder="${ui.shape === 'family' ? 'Our family' : 'What you call it'}" autocomplete="off"></label>` : ''}
         <label class="f">Your name<input type="text" name="me" maxlength="40" autocomplete="given-name" value="${esc(S.me()?.display_name || '')}" required></label>
         ${several()
-    ? `${Array.from({ length: ui.circleSize }, (_, i) => `<label class="f">Person ${i + 2}<input type="text" name="other" maxlength="40" ${i < (ui.shape === 'family' ? 1 : 2) ? 'required' : ''}></label>`).join('')}
-          ${ui.shape === 'family' ? '<p class="small muted">Everyone here gets their own invite. A kid without a phone can be added after this, from Us, as a profile on your phone.</p>' : ''}
-          ${ui.circleSize < 7 ? '<button type="button" class="btn quiet" data-act="circle-more" style="align-self:flex-start">+ Add another</button>' : ''}`
+    ? `${ui.shape === 'family' ? Array.from({ length: ui.circleSize }, (_, i) => `<fieldset class="f fam"><legend>Person ${i + 2}</legend><div class="two"><input type="text" name="other" maxlength="40" aria-label="Name of person ${i + 2}" placeholder="Name" autocomplete="off" ${i < 1 ? 'required' : ''}>
+          <select name="rel" aria-label="What person ${i + 2} is in the family"><option value="">In the family…</option>${RELATIONS.map((r) => `<option>${r}</option>`).join('')}</select></div></fieldset>`).join('')
+    : Array.from({ length: ui.circleSize }, (_, i) => `<label class="f">Person ${i + 2}<input type="text" name="other" maxlength="40" ${i < 2 ? 'required' : ''}></label>`).join('')}
+          ${ui.shape === 'family' ? '<p class="small muted">Everyone here gets their own invite, and you can change the labels later. Add a kid without a phone after this, from Us.</p>' : ''}
+          ${ui.circleSize < MAX_PEOPLE - 1 ? '<button type="button" class="btn quiet" data-act="circle-more" style="align-self:flex-start">+ Add another</button>' : ''}`
     : ui.shape === 'me'
       ? `<fieldset class="f"><legend>Others who share this phone (optional)</legend><p class="small muted" style="font-weight:600">Headmates, companions, or parts of you. Each can write as themselves; nobody is invited.</p>
           ${Array.from({ length: ui.profileSize }, () => '<input type="text" name="profile" maxlength="40" aria-label="Profile name">').join('')}
@@ -1871,9 +1936,9 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'circle-more': {
-      const vals = $$('input[name=other]', app).map((i) => i.value), me = $('input[name=me]', app).value, title = $('input[name=title]', app)?.value;
-      ui.circleSize = Math.min(7, ui.circleSize + 1); setupScreen();
-      $('input[name=me]', app).value = me; if (title && $('input[name=title]', app)) $('input[name=title]', app).value = title; $$('input[name=other]', app).forEach((i, k) => { i.value = vals[k] || ''; });
+      const vals = $$('input[name=other]', app).map((i) => i.value), rels = $$('select[name=rel]', app).map((i) => i.value), me = $('input[name=me]', app).value, title = $('input[name=title]', app)?.value;
+      ui.circleSize = Math.min(MAX_PEOPLE - 1, ui.circleSize + 1); setupScreen();
+      $('input[name=me]', app).value = me; if (title && $('input[name=title]', app)) $('input[name=title]', app).value = title; $$('input[name=other]', app).forEach((i, k) => { i.value = vals[k] || ''; }); $$('select[name=rel]', app).forEach((i, k) => { i.value = rels[k] || ''; });
       $$('input[name=other]', app).at(-1).focus();
       break;
     }
@@ -1897,7 +1962,21 @@ document.addEventListener('click', async (e) => {
       break;
     case 'share-invite': shareInvite(ui.codes[el.dataset.id]); break;
     case 'share-rejoin': shareInvite(ui.signin[el.dataset.id], true); break;
+    case 'relation': {
+      const box = el.closest('fieldset'), input = $('input[name=relation]', box), off = input.value === el.dataset.r;
+      input.value = off ? '' : el.dataset.r;
+      $$('[data-act="relation"]', box).forEach((b) => b.setAttribute('aria-pressed', b.dataset.r === input.value));
+      break;
+    }
+    case 'add-person-cancel': $('#add-person').innerHTML = ''; break;
+    case 'set-admin': {
+      const p = S.state.people[el.dataset.id], on = !!el.dataset.on;
+      if (!confirm(on ? `Make ${p.display_name} an admin of ${S.state.space?.name || 'this space'}?` : `Stop ${p.display_name} being an admin?`)) break;
+      try { await S.api('POST', `/api/spaces/${S.state.spaceId}/people/${p.id}/admin`, { admin: on }); $('#person-edit', sheet).innerHTML = ''; await S.sync(); renderSheet(); toast(on ? `${p.display_name} is an admin now` : 'Done'); } catch (err) { toast(err.message); }
+      break;
+    }
     case 'add-person': {
+      if (S.state.space?.family) { $('#add-person').innerHTML = addPersonForm(); $('#add-person input').focus(); break; }
       const name = prompt('Their name')?.trim();
       if (!name) break;
       try { const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/people`, { name }); await S.sync(); ui.codes[r.id] = (await S.api('POST', `/api/spaces/${S.state.spaceId}/invite`, { person: r.id })).code; renderTab(); toast(`Now invite ${name} ♥`); }
@@ -2108,12 +2187,14 @@ document.addEventListener('submit', async (e) => {
     if (kind === 'recovery') { await S.useRecoveryKey(String(d.get('code') || '')); toast('Unlocked 🔓'); renderTab(); return; }
     if (kind === 'create') {
       const myName = String(d.get('me') || '').trim();
-      const names = d.getAll('other').map((x) => String(x).trim()).filter(Boolean);
+      const rels = d.getAll('rel');
+      const people = d.getAll('other').map((x, i) => ({ name: String(x).trim(), relation: rels[i] || undefined })).filter((x) => x.name);
+      const names = people.map((x) => x.name);
       const local = d.getAll('profile').map((x) => String(x).trim()).filter(Boolean);
       if (!myName) throw new Error('Your name, please.');
       if (ui.shape !== 'me' && !names.length) throw new Error(ui.shape === 'circle' ? 'Your name and at least two more, please.' : ui.shape === 'family' ? 'Add at least one person in your family.' : 'Both names, please.');
       if (ui.shape === 'circle' && names.length < 2) throw new Error('A circle needs at least two more people. For two, pick “Just us two”.');
-      const r = await S.createSpace({ myName, names, local, title: String(d.get('title') || '').trim() || null, family: ui.shape === 'family' });
+      const r = await S.createSpace({ myName, names: people, local, title: String(d.get('title') || '').trim() || null, family: ui.shape === 'family' });
       ui.shape = 'two'; ui.circleSize = 2; ui.profileSize = 1;
       for (const i of r.invites || []) ui.codes[i.person] = i.code;
       location.hash = names.length ? '#/us' : '#/home';
@@ -2157,10 +2238,21 @@ document.addEventListener('submit', async (e) => {
       }
       renderTab();
     }
+    if (kind === 'add-person') {
+      const local = !d.get('phone'), name = String(d.get('name') || '').trim();
+      const space = S.state.spaceId;
+      const r = await S.api('POST', `/api/spaces/${space}/people`, { name, local, relation: d.get('relation'), birthday: readBirthday(d) });
+      form.remove();
+      await S.sync();
+      if (!local) { const code = (await S.api('POST', `/api/spaces/${space}/invite`, { person: r.id })).code; if (space === S.state.spaceId) ui.codes[r.id] = code; }
+      if (tab === 'us') renderTab();
+      toast(local ? `${name} can write here now. Tap the name at the top of Home to switch.` : `Now invite ${name} ♥`, 4000);
+    }
     if (kind === 'person') {
       const p = S.state.people[form.dataset.id];
       const homeText = String(d.get('home') || '').trim();
-      const update = { name: d.get('name'), color: d.get('color'), timezone: d.get('timezone') };
+      const update = { name: d.get('name'), color: d.get('color'), timezone: d.get('timezone'), birthday: readBirthday(d) };
+      if (d.has('relation')) update.relation = String(d.get('relation') || '').trim() || null;
       if (homeText !== (p.home_name || '')) {
         update.home = null;
         if (homeText) {
