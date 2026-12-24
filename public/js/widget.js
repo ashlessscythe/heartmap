@@ -10,6 +10,7 @@
 import * as S from './store.js';
 import { today, dayOf, timeOf, startMs, fmtDay, fmtTime, parseDay, ymd, daysBetween, nextAnniversary, yearsLabel } from './util.js';
 import { lockActive } from './lock.js';
+import { lookOf } from './look.js';
 
 /** How many days ahead are worked out, and how many of those get a photo, in case the app isn't opened for a while. */
 export const DAYS = 45, PHOTO_DAYS = 7;
@@ -31,7 +32,7 @@ export function lockChanged() {
 }
 
 const addDays = (day, n) => { const d = parseDay(day); d.setDate(d.getDate() + n); return ymd(d); };
-const canShow = (m) => m && !m.deleted && !m.discreet && !m.private && !m.parents && !m.locked;
+const canShow = (m) => m && !m.deleted && !m.discreet && !m.private && !m.parents && !m.mine && !m.locked;
 
 /**
  * What one space's widgets say on each of the coming days: { 'YYYY-MM-DD': { next, memory } }, either one missing when
@@ -47,7 +48,7 @@ export function plan(data, { words = true, from = today(), now = Date.now(), day
   }
   const alone = !Object.values(data.people || {}).some((p) => p.id !== data.meId && !p.local && !p.deleted && !p.gone);
   // The same rule as Home's "Next together": a plan counts all day, anything else until two hours after it starts.
-  const coming = all.filter((m) => !m.postponed && (dayOf(m) > from || (dayOf(m) === from && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3)))));
+  const coming = all.filter((m) => !m.postponed && m.kind !== 'journal' && (dayOf(m) > from || (dayOf(m) === from && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3)))));
   const yearly = all.filter((m) => m.kind === 'milestone' && m.yearly);
   const past = all.filter((m) => m.kind !== 'plan' && dayOf(m) < from).reverse();
   const pool = past.filter((m) => covers.has(m.id));
@@ -79,10 +80,15 @@ export function plan(data, { words = true, from = today(), now = Date.now(), day
 }
 const count = (n) => (n === 0 ? { big: 'Today', unit: null } : n === 1 ? { big: 'Tomorrow', unit: null } : { big: String(n), unit: 'days' });
 
-/** The theme's colours, as Home's own cards use them. */
-function colors() {
-  const css = getComputedStyle(document.documentElement);
-  return Object.fromEntries([['pink', '--pink'], ['pinkInk', '--rose-ink'], ['lav', '--lav'], ['lavInk', '--lav-ink'], ['ink', '--ink'], ['heart', '--rose']].map(([k, v]) => [k, css.getPropertyValue(v).trim()]));
+/** A space's theme's colours, as Home's own cards use them. */
+function colors(space) {
+  const probe = Object.assign(document.createElement('i'), { hidden: true });
+  probe.dataset.theme = lookOf(space) || 'blush';
+  document.documentElement.append(probe);
+  const css = getComputedStyle(probe);
+  try {
+    return Object.fromEntries([['pink', '--pink'], ['pinkInk', '--rose-ink'], ['lav', '--lav'], ['lavInk', '--lav-ink'], ['ink', '--ink'], ['heart', '--rose']].map(([k, v]) => [k, css.getPropertyValue(v).trim()]));
+  } finally { probe.remove(); }
 }
 
 // ---------- handing it over ----------
@@ -106,9 +112,9 @@ async function build() {
     if (!here) others.set(s.id, { from, words, days, data: data && { photos: data.photos } });
     for (const d of Object.values(days)) if (d.memory?.photo) photos.set(d.memory.photo, { space: s.id, photo: data.photos[d.memory.photo] });
     // `name` is what everyone calls the space; `label`, the person's own name for it, shows only while they edit a widget.
-    spaces.push({ id: s.id, name: words ? s.name || 'Our space' : null, label: s.nick || s.name || 'Our space', days });
+    spaces.push({ id: s.id, name: words ? s.name || 'Our space' : null, label: s.nick || s.name || 'Our space', theme: colors(s.id), days });
   }
-  return { photos, json: JSON.stringify({ v: 1, words, current: S.state.spaceId, theme: colors(), spaces }) };
+  return { photos, json: JSON.stringify({ v: 1, words, current: S.state.spaceId, theme: colors(S.state.spaceId), spaces }) };
 }
 
 async function refresh() {

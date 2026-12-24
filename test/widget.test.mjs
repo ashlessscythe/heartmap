@@ -48,7 +48,7 @@ test('on this day, the one with a photo first; otherwise a memory with a photo; 
 });
 
 test('hidden, limited, locked and deleted moments never reach a widget, nor hidden photos', () => {
-  for (const flag of ['discreet', 'private', 'parents', 'locked', 'deleted']) {
+  for (const flag of ['discreet', 'private', 'parents', 'mine', 'locked', 'deleted']) {
     const p = plan([m('a', '2026-12-25', 'plan', { [flag]: true }), m('x', '2024-12-23', 'date', { [flag]: true }), m('y', '2020-12-26', 'milestone', { yearly: true, [flag]: true })], [{ id: 'px', moment_id: 'x' }]);
     assert.ok(Object.values(p).every((d) => !d.next && !d.memory), flag);
   }

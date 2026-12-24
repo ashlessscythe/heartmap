@@ -73,3 +73,25 @@ test('import: photos can be file names sent with the JSON; folders and case are 
   assert.deepEqual(c.moments[0].photos, ['https://x.test/a.jpg']);
   assert.equal(c.warnings.filter((w) => w.field === 'photos').length, 2);
 });
+
+test('journal entries: long notes, no title needed, the example in the template imports', async () => {
+  const { readFileSync } = await import('node:fs');
+  const long = 'word '.repeat(3000).trim();
+  const r = checkFile({ version: 1, moments: [
+    { date: '2026-01-01', kind: 'journal', note: long }, { date: '2026-01-01', kind: 'journal' },
+    { date: '2026-01-01', kind: 'journal', title: 'T', parents_only: true }, { date: '2026-01-01', kind: 'date', title: 'T', only_me: true, private: true }] });
+  assert.equal(r.moments[0].note, long);
+  assert.deepEqual(r.errors.map((e) => e.row), [1]);
+  assert.deepEqual(r.moments.map((m) => [m.mine, m.parents, m.private]), [[true, false, false], [false, true, false], [true, false, false]]);
+  const md = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
+  const ex = checkFile(JSON.parse(md.match(/```json\n([\s\S]*?)```/)[1]));
+  assert.deepEqual([ex.errors.length, ex.moments.filter((m) => m.kind === 'journal').length], [0, 1]);
+});
+
+test('journal entries: formatting goes through import and export untouched, and stays out of the title', () => {
+  const note = '## A **good** day\n- one\n- *two*\n\n> said <u>she</u>';
+  const r = checkFile({ version: 1, moments: [{ date: '2026-01-01', kind: 'journal', note }] });
+  assert.deepEqual([r.moments[0].title, r.moments[0].note], ['A good day', note]);
+  const out = toExport({ space: { name: 'x', shape: 'two' }, people: [], photos: [], moments: [{ id: '1', kind: 'journal', title: 'A good day', note, starts_at: '2026-01-01', mine: 1 }] });
+  assert.equal(out.moments[0].note, note);
+});

@@ -5,7 +5,7 @@ import * as S from './store.js';
 import {
   $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
   daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid, timezone, onYear, nextAnniversary, yearsLabel,
-  nextBirthday, distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
+  nextBirthday, isAutoTitle, noteWords, distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
 } from './util.js';
 import { showMap, hideMap, focusMoment } from './map.js';
 import { readZip } from './unzip.js';
@@ -14,9 +14,11 @@ import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLoc
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
+import { useJournal, journalForm, journalPage, journalAct, journalTitle, setKind, pickUpDraft, dropDraft, flushDraft, fit, written as writtenEntry, listen as listenJournal } from './journal.js';
 import { pickPicture, pictureButtons, pictureAct } from './picture.js';
 import * as W from './widget.js';
 import { appleCard, showAppleCard, showAppleSetup, resumeApple, appleAct } from './apple.js';
+import { ownLook, lookOf, setUsual, setOwn, lastLook, keepLook } from './look.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
@@ -33,14 +35,14 @@ const THEMES = {
   spellbook: ['Spellbook', '#9E2A3A', '#1B1216', '#F3E6CF', "'Uncial Antiqua'"], apothecary: ['Apothecary', '#2F5D50', '#F2E8D5', '#2E2A22', "'IM Fell English'"],
   gala: ['Gala', '#17151C', '#FBF8F1', '#17151C', 'Cinzel'],
 };
-const themeKey = 'heartmap-theme';
 function applyTheme(t) {
   if (!THEMES[t]) t = 'blush';
+  if (document.documentElement.dataset.theme === t) return;
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', THEMES[t][2]);
-  try { localStorage.setItem(themeKey, t); } catch { /* private mode */ }
+  keepLook(t);
 }
-applyTheme((() => { try { return localStorage.getItem(themeKey); } catch { return null; } })());
+applyTheme(lastLook());
 const TABS = { home: 'Home', wall: 'Wall', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
 for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
 
@@ -57,6 +59,7 @@ function parse() {
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
 async function route() {
+  applyTheme(lookOf(S.state.spaceId));
   const r = parse();
   if (r.name === 'join' && r.arg) return joinScreen(r.arg);
   if (S.pending() && (!S.state.spaceId || S.pending().kind === 'rejoin')) return waitScreen();
@@ -78,6 +81,8 @@ async function route() {
   if (r.name === 'moment' || r.name === 'log' || r.name === 'person' || r.name === 'post') {
     if (r.name === 'post' && !app.querySelector('.page, .mapwrap')) tab = 'wall';
     if (!app.querySelector('.page, .mapwrap')) renderTab();
+    // The app looks again once it has heard from the server: what's being typed by then stays.
+    if (r.name === 'log' && sheetRoute?.name === 'log' && (sheetRoute.arg || '') === (r.arg || '') && ui.form && $('form[data-form="moment"]', sheet)) return;
     sheetRoute = r;
     return renderSheet();
   }
@@ -168,15 +173,17 @@ function renderSheet() {
     if (r.arg && !S.isShown(S.state.moments[r.arg])) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
     sheet.innerHTML = `<div class="inner">${viewForm()}</div>`;
+    fit();
     requestAnimationFrame(() => showKind());
   }
   sheet.hidden = false;
   document.body.style.overflow = 'hidden';
   hydratePhotos(sheet);
-  if (r.name === 'log' && !r.arg) $('#f-title', sheet)?.focus({ preventScroll: true });
+  if (r.name === 'log' && !r.arg && ui.form.kind !== 'journal') $('#f-title', sheet)?.focus({ preventScroll: true });
 }
 function closeSheet() {
   if (sheet.hidden) return;
+  flushDraft();
   sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null; ui.editNote = null;
   document.body.style.overflow = '';
 }
@@ -296,7 +303,7 @@ function momentRow(m, { showDate = true, thumb = false } = {}) {
   const photos = S.photosOf(m.id), ph = thumb ? 0 : photos.length;
   return `<a class="item" href="#/moment/${esc(m.id)}">
     ${thumb && photos.length ? `<span class="row-ph" aria-hidden="true">${photoImg(photos[0])}</span>` : `<span class="dot" style="background:${k.color}" aria-hidden="true"></span>`}
-    <span class="grow"><span class="t">${esc(m.title)}</span>${m.parents ? `<span class="d">${icon('lock', 13)} Parents only</span>` : m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
+    <span class="grow"><span class="t">${esc(m.title)}</span>${m.mine ? `<span class="d">${icon('lock', 13)} Only you</span>` : m.parents ? `<span class="d">${icon('lock', 13)} Parents only</span>` : m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
     ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
     ${m.postponed ? '<span class="d">Postponed</span>' : showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
   </a>`;
@@ -305,6 +312,9 @@ useWall({
   avatar, avatarRow, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), byStart: (a, b) => byStart(a, b), go, openViewer,
   redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
 });
+useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: () => rerenderForm(false), restart: () => { const { forId } = ui.form; ui.form = newForm(forId ? S.state.moments[forId] : null); if (!forId) setKind(ui.form, 'journal'); ui.form.kindTouched = true; rerenderForm(false); },
+  placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });
+listenJournal(sheet);
 useShare({ hydratePhotos, photoImg, openSpace, go, names });
 useKids({ avatar, go, redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
   inviteHtml: (p) => inviteHtml(p) });
@@ -354,7 +364,7 @@ function pendingCard() {
 const byStart = (a, b) => startMs(a) - startMs(b);
 function upcoming() {
   const t = today(), now = Date.now();
-  return S.moments().filter((m) => !m.postponed && (dayOf(m) > t || (dayOf(m) === t && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3))))).sort(byStart);
+  return S.moments().filter((m) => !m.postponed && m.kind !== 'journal' && (dayOf(m) > t || (dayOf(m) === t && (m.kind === 'plan' || (timeOf(m) && startMs(m) > now - 2 * 3600e3))))).sort(byStart);
 }
 /** Plans whose day has gone by and nobody has said yet whether they happened. */
 const duePlans = () => S.moments().filter((m) => m.kind === 'plan' && !m.postponed && (m.ends_at || dayOf(m)) < today()).sort(byStart);
@@ -458,7 +468,7 @@ function replayCard() {
   const now = new Date(), mo = now.getMonth();
   if (mo !== 11 && mo !== 0) return '';
   const year = String(mo === 11 ? now.getFullYear() : now.getFullYear() - 1);
-  const n = S.moments().filter((m) => dayOf(m).startsWith(year) && m.kind !== 'plan' && dayOf(m) <= today()).length;
+  const n = S.moments().filter((m) => dayOf(m).startsWith(year) && m.kind !== 'plan' && !m.mine && dayOf(m) <= today()).length;
   if (n < 3) return '';
   return `<a class="card replay-promo" href="#/replay/${year}" style="text-decoration:none;color:inherit">
     <span class="grow"><span class="eyebrow">Your year</span><span style="display:block;font-weight:800;font-size:18px">Replay ${year}</span>
@@ -644,7 +654,7 @@ function searchMoments(text) {
   if (!words.length) return [];
   const comments = Object.values(S.state.comments).filter((c) => !c.deleted);
   return S.moments().filter((m) => {
-    const hay = fold([m.title, m.place_name, m.note, KINDS[m.kind]?.label, ...(m.with || []).map(nameOf),
+    const hay = fold([m.title, m.place_name, noteWords(m), KINDS[m.kind]?.label, ...(m.with || []).map(nameOf),
       ...comments.filter((c) => c.moment_id === m.id).map((c) => c.body), fmtDay(dayOf(m), { year: true }), MONTHS[parseDay(dayOf(m)).getMonth()], dayOf(m)].join(' '));
     return words.every((w) => hay.includes(w));
   }).sort((a, b) => byStart(b, a));
@@ -1029,7 +1039,14 @@ function peopleList() {
   const ppl = S.people(), kids = ppl.filter((p) => p.kid), rows = (l) => `<div class="list">${l.map(personRow).join('')}</div>`;
   return kids.length ? `<p class="eyebrow">Members</p>${rows(ppl.filter((p) => !p.kid))}<p class="eyebrow">Kids</p>${rows(kids)}` : rows(ppl);
 }
-const themeCard = () => `<div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>
+/** With several spaces, a theme is for all of them or for the one on screen. A space without its own wears the usual one. */
+const themeFor = () => {
+  if (!S.many()) return '';
+  const own = !!ownLook(S.state.spaceId), at = (k, on, label) => `<button type="button" data-act="theme-for" data-k="${k}" aria-pressed="${on}">${label}</button>`;
+  return `<div class="seg themes-for" role="group" aria-label="Which spaces wear it">${at('all', !own, 'My usual theme')}${at('own', own, 'Just this space')}</div>
+      <p class="small muted">${own ? `Only ${esc(S.spaceName(S.state.spaceId))} wears this one.` : 'For every space without a theme of its own.'}</p>`;
+};
+const themeCard = () => `<div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>${themeFor()}
       <div class="themes" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg, ink, head]]) =>
     `<button class="theme-sw" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}" style="background:${bg};color:${ink}"><b style="font-family:${head}">${label}</b><i style="background:${accent}"></i></button>`).join('')}</div><div class="row" style="margin-top:6px"><span class="grow small"><b>Presentation mode</b><br><span class="muted">Showing someone your photos? Moments and photos marked “hide when presenting” stay out of view until you stop.</span></span>
         ${S.presenting() ? '<button class="btn ghost" data-act="present-exit">Stop</button>' : `<button class="btn ghost" data-act="present">${icon('eye', 18)} Present</button>`}</div></div>`;
@@ -1291,6 +1308,7 @@ function importResultHtml(r) {
   const lines = [
     `<b>${plural(r.found, 'moment')}</b> found in the file. <b>${r.add}</b> ${r.batch ? 'added' : 'would be added'}${r.duplicates ? `, ${r.duplicates} already here (skipped)` : ''}.`,
     r.things || r.gifts ? `${[r.things && plural(r.things, 'little thing'), r.gifts && `${plural(r.gifts, 'gift idea')} (only you will see them)`].filter(Boolean).join(' and ')} ${r.batch ? 'added' : 'would be added'}${r.noteDuplicates ? `, ${r.noteDuplicates} already here` : ''}.` : '',
+    r.onlyMe ? `${plural(r.onlyMe, 'moment')} only you will see (journal entries, unless the file says otherwise).` : '',
     r.matched.length ? `People matched: ${r.matched.map(esc).join(', ')}.` : '',
     r.unmatched.length ? `Not in this space (left off those moments): ${r.unmatched.map(esc).join(', ')}.` : '',
     r.toGeocodeCount ? `${plural(r.toGeocodeCount, 'place')} will need a pin; the Map tab can find them.` : '',
@@ -1353,35 +1371,38 @@ async function importPhotoFiles(added, where) {
 
 // ---------- moment detail ----------
 
-function viewMoment(m) {
-  const k = KINDS[m.kind];
-  const photos = S.photosOf(m.id);
-  const ppl = (m.with || []).map((id) => S.state.people[id]).filter(Boolean);
-  return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
-      <div class="row"><button class="icon-btn" data-act="fav" data-id="${esc(m.id)}" aria-pressed="${!!m.favorite}" aria-label="${m.favorite ? 'Remove from favorites' : 'Add to favorites'}" style="color:${m.favorite ? '#E9A23B' : 'var(--muted)'}">${icon('star', 20, m.favorite ? 'fill="currentColor"' : '')}</button>
-      <a class="icon-btn" href="#/log/${esc(m.id)}" aria-label="Edit">${icon('edit', 18)}</a></div></header>
-    ${photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment">${photoImg(p, 'f', m.title)}</button>`).join('')}</div>` : ''}
-    <span class="kind-tag" style="background:${k.soft};color:#3A2E39"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
-    <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
-    <div class="facts">
+const factsHtml = (m, ppl) => `<div class="facts">
       <div class="row">${icon('calendar', 20)}<span>${esc(fmtWhen(m))}${m.postponed ? ' · postponed' : ''}</span></div>
       ${m.kind === 'milestone' && m.yearly && nextAnniversary(m) ? `<div class="row">${icon('heart', 20)}<span>Every year · ${esc(yearsLabel(nextAnniversary(m).years))} ${nextAnniversary(m).days === 0 ? 'today' : `on ${esc(fmtDay(nextAnniversary(m).day))}`}</span></div>` : ''}
       ${m.place_name ? `<div class="row">${icon('pin', 20)}<span class="grow">${esc(m.place_name)}</span>${m.lat != null ? `<button class="btn quiet" data-act="show-on-map" data-id="${esc(m.id)}" style="min-height:28px">Map</button>` : ''}</div>` : ''}
       ${ppl.length ? `<div class="row">${icon('us', 20)}<span>${ppl.map((p) => esc(p.display_name)).join(', ')}</span></div>` : ''}
+      ${m.mine ? `<div class="row">${icon('lock', 20)}<span>Only you can see this</span></div>` : ''}
       ${m.parents ? `<div class="row">${icon('lock', 20)}<span>Parents only: ${m.written_by === S.state.meId || S.coparents().some((p) => p.id === m.written_by) ? esc(names([S.me(), ...S.coparents()])) : 'you and whoever shares a kid with the writer'} can see this</span></div>` : ''}
       ${m.private && (S.isCircle() || S.people().some((p) => p.kid)) ? `<div class="row">${icon('lock', 20)}<span>Only ${esc(ppl.map((p) => p.display_name).join(', ') || 'who was there')} can see this</span></div>` : ''}
       ${linkLines(m)}
-    </div>
+    </div>`;
+function viewMoment(m) {
+  const k = KINDS[m.kind];
+  const photos = S.photosOf(m.id);
+  const ppl = (m.with || []).map((id) => S.state.people[id]).filter(Boolean);
+  const hero = photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment">${photoImg(p, 'f', m.title)}</button>`).join('')}</div>` : '';
+  return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
+      <div class="row"><button class="icon-btn" data-act="fav" data-id="${esc(m.id)}" aria-pressed="${!!m.favorite}" aria-label="${m.favorite ? 'Remove from favorites' : 'Add to favorites'}" style="color:${m.favorite ? '#E9A23B' : 'var(--muted)'}">${icon('star', 20, m.favorite ? 'fill="currentColor"' : '')}</button>
+      <a class="icon-btn" href="#/log/${esc(m.id)}" aria-label="Edit">${icon('edit', 18)}</a></div></header>
+    ${m.kind === 'journal' ? journalPage(m, { hero, facts: factsHtml(m, ppl) }) : `${hero}
+    <span class="kind-tag" style="background:${k.soft};color:#3A2E39"><span class="dot" style="background:${k.color}"></span>${k.label}</span>
+    <div class="row"><h2 class="grow" style="font-size:30px">${esc(m.title)}</h2>${sticker(m.sticker, 34)}</div>
+    ${factsHtml(m, ppl)}`}
     ${m.kind === 'plan' ? `<div class="row"><button class="btn primary grow" data-act="plan-done" data-id="${esc(m.id)}">${icon('heart', 18)} We did it</button>
       ${m.postponed ? `<a class="btn ghost grow" href="#/log/${esc(m.id)}">Pick a new day</a>` : `<button class="btn ghost grow" data-act="plan-postpone" data-id="${esc(m.id)}">Postpone</button>`}</div>` : ''}
-    ${editedLine(m)}
-    ${m.note ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
+    ${m.mine ? '' : editedLine(m)}
+    ${m.note && m.kind !== 'journal' ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
     ${shareButton(m)}
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
-    ${solo() ? '' : reactionsHtml('moment', m.id)}
-    ${commentsHtml(m)}
-    ${historyHtml(m)}`;
+    ${solo() || m.mine ? '' : reactionsHtml('moment', m.id)}
+    ${m.mine && !S.commentsOf(m.id).length ? '' : commentsHtml(m)}
+    ${m.mine ? '' : historyHtml(m)}`;
 }
 
 const when = (ms) => {
@@ -1397,7 +1418,7 @@ function editedLine(m) {
 /** A moment's cover is its first photo: Calendar, Gallery and memories show it. Only worth offering when it has more than one. */
 const isCover = (p) => { const l = S.photosOf(p.moment_id); return l.length < 2 || l[0].id === p.id; };
 const makeCover = (p) => S.orderPhotos(p.moment_id, [p.id, ...S.photosOf(p.moment_id).map((x) => x.id).filter((x) => x !== p.id)]);
-const FIELD = { postponed: 'postponed', discreet: 'hide when presenting', private: 'who can see it', parents: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
+const FIELD = { mine: 'who can see it', postponed: 'postponed', discreet: 'hide when presenting', private: 'who can see it', parents: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
   if (e.action === 'photo_added') return 'added a photo';
@@ -1405,6 +1426,7 @@ function describeEdit(e) {
   if (e.action === 'shared') return 'shared it into another space';
   if (e.action === 'photos_reordered') return 'reordered the photos';
   const c = e.changes || {};
+  if (c.mine && !c.mine[1]) return 'shared it here';
   if (c.title && Object.keys(c).length === 1) return `renamed it from “${esc(c.title[0])}” to “${esc(c.title[1])}”`;
   if (c.favorite && Object.keys(c).length === 1) return c.favorite[1] ? 'marked it a favorite' : 'took it out of favorites';
   return `changed ${[...new Set(Object.keys(c).map((k) => FIELD[k] || k))].join(', ')}`;
@@ -1443,14 +1465,17 @@ function commentsHtml(m) {
 function newForm(m) {
   const kind = pendingKind, day = pendingDay, dropped = !m && pendingFiles;
   pendingKind = pendingDay = pendingFiles = null;
-  return m ? {
-    forId: m.id, id: m.id, kind: m.kind, title: m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
-    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, sees: m.parents ? 'parents' : m.private ? 'there' : 'all', by: m.written_by, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
+  const at = { space: S.state.spaceId, as: S.actingId() }; // whose draft it is, if it's a journal entry
+  const f = m ? {
+    ...at, forId: m.id, id: m.id, kind: m.kind, title: isAutoTitle(m) ? '' : m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
+    note: m.note || '', favorite: m.favorite, yearly: !!m.yearly, sees: m.mine ? 'me' : m.parents ? 'parents' : m.private ? 'there' : 'all', by: m.written_by, discreet: !!m.discreet, with: [...(m.with || [])], place: m.place_name ? { name: m.place_name, lat: m.lat, lng: m.lng } : null,
     also: S.linksOf(m.id).map((l) => l.space), files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
-    forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
+    ...at, forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
     with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), into: [], intoNote: false, removed: [], kindTouched: !!kind,
   };
+  if (m && f.kind === 'journal') pickUpDraft(f);
+  return f;
 }
 const droppedFiles = (list) => {
   const files = (list || []).map((file) => ({ id: uid(), file, preview: URL.createObjectURL(file) }));
@@ -1537,24 +1562,43 @@ let pendingFiles = null;
 function whoSees(f) {
   const space = S.spaceName() || 'your space', co = S.coparents(), me = S.me();
   const parents = f.sees === 'parents' || (S.isParent() && S.actingId() === S.state.meId && (!f.by || f.by === S.state.meId || co.some((p) => p.id === f.by)));
-  if (!parents && !S.isCircle() && !S.people().some((p) => p.kid)) return '';
+  // "Only me" is offered for journal entries, and stays on anything that already is.
+  const mine = f.sees === 'me' || (f.kind === 'journal' && S.actingId() === S.state.meId && (!f.by || f.by === S.state.meId));
+  if (!parents && !mine && f.kind !== 'journal' && !S.isCircle() && !S.people().some((p) => p.kid)) return '';
   const opt = (v, title, text) => `<label class="radio"><input type="radio" name="sees" value="${v}" ${(f.sees || 'all') === v ? 'checked' : ''}><span class="grow">${title}<small>${text}</small></span>${v === 'all' ? '' : icon('lock', 18)}</label>`;
-  return `<fieldset class="f"><legend>Who can see it?</legend>${opt('all', 'Everyone', `Everyone in ${esc(space)}`)}
+  const several = S.isCircle() || S.people().some((p) => p.kid) || f.sees === 'there';
+  const all = f.kind === 'journal' ? opt('all', esc(everyone()), solo() ? 'Whoever joins this space sees it too' : 'Shows up in your story, with comments') : opt('all', 'Everyone', `Everyone in ${esc(space)}`);
+  return `<fieldset class="f"><legend ${f.kind === 'journal' ? 'class="sr"' : ''}>Who can see it?</legend>${mine ? opt('me', 'Only me', S.partner() ? `${esc(S.partner().display_name)} won’t know it’s there` : 'Nobody else knows it’s there') : ''}${all}
     ${parents ? opt('parents', 'Parents only', `${esc(co.length ? names([me, ...co]).replace(/^y/, 'Y') : 'Only you')}. Nobody else knows it’s here`) : ''}
-    ${opt('there', 'Only who was there', 'The people picked above')}</fieldset>`;
+    ${several ? opt('there', 'Only who was there', f.kind === 'journal' ? 'The people you pick with the people button' : 'The people picked above') : ''}</fieldset>`;
+}
+
+/** Everyone who sees what's shared here: "You and Jordan", or the space's name when that gets long. */
+const everyone = () => { const l = S.people().filter((p) => !p.kid && !p.local); return l.length > 1 && l.length < 4 ? names(l, 'You') : l.length > 1 ? `Everyone in ${S.spaceName() || 'this space'}` : 'Everyone here'; };
+const kindChips = (f) => Object.entries(KINDS).map(([k, v]) => `<button type="button" class="chip" data-act="kind" data-k="${k}" aria-pressed="${f.kind === k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('');
+
+/** The photos of the moment being logged. Without any, `quiet` leaves the field out (the journal page has its own button). */
+function photosField(quiet = false) {
+  const f = ui.form;
+  // Every photo in the form, in the order picked (existing ones and new ones mixed): hold and drag to move one.
+  const shots = f.order.map((id) => (f.files.find((x) => x.id === id) || S.state.photos[id])).filter(Boolean);
+  const rm = (act, id) => `<button type="button" class="icon-btn" data-act="${act}" data-id="${esc(id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button>`;
+  if (quiet && !shots.length) return '';
+  return `<fieldset class="f"><legend>Photos</legend>${shots.length > 1 ? '<p class="small muted" style="margin:0 0 8px">Hold and drag a photo to move it. The first one is the cover, shown on the Calendar: tap the pin to make one the cover.</p>' : ''}<div class="photos" id="f-photos">
+      ${shots.map((p, i) => `<span class="ph" data-ph="${esc(p.id)}" tabindex="0" aria-label="Photo ${i + 1} of ${shots.length}${i ? '' : ', the cover'}. Arrow keys move it.">${p.preview ? `<img src="${p.preview}" alt="">` : photoImg(p)}${i === 0 && shots.length > 1 ? '<span class="cover-tag">Cover</span>' : i ? `<button type="button" class="icon-btn" data-act="form-cover" data-id="${esc(p.id)}" aria-label="Make this the cover" style="position:absolute;left:4px;bottom:4px;width:32px;height:32px">${icon('pin', 14)}</button>` : ''}${rm(p.preview ? 'rm-file' : 'rm-photo', p.id)}</span>`).join('')}
+      <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
+    </div></fieldset>`;
 }
 
 function viewForm() {
   const f = ui.form;
+  if (f.kind === 'journal') return journalForm(f);
   const editing = !!f.forId;
-  // Every photo in the form, in the order picked (existing ones and new ones mixed): hold and drag to move one.
-  const shots = f.order.map((id) => (f.files.find((x) => x.id === id) || S.state.photos[id])).filter(Boolean);
-  const rm = (act, id) => `<button type="button" class="icon-btn" data-act="${act}" data-id="${esc(id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button>`;
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button>
     <h2 class="grow">${editing ? 'Edit moment' : 'Log a moment'}${S.many() && !S.presenting() ? `<small class="in-space">in ${esc(S.spaceName(S.state.spaceId))}</small>` : ''}</h2>${writerButton()}</header>
   <form data-form="moment" novalidate>
     <fieldset class="f"><legend>What kind of moment?</legend><div class="chips scroll">
-      ${Object.entries(KINDS).map(([k, v]) => `<button type="button" class="chip" data-act="kind" data-k="${k}" aria-pressed="${f.kind === k}"><span class="dot" style="background:${v.color}"></span>${v.label}</button>`).join('')}
+      ${kindChips(f)}
     </div></fieldset>
     <label class="f">Title<input id="f-title" type="text" name="title" value="${esc(f.title)}" maxlength="120" placeholder="${f.kind === 'trip' ? 'Weekend in Lisbon' : f.kind === 'milestone' ? 'Moved in together' : f.kind === 'plan' ? 'Dinner at Sora' : f.kind === 'happening' ? 'Found a new coffee spot' : 'Ice skating'}" required></label>
     <div class="f" style="font-size:13px;font-weight:800;color:var(--muted);display:flex;flex-direction:column;gap:6px"><span id="where-label">Where</span>
@@ -1570,10 +1614,7 @@ function viewForm() {
     ${whoSees(f)}
     <fieldset class="f"><legend>Pick a sticker</legend><div class="stickers">${Object.keys(STICKERS).map((s) =>
       `<button type="button" data-act="sticker" data-s="${s}" aria-pressed="${f.sticker === s}">${sticker(s, 24)}</button>`).join('')}</div></fieldset>
-    <fieldset class="f"><legend>Photos</legend>${shots.length > 1 ? '<p class="small muted" style="margin:0 0 8px">Hold and drag a photo to move it. The first one is the cover, shown on the Calendar: tap the pin to make one the cover.</p>' : ''}<div class="photos" id="f-photos">
-      ${shots.map((p, i) => `<span class="ph" data-ph="${esc(p.id)}" tabindex="0" aria-label="Photo ${i + 1} of ${shots.length}${i ? '' : ', the cover'}. Arrow keys move it.">${p.preview ? `<img src="${p.preview}" alt="">` : photoImg(p)}${i === 0 && shots.length > 1 ? '<span class="cover-tag">Cover</span>' : i ? `<button type="button" class="icon-btn" data-act="form-cover" data-id="${esc(p.id)}" aria-label="Make this the cover" style="position:absolute;left:4px;bottom:4px;width:32px;height:32px">${icon('pin', 14)}</button>` : ''}${rm(p.preview ? 'rm-file' : 'rm-photo', p.id)}</span>`).join('')}
-      <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
-    </div></fieldset>
+    ${photosField()}
     <label class="f">A little note<textarea name="note" rows="3" maxlength="2000" placeholder="${notePrompt(f)}">${esc(f.note)}</textarea></label>
     ${alsoFields(f)}${intoFields(f)}
     <p class="err" id="f-err" role="alert"></p>
@@ -1608,7 +1649,7 @@ function readForm() {
   if (d.has('time')) f.time = d.get('time') || '';
   if (d.has('end')) f.end = d.get('end') || '';
   if ($('input[name=multi]', form)) f.multi = d.has('multi');
-  f.note = d.get('note') ?? f.note;
+  f.note = writtenEntry() ?? d.get('note') ?? f.note;
   if (f.kind === 'milestone' && $('input[name=yearly]', form)) f.yearly = d.has('yearly');
   if ($('input[name=also]', form)) f.also = d.getAll('also');
   if ($('input[name=into-note]', form)) f.intoNote = d.has('into-note');
@@ -1622,7 +1663,7 @@ function showKind(left) {
   if (left != null) row.scrollLeft = left;
   if (b && (b.offsetLeft < row.scrollLeft || b.offsetLeft + b.offsetWidth > row.scrollLeft + row.clientWidth)) row.scrollLeft = b.offsetLeft - 20;
 }
-const rerenderForm = () => { readForm(); const y = sheet.scrollTop, x = $('.chips.scroll', sheet)?.scrollLeft; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); sheet.scrollTop = y; showKind(x); };
+const rerenderForm = (read = true) => { if (read) readForm(); const y = sheet.scrollTop, x = $('.chips.scroll', sheet)?.scrollLeft; sheet.innerHTML = `<div class="inner">${viewForm()}</div>`; hydratePhotos(sheet); fit(); sheet.scrollTop = y; showKind(x); };
 
 // Long-press a photo in Gallery to start picking photos to hide when presenting.
 (() => {
@@ -1724,16 +1765,19 @@ async function saveForm() {
   readForm();
   const f = ui.form;
   const err = $('#f-err', sheet);
-  if (!f.title.trim()) { err.textContent = 'Give it a title.'; $('#f-title', sheet).focus(); return; }
+  const journal = f.kind === 'journal', title = journal ? journalTitle(f) : f.title.trim();
+  if (!title) { err.textContent = journal ? 'Write something first.' : 'Give it a title.'; $('#f-title', sheet).focus(); return; }
+  if (journal && f.note.length > 20000) { err.textContent = 'That’s longer than one entry can be. Split it into two: your words are kept here meanwhile.'; err.scrollIntoView({ block: 'center' }); return; }
+  if (f.sees === 'me' && !f.forId && S.actingId() !== S.state.meId) { err.textContent = 'Only you can keep something to yourself, not a profile on this phone. Write as yourself, or change who can see it.'; return; }
   if (!f.day) { err.textContent = 'Pick a day.'; return; }
   if (spans(f) && f.end && f.end < f.day) { err.textContent = f.kind === 'trip' ? 'The trip has to end on or after it starts.' : 'It has to end on or after it starts.'; return; }
   if (f.sees === 'there' && f.with.length < 2) { err.textContent = 'Pick who was there: only they will see it.'; return; }
   const old = f.forId ? S.state.moments[f.forId] : null;
   const where = { space: S.state.spaceId, as: S.actingId() }; // photos take a while: they go where the moment went
   const id = await S.saveMoment({
-    id: f.id || uid(), kind: f.kind, title: f.title.trim(), starts_at: !spans(f) && f.time ? `${f.day}T${f.time}` : f.day,
+    id: f.id || uid(), kind: f.kind, title, starts_at: !spans(f) && f.time ? `${f.day}T${f.time}` : f.day,
     ends_at: spans(f) && f.end && f.end > f.day ? f.end : null, place_name: f.place?.name || null, lat: f.place?.lat ?? null, lng: f.place?.lng ?? null,
-    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: f.sees === 'there', parents: f.sees === 'parents', discreet: !!f.discreet,
+    sticker: f.sticker, note: f.note.trim(), favorite: old ? old.favorite : f.favorite, with: f.with, yearly: f.kind === 'milestone' && f.yearly, private: f.sees === 'there', parents: f.sees === 'parents', mine: f.sees === 'me', discreet: !!f.discreet,
     // Picking a new day for a postponed plan puts it back on.
     postponed: !!old?.postponed && f.kind === 'plan' && f.day === dayOf(old),
   }, { also: f.also });
@@ -1742,11 +1786,12 @@ async function saveForm() {
   // Only send an order when it isn't what it would be anyway (the photos already there, then the new ones as added).
   const asIs = [...(old ? S.photosOf(id).map((p) => p.id).filter((pid) => !f.removed.includes(pid)) : []), ...f.files.map((x) => x.id)];
   const order = f.order.slice();
+  dropDraft(f);
   ui.form = null;
   history.replaceState(null, '', `#/moment/${encodeURIComponent(id)}`);
   route();
-  const into = old || f.sees === 'there' || f.sees === 'parents' ? [] : f.into || [];
-  toast(old ? 'Saved' : into.length ? `Added, and on its way to ${spacesText(into.map((space) => ({ space })))} ♥` : 'Added to your story ♥');
+  const into = old || journal || (f.sees || 'all') !== 'all' ? [] : f.into || [];
+  toast(old ? 'Saved' : f.sees === 'me' ? 'Saved, just for you' : into.length ? `Added, and on its way to ${spacesText(into.map((space) => ({ space })))} ♥` : 'Added to your story ♥');
   const added = [];
   for (const file of files) { await S.addPhoto(id, file.file, file.id, where).then((p) => added.push(p), () => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
   if (order.join() !== asIs.join()) await S.orderPhotos(id, where.space === S.state.spaceId ? order.filter((pid) => S.state.photos[pid]) : order, where);
@@ -1968,6 +2013,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
+  if (journalAct(act, el, e)) return;
   try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
@@ -1998,8 +2044,8 @@ document.addEventListener('click', async (e) => {
     case 'plan-postpone': { const m = S.state.moments[el.dataset.id]; if (m) { await S.saveMoment({ ...m, postponed: true }); toast('Postponed. It waits on the calendar until you pick a new day.', 3500); } break; }
     case 'fav': { const m = S.state.moments[el.dataset.id]; await S.saveMoment({ ...m, favorite: !m.favorite }); buzz(15); break; }
     case 'show-on-map': focusMoment(el.dataset.id); ui.mapFilter = 'all'; closeSheet(); go('#/map'); break;
-    case 'kind': f.kind = el.dataset.k; f.kindTouched = true; rerenderForm(); break;
-    case 'with': f.with = f.with.includes(el.dataset.id) ? f.with.filter((x) => x !== el.dataset.id) : [...f.with, el.dataset.id]; el.setAttribute('aria-pressed', f.with.includes(el.dataset.id)); break;
+    case 'kind': flushDraft(); readForm(); setKind(f, el.dataset.k); f.kindTouched = true; rerenderForm(false); break;
+    case 'with': f.withTouched = true; f.with = f.with.includes(el.dataset.id) ? f.with.filter((x) => x !== el.dataset.id) : [...f.with, el.dataset.id]; el.setAttribute('aria-pressed', f.with.includes(el.dataset.id)); break;
     case 'into': f.into = f.into.includes(el.dataset.id) ? f.into.filter((x) => x !== el.dataset.id) : [...f.into, el.dataset.id]; rerenderForm(); $(`[data-act="into"][data-id="${CSS.escape(el.dataset.id)}"]`, sheet)?.focus({ preventScroll: true }); break;
     case 'sticker': f.sticker = f.sticker === el.dataset.s ? null : el.dataset.s; $$('[data-act="sticker"]', sheet).forEach((b) => b.setAttribute('aria-pressed', b.dataset.s === f.sticker)); break;
     case 'form-cover': f.order = [el.dataset.id, ...f.order.filter((x) => x !== el.dataset.id)]; rerenderForm(); break;
@@ -2030,10 +2076,20 @@ document.addEventListener('click', async (e) => {
     }
     case 'delete': {
       const links = S.linksOf(el.dataset.id);
-      if (!confirm(`Delete this moment and its photos ${links.length ? `here? ${S.presenting() ? 'It stays in your other space.' : `It stays in ${spacesText(links)}.`}` : S.isCircle() ? 'for everyone in this space?' : 'for both of you?'}`)) return;
+      const mine = S.state.moments[el.dataset.id]?.mine;
+      if (!confirm(mine ? 'Delete this and its photos for good?' : `Delete this moment and its photos ${links.length ? `here? ${S.presenting() ? 'It stays in your other space.' : `It stays in ${spacesText(links)}.`}` : S.isCircle() ? 'for everyone in this space?' : 'for both of you?'}`)) return;
       await S.deleteMoment(el.dataset.id); ui.form = null; history.replaceState(null, '', `#/${tab}`); route(); toast('Deleted'); break;
     }
-    case 'theme': applyTheme(el.dataset.t); W.refreshSoon(0); renderTab(); break;
+    case 'theme': {
+      const space = S.state.spaceId;
+      if (S.many() && ownLook(space)) setOwn(space, el.dataset.t); else { setOwn(space, null); setUsual(el.dataset.t); }
+      applyTheme(lookOf(space)); W.refreshSoon(0); renderTab(); break;
+    }
+    case 'theme-for': {
+      const space = S.state.spaceId;
+      setOwn(space, el.dataset.k === 'own' ? document.documentElement.dataset.theme : null);
+      applyTheme(lookOf(space)); W.refreshSoon(0); renderTab(); break;
+    }
     case 'select-start': ui.select = new Set(); ui.gallery = 'month'; renderTab(); break;
     case 'select-done': ui.select = null; renderTab(); break;
     case 'select-hide': case 'select-show': {
@@ -2146,7 +2202,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'spaces': spaceMenu(); break;
     case 'open-space': $('.space-menu')?.remove(); await openSpace(el.dataset.id); break;
-    case 'as': S.setActing(el.dataset.id); $('.writer-menu')?.remove(); if (sheetRoute) renderSheet(); toast(`Writing as ${nameOf(el.dataset.id)}`); break;
+    case 'as': if (f) readForm(); flushDraft(); S.setActing(el.dataset.id); $('.writer-menu')?.remove(); if (f) f.as = S.actingId(); if (sheetRoute) renderSheet(); toast(`Writing as ${nameOf(el.dataset.id)}`); break;
     case 'remove-person': {
       const p = S.state.people[el.dataset.id];
       if (!confirm(p.local ? `Remove the profile ${p.display_name}?` : `Remove ${p.display_name}? They haven't joined, so nothing of theirs is lost.`)) break;
@@ -2176,7 +2232,7 @@ document.addEventListener('click', async (e) => {
     case 'leave':
       if ('erase' in el.dataset) {
         if (!confirm(`Delete ${S.spaceName() || 'this space'}? Nobody else has joined it, so its moments, photos and comments are erased for good. Your other spaces stay as they are.`)) break;
-      } else if (!confirm(`Leave ${S.spaceName() || 'this space'}? It disappears from all your devices. Your moments and comments stay with the others. To come back, someone has to add and invite you again.`)) break;
+      } else if (!confirm(`Leave ${S.spaceName() || 'this space'}? It disappears from all your devices. Your moments and comments stay with the others; what only you can see is erased. To come back, someone has to add and invite you again.`)) break;
       try { await S.leaveSpace(); toast('erase' in el.dataset ? 'Deleted.' : 'You left.'); } catch (err) { toast(err.message); }
       break;
     case 'link': try { ui.link = (await S.api('POST', '/api/link')).code; renderTab(); setTimeout(() => { ui.link = null; if (tab === 'us') renderTab(); }, 10 * 60e3); } catch (err) { toast(err.message); } break;
@@ -2308,7 +2364,8 @@ document.addEventListener('change', async (e) => {
     toast(`Adding ${plural(files.length, 'photo')}…`);
     const where = { space: S.state.spaceId, as: S.actingId() };
     for (const file of files) await S.addPhoto(el.dataset.id, file, undefined, where).catch(() => toast('One photo could not be read.'));
-  } else if (act === 'multi' || (el.name === 'sees' && ui.form && !ui.form.forId)) {
+  } else if (act === 'multi' || (el.name === 'sees' && ui.form && (!ui.form.forId || ui.form.kind === 'journal'))) {
+    if (el.name === 'sees') ui.form.seesTouched = true;
     rerenderForm();
   } else if (act === 'import-file' && el.files[0]) {
     await previewImport([...el.files]);
@@ -2334,7 +2391,7 @@ document.addEventListener('change', async (e) => {
   } else if (el.name === 'day' && ui.form && ui.form.kindTouched) {
     readForm();
     const n = $('textarea[name=note]', sheet);
-    if (n) n.placeholder = notePrompt(ui.form);
+    if (n && ui.form.kind !== 'journal') n.placeholder = notePrompt(ui.form);
   } else if (el.name === 'day' && ui.form && !ui.form.kindTouched) {
     const future = el.value > today();
     if (future && ui.form.kind === 'date') { ui.form.kind = 'plan'; rerenderForm(); }

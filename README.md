@@ -50,7 +50,15 @@ solo profiles can switch on later without a migration.
 - **Setup and pairing**: "Who is this for?" (just us two, my family, a circle, or just me), then an invite link/code (`#/join/<code>`, 14 days).
   No passwords: each device holds a random token (only its SHA-256 is stored). "Use Heartmap on another device" gives a
   one-time 10-minute code. Sign in with Apple (optional, `src/apple.js`) brings every space back on a new phone.
-- **Log a moment**: kind (date, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
+- **Journal entries** (`public/js/journal.js`): the kind `journal` turns Log a moment into a page to write on: words up
+  to 20,000 characters, an optional title (else how it starts), a bar above the keyboard for photos, place, sticker and
+  people, and a draft kept on the device as you type. New ones start as "Only me" (`moments.mine`): only whoever wrote it
+  is ever sent it, it stays out of presenting, replays, widgets and other people's exports, keeps no edit history, and
+  is erased when they leave. Sharing it later starts its history there. Apps from before it are told `happening`
+  (they don't ask for `?journals=1` in sync). Formatting (`public/js/rich.js`: bold,
+  italic, underline, crossed out, headings, lists, quotes) is saved as a little Markdown in `note`, so exports and import
+  files keep it; pasted text keeps only that much.
+- **Log a moment**: kind (date, happening, journal, trip, milestone, plan), title, place (search via Nominatim, "use where I am", or a name
   without a pin), day and time (trips get an end day), who was there, a sticker, photos (shrunk on the phone to 1600px
   plus a 480px thumbnail) and a note. Future days default to "plan".
 - **Home**: countdown to the next time together, the next anniversary (within 60 days), "on this day" (or a past memory
@@ -88,7 +96,7 @@ solo profiles can switch on later without a migration.
   come as `person_photos`. Yours is the same in all your spaces: the phone copies it to those without it (`bringPicture`
   in `store.js`), except where `people.picture_own` says that space has its own or none. An admin can hide one
   (`people.picture_hidden`): then only its owner is sent it.
-- **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device. Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
+- **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device, for every space or just one (each space can wear its own). Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
 - **Sign back in**: in Us, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).

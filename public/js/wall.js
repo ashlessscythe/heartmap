@@ -86,7 +86,7 @@ function questionCard(all) {
 /** Moments from this date in other years, with who was there. */
 function onThisDay() {
   const t = today();
-  const list = S.moments().filter((m) => m.kind !== 'plan' && dayOf(m).slice(5) === t.slice(5) && dayOf(m) < t).sort((a, b) => h.byStart(b, a));
+  const list = S.moments().filter((m) => m.kind !== 'plan' && !m.mine && dayOf(m).slice(5) === t.slice(5) && dayOf(m) < t).sort((a, b) => h.byStart(b, a));
   if (!list.length) return '';
   return `<div class="card otd"><p class="eyebrow">On this day</p>${list.slice(0, 3).map((m) => {
     const years = parseDay(t).getFullYear() - parseDay(dayOf(m)).getFullYear(), ph = S.photosOf(m.id)[0];

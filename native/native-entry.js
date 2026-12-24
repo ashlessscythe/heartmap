@@ -168,7 +168,10 @@ if (Capacitor.getPlatform() !== 'web') {
     document.body.style.paddingBottom = h;
     requestAnimationFrame(() => reveal(true));
   }).catch(() => {});
-  Keyboard.addListener('keyboardDidShow', () => reveal(false)).catch(() => {});
+  Keyboard.addListener('keyboardDidShow', () => {
+    reveal(false);
+    dispatchEvent(new Event('heartmap:keyboard')); // a journal entry keeps its own line in view (public/js/journal.js)
+  }).catch(() => {});
   Keyboard.addListener('keyboardWillHide', () => {
     document.documentElement.style.removeProperty('--kb');
     document.body.style.paddingBottom = '';

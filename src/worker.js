@@ -27,14 +27,16 @@ const REACTIONS = ['❤️', '😂', '🥹', '😮', '👏', '🎉'];
 // encrypted bytes (application/octet-stream). See public/js/e2e.js for the phone's side.
 const E2E_RE = /^e2e1:[A-Za-z0-9+/]+=*$/;
 const E2E_MAX = 16000;
+const E2E_MOMENT_MAX = 120e3; // a journal entry's words, encrypted
+const MOMENT_BODY = 256e3;
 export const isE2E = (v) => typeof v === 'string' && v.startsWith('e2e1:');
 const PRIVATE_NOW = 'This space is private now. Update Heartmap to keep writing here.';
 const NOT_PRIVATE = 'This space is not private any more. Refresh and try again.';
 /** Encrypted text when the space is private, plain text when it isn't; the wrong one is refused. */
-function cleanOr(v, e2e, max) {
+function cleanOr(v, e2e, max, e2eMax = E2E_MAX) {
   if (e2e) {
     if (!isE2E(v)) fail(409, PRIVATE_NOW);
-    if (v.length > E2E_MAX || !E2E_RE.test(v)) fail(400, 'That encrypted text is malformed.');
+    if (v.length > e2eMax || !E2E_RE.test(v)) fail(400, 'That encrypted text is malformed.');
     return v;
   }
   if (isE2E(v)) fail(409, NOT_PRIVATE);
@@ -101,7 +103,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '26';
+const SCHEMA_VERSION = '27';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -492,7 +494,7 @@ const remindKey = (m, p) => (m.link && !p.quiet ? m.link : m.id);
 export async function sendReminders(env, now = Date.now(), fetchImpl = fetch) {
   await ensureSchema(env);
   const day = (o) => new Date(now + o * 86400e3).toISOString().slice(0, 10);
-  const moments = await all(env, "SELECT id, space_id, title, place_name, starts_at, link FROM moments WHERE deleted = 0 AND postponed = 0 AND kind != 'milestone' AND substr(starts_at, 1, 10) BETWEEN ? AND ?", day(-1), day(1));
+  const moments = await all(env, "SELECT id, space_id, title, place_name, starts_at, link FROM moments WHERE deleted = 0 AND postponed = 0 AND kind NOT IN ('milestone', 'journal') AND substr(starts_at, 1, 10) BETWEEN ? AND ?", day(-1), day(1));
   await openAll(env, 'moments', moments);
   let sent = 0;
   for (const m of moments) {
@@ -637,6 +639,7 @@ const votesNeeded = (rule, n) => (rule === 'all' ? n : Math.floor(n / 2) + 1);
 /** Takes someone out of a space. They keep nothing: no account on the person, no codes, no votes, no picture. Their words stay. */
 async function removePerson(env, ctx, space, p, how, by) {
   const s = await first(env, 'SELECT name FROM spaces WHERE id = ?', space);
+  await eraseMine(env, space, p);
   const rev = await bump(env, space);
   await erasePicture(env, p.id, rev);
   await env.DB.batch([
@@ -662,6 +665,16 @@ async function removePerson(env, ctx, space, p, how, by) {
   await settleVotes(env, ctx, space);
   await settlePrivacy(env, space);
   return rev;
+}
+/** "Only me" moments of someone going: like their gift ideas, nobody could read them any more, so they go, words and all. */
+async function eraseMine(env, space, p) {
+  for (const { id } of await all(env, 'SELECT id FROM moments WHERE space_id = ? AND written_by = ? AND mine = 1 AND deleted = 0', space, p.id)) await deleteMoment(env, space, p, id);
+  const theirs = "(SELECT id FROM moments WHERE space_id = ? AND written_by = ? AND mine = 1)";
+  await env.DB.batch([
+    q(env, `DELETE FROM moment_edits WHERE moment_id IN ${theirs}`, space, p.id),
+    q(env, `UPDATE comments SET body = '' WHERE moment_id IN ${theirs}`, space, p.id),
+    q(env, "UPDATE moments SET title = '', note = NULL, place_name = NULL, lat = NULL, lng = NULL WHERE space_id = ? AND written_by = ? AND mine = 1", space, p.id),
+  ]);
 }
 /** Fewer voters can mean a vote already has enough: carry those out. */
 async function settleVotes(env, ctx, space) {
@@ -697,11 +710,12 @@ async function openRemovals(env, space, me) {
 // ---------- who can see a moment ----------
 
 /** SQL true when person `id` (an SQL expression, used twice) can see moment `m`: it's for everyone, they wrote it, they
- *  were there (a private one), or they share a kid with whoever wrote it (a "Parents only" one). */
+ *  were there (a private one), or they share a kid with whoever wrote it (a "Parents only" one). An "Only me" one
+ *  (m.mine) is seen by whoever wrote it and nobody else, even if it says someone else was there. */
 function visibleTo(id) {
-  return `((m.private = 0 AND m.parents = 0) OR m.written_by = ${id} OR ${id} IN (
-    SELECT mp.person_id FROM moment_people mp WHERE m.parents = 0 AND mp.moment_id = m.id
-    UNION ALL SELECT gb.person_id FROM guardians ga JOIN guardians gb ON gb.kid_id = ga.kid_id WHERE m.parents = 1 AND ga.person_id = m.written_by))`;
+  return `((m.private = 0 AND m.parents = 0 AND m.mine = 0) OR m.written_by = ${id} OR ${id} IN (
+    SELECT mp.person_id FROM moment_people mp WHERE m.parents = 0 AND m.mine = 0 AND mp.moment_id = m.id
+    UNION ALL SELECT gb.person_id FROM guardians ga JOIN guardians gb ON gb.kid_id = ga.kid_id WHERE m.parents = 1 AND m.mine = 0 AND ga.person_id = m.written_by))`;
 }
 const VISIBLE = visibleTo('?');
 /** The moment if this person can see it, else null (a private moment someone else wasn't at doesn't exist for them). */
@@ -870,7 +884,7 @@ async function erasePicture(env, personId, rev, keep = '') {
 function cleanMoment(b, people, e2e = false) {
   const kind = KINDS.includes(b.kind) ? b.kind : fail(400, 'Pick a kind of moment.');
   // In a private space the title carries the title, place, pin and note, encrypted together.
-  const title = cleanOr(b.title, e2e, LIMITS.title) || fail(400, 'Give it a title.');
+  const title = cleanOr(b.title, e2e, LIMITS.title, E2E_MOMENT_MAX) || fail(400, 'Give it a title.');
   const starts = typeof b.starts_at === 'string' ? b.starts_at : '';
   const m = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d))?$/.exec(starts);
   if (!m || !validDate(m[1])) fail(400, 'Pick a day.');
@@ -886,18 +900,19 @@ function cleanMoment(b, people, e2e = false) {
     kind, title, starts_at: starts, ends_at: ends, lat, lng,
     place_name: e2e ? null : cleanText(b.place_name, LIMITS.place), note: e2e ? null : cleanText(b.note, LIMITS.note),
     sticker: STICKERS.includes(b.sticker) ? b.sticker : null, favorite: b.favorite ? 1 : 0, with: withIds,
-    yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private && !b.parents ? 1 : 0, parents: b.parents ? 1 : 0, discreet: b.discreet ? 1 : 0,
+    yearly: kind === 'milestone' && b.yearly ? 1 : 0, private: b.private && !b.parents && !b.mine ? 1 : 0, parents: b.parents && !b.mine ? 1 : 0, mine: b.mine ? 1 : 0, discreet: b.discreet ? 1 : 0,
     postponed: kind === 'plan' && b.postponed ? 1 : 0,
   };
 }
 
-const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'parents', 'discreet', 'postponed'];
+const EDIT_FIELDS = ['kind', 'title', 'place_name', 'starts_at', 'ends_at', 'sticker', 'note', 'favorite', 'yearly', 'private', 'parents', 'mine', 'discreet', 'postponed'];
+const FLAGS = ['favorite', 'yearly', 'private', 'parents', 'mine', 'discreet', 'postponed'];
 const clip = (v) => (typeof v === 'string' && v.length > 200 && !isE2E(v) ? v.slice(0, 199) + '…' : v);
 /** {field: [old, new]} for what a save changes. Who was there is compared as a set; a moved pin counts as place. */
 export function diffMoment(old, m) {
   const out = {};
   for (const f of EDIT_FIELDS) {
-    const flag = f === 'favorite' || f === 'yearly' || f === 'private' || f === 'parents' || f === 'discreet' || f === 'postponed';
+    const flag = FLAGS.includes(f);
     const a = flag ? !!old[f] : old[f] ?? null, b = flag ? !!m[f] : m[f] ?? null;
     if (a !== b) out[f] = [clip(a), clip(b)];
   }
@@ -924,7 +939,7 @@ async function shareSource(env, me, space, from) {
   const person = await member(env, me, from.space);
   const m = await visibleMoment(env, from.space, person.id, from.moment);
   if (!m) fail(404, 'That moment is gone.');
-  if (m.private || m.parents) fail(403, 'Only some people can see this moment, so it stays in its space.');
+  if (m.private || m.parents || m.mine) fail(403, 'Only some people can see this moment, so it stays in its space.');
   if (m.link && (await linkedTo(env, me, from.space, person, m.id)).some((l) => l.space === space)) fail(409, 'This moment is already in that space.');
   return { m, person };
 }
@@ -968,6 +983,13 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false, from 
   const live = existing && !existing.deleted ? existing : null;
   // Apps from before "Parents only" don't send it: what they save stays as it was.
   if (!('parents' in b) && live?.parents) { m.parents = 1; m.private = 0; }
+  // Nor do ones from before journal entries send "Only me": they were given an entry as a happening, and it stays one.
+  if (!('mine' in b) && live) {
+    if (live.mine) { m.mine = 1; m.private = m.parents = 0; }
+    if (live.kind === 'journal' && m.kind === 'happening') m.kind = 'journal';
+  }
+  // Only whoever wrote it could see it afterwards, and a profile on this phone has no sign-in to see it with.
+  if (m.mine && !live?.mine && (live?.written_by || actor.id) !== me.id) fail(403, 'Only whoever wrote it can keep it to themselves.');
   if (m.parents && !live?.parents) {
     // It's seen by whoever wrote it and the people they share a kid with, so it has to be one of theirs.
     const by = live?.written_by || actor.id;
@@ -987,18 +1009,22 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false, from 
   const link = from ? from.m.link || uid() : null;
   const fromRev = from ? await bump(env, from.m.space_id) : 0;
   const t = await seal(env, 'moments', m, space, mid);
+  // "Only me" keeps no history of its own words. Once it's shared, the history starts there: what it said before isn't
+  // for the others.
+  const kept = m.mine && live?.mine, opened = live?.mine && !m.mine;
   await env.DB.batch([
-    ...(reseal ? [] : [await logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', changes || {}, now, rev)]),
-    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, parents, discreet, postponed, written_by, e2e, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    ...(opened ? [q(env, 'DELETE FROM moment_edits WHERE moment_id = ?', mid)] : []),
+    ...(reseal || kept ? [] : [await logEdit(env, space, mid, actor.id, changes ? 'edited' : 'created', opened ? { mine: [true, false] } : changes || {}, now, rev)]),
+    q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, parents, mine, discreet, postponed, written_by, e2e, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, title = excluded.title, place_name = excluded.place_name, lat = excluded.lat,
         lng = excluded.lng, starts_at = excluded.starts_at, ends_at = excluded.ends_at, sticker = excluded.sticker, note = excluded.note,
-        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, parents = excluded.parents, discreet = excluded.discreet, postponed = excluded.postponed, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    mid, space, m.kind, t.title, t.place_name, t.lat, t.lng, m.starts_at, m.ends_at, m.sticker, t.note, m.favorite, m.yearly, m.private, m.parents, m.discreet, m.postponed, existing?.written_by || actor.id, e2e ? 1 : 0, rev, now),
+        favorite = excluded.favorite, yearly = excluded.yearly, private = excluded.private, parents = excluded.parents, mine = excluded.mine, discreet = excluded.discreet, postponed = excluded.postponed, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    mid, space, m.kind, t.title, t.place_name, t.lat, t.lng, m.starts_at, m.ends_at, m.sticker, t.note, m.favorite, m.yearly, m.private, m.parents, m.mine, m.discreet, m.postponed, existing?.written_by || actor.id, e2e ? 1 : 0, rev, now),
     q(env, 'DELETE FROM moment_people WHERE moment_id = ?', mid),
     ...m.with.map((p) => q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p)),
     // Who can see it may have changed: send its photos and comments again so phones add or drop them.
-    ...(changes && (changes.private || changes.parents || changes.with) ? [
+    ...(changes && (changes.private || changes.parents || changes.mine || changes.with) ? [
       q(env, 'UPDATE photos SET rev = ? WHERE moment_id = ?', rev, mid),
       q(env, 'UPDATE comments SET rev = ? WHERE moment_id = ?', rev, mid),
       q(env, 'UPDATE reactions SET rev = ? WHERE target = ?', rev, mid),
@@ -1115,7 +1141,7 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false, devic
   return rev;
 }
 
-async function syncSince(env, space, since, me, { device = '', e2eClient = true, who = null } = {}) {
+async function syncSince(env, space, since, me, { device = '', e2eClient = true, who = null, journals = false } = {}) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
   const s = await first(env, 'SELECT id, name, shape, family, long_distance, remove_rule, e2e, key_check, e2e_ready, rev, created_at FROM spaces WHERE id = ?', space);
@@ -1144,7 +1170,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
   const [people, moments, photos, edits, comments, notes, posts, postPhotos, pictures, postComments, reactions, hides, reports] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, kid, rev, deleted,
       (SELECT id FROM photos WHERE person_id = people.id AND deleted = 0 ORDER BY rev DESC LIMIT 1) AS picture FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
-    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.mine, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.link, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
@@ -1175,6 +1201,8 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     for (const n of notes) if (isE2E(n.body)) n.body = LOCKED;
     for (const e of edits) if (e.changes?.includes('e2e1:')) e.changes = '{}';
   }
+  // Apps from before journal entries can't draw one: to them it's a happening.
+  if (!journals) for (const m of moments) if (m.kind === 'journal') m.kind = 'happening';
   const hiddenFrom = (id) => !sets.includes(id) && hiddenPics.includes(id); // whoever sets it still sees it
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
@@ -1185,7 +1213,8 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     key_requests: keyRequests, my_key: myKey || null,
     // `view` changes when what this person can see does: the app then fetches everything again, so what they can no
     // longer see leaves their device too.
-    view: kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : '',
+    // An app that just learned about journal entries fetches again too: it may have been given some as happenings.
+    view: (journals ? 'j' : '') + (kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : ''),
     // pictures: whose profile picture this person sets. The whole list each time.
     kids, pictures: sets, pictures_hidden: hiddenPics.filter((id) => runs || sets.includes(id)), removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
     // Moments that are also in another space this device opens. The whole list each time, like hides.
@@ -1200,7 +1229,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
       const theirs = parents.filter((g) => g.kid_id === p.id).map((g) => g.person_id);
       return { ...p, picture: hiddenFrom(p.id) ? null : p.picture, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted, ...(kid && { kid: true }), ...((kid || theirs.length) && { parents: theirs }) };
     }),
-    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, parents: !!m.parents, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, parents: !!m.parents, mine: !!m.mine, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     requests: requests.filter((r) => !kidIds.has(r.person) || kids.includes(r.person)),
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
@@ -1211,18 +1240,19 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
 
 // ---------- import and export ----------
 
-async function existingKeys(env, space) {
-  const rows = await all(env, `SELECT m.id, m.starts_at, m.title, m.place_name, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids
-    FROM moments m WHERE m.space_id = ? AND m.deleted = 0`, space);
+/** What's already here, as this person knows it: a moment they can't see isn't mentioned by calling theirs a duplicate. */
+async function existingKeys(env, space, me) {
+  const rows = await all(env, `SELECT m.id, m.kind, m.note, m.starts_at, m.title, m.place_name, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids
+    FROM moments m WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE}`, space, me.id, me.id);
   await openAll(env, 'moments', rows, space);
-  return new Set(rows.map((r) => dedupeKey(r.starts_at.slice(0, 10), r.place_name, (r.with_ids || '').split(',').filter(Boolean).sort())));
+  return new Set(rows.map((r) => dedupeKey(r.starts_at.slice(0, 10), r.place_name, (r.with_ids || '').split(',').filter(Boolean).sort(), r)));
 }
 
 async function importFile(env, space, me, accountId, data, dry) {
   const checked = checkFile(data);
   const people = await all(env, 'SELECT id, display_name FROM people WHERE space_id = ? AND deleted = 0', space);
   const known = await openAll(env, 'notes', await all(env, "SELECT id, kind, about, body FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR author = ?)", space, me.id), space);
-  const plan = planImport(checked, people, await existingKeys(env, space), new Set(known.map((n) => noteKey(n.kind, n.about, n.body))), me.id);
+  const plan = planImport(checked, people, await existingKeys(env, space, me), new Set(known.map((n) => noteKey(n.kind, n.about, n.body))), me.id);
   const summary = {
     found: checked.moments.length, add: plan.add.length, duplicates: plan.duplicates.length,
     matched: plan.matched.map((m) => people.find((p) => p.id === m.id)?.display_name).filter(Boolean),
@@ -1233,7 +1263,7 @@ async function importFile(env, space, me, accountId, data, dry) {
     // Photos given as links stay on the site they came from: the app says so before importing.
     links: plan.add.reduce((n, m) => n + m.photos.length, 0),
     things: plan.addNotes.filter((n) => n.kind === 'thing').length, gifts: plan.addNotes.filter((n) => n.kind === 'gift').length,
-    noteDuplicates: plan.noteDuplicates,
+    noteDuplicates: plan.noteDuplicates, onlyMe: plan.add.filter((m) => m.mine).length,
   };
   // Past the space's moment cap the whole import is refused (preview and commit alike), never cut short silently.
   if (plan.add.length) await momentRoom(env, space, plan.add.length);
@@ -1253,9 +1283,9 @@ async function importFile(env, space, me, accountId, data, dry) {
     const mid = uid();
     if (m.files.length) added.push({ id: mid, files: m.files });
     const t = await seal(env, 'moments', { title: m.title, place_name: m.place, note: m.note, lat: m.lat, lng: m.lng }, space, mid);
-    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, parents, discreet, postponed, written_by, import_batch, rev, updated_at, deleted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, t.title, t.place_name, t.lat, t.lng,
-    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, t.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private && !m.parents ? 1 : 0, m.parents ? 1 : 0, m.discreet ? 1 : 0, m.postponed ? 1 : 0, me.id, batch, rev, now));
+    stmts.push(q(env, `INSERT INTO moments (id, space_id, kind, title, place_name, lat, lng, starts_at, ends_at, sticker, note, favorite, yearly, private, parents, mine, discreet, postponed, written_by, import_batch, rev, updated_at, deleted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, mid, space, m.kind, t.title, t.place_name, t.lat, t.lng,
+    m.time ? `${m.date}T${m.time}` : m.date, m.endDate, m.sticker, t.note, m.favorite ? 1 : 0, m.yearly ? 1 : 0, m.private ? 1 : 0, m.parents ? 1 : 0, m.mine ? 1 : 0, m.discreet ? 1 : 0, m.postponed ? 1 : 0, me.id, batch, rev, now));
     for (const p of m.withIds) stmts.push(q(env, 'INSERT INTO moment_people (moment_id, person_id) VALUES (?, ?)', mid, p));
     for (const url of m.photos) stmts.push(q(env, 'INSERT INTO photos (id, space_id, moment_id, url, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, 0)', uid(), space, mid, url, rev, now));
   }
@@ -1953,7 +1983,7 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'sync' && method === 'GET') {
     return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0), person,
-      { device: me.deviceId, who: me, e2eClient: request.headers.get('x-heartmap-e2e') === '1' }));
+      { device: me.deviceId, who: me, e2eClient: request.headers.get('x-heartmap-e2e') === '1', journals: url.searchParams.get('journals') === '1' }));
   }
   if (rest[0] === 'privacy') return privacyRoute(env, ctx, request, space, person, me, actor, rest, changed);
   if (rest.length === 0 && method === 'PATCH') {
@@ -2219,7 +2249,7 @@ async function api(request, env, ctx, url) {
     return changed(rev);
   }
   if (rest[0] === 'moments' && rest[1] && method === 'PUT') {
-    const b = await body(request);
+    const b = await body(request, MOMENT_BODY);
     // `from` shares a moment from another space into this one as a new moment. A retry finds it made already.
     const made = b.from && ID.test(rest[1]) && await first(env, 'SELECT 1 FROM moments WHERE id = ?', rest[1]);
     const from = b.from && !made ? await shareSource(env, me, space, b.from) : null;

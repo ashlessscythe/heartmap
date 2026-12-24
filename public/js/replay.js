@@ -4,7 +4,7 @@
 
 import * as S from './store.js';
 import { loadLib, STYLE } from './map.js';
-import { $, esc, icon, sticker, KINDS, dayOf, fmtDay, parseDay, plural, toast, distanceKm, fmtDistance, saveFile } from './util.js';
+import { $, esc, icon, noteWords, sticker, KINDS, dayOf, fmtDay, parseDay, plural, toast, distanceKm, fmtDistance, saveFile } from './util.js';
 
 const STEP = 3800, INTRO = 3200;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -12,7 +12,7 @@ const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Years that have at least one moment that already happened, newest first. */
 export function replayYears() {
   const t = new Date().toISOString().slice(0, 10);
-  return [...new Set(S.moments().filter((m) => dayOf(m) <= t && m.kind !== 'plan').map((m) => dayOf(m).slice(0, 4)))].sort().reverse();
+  return [...new Set(S.moments().filter((m) => dayOf(m) <= t && m.kind !== 'plan' && !m.mine).map((m) => dayOf(m).slice(0, 4)))].sort().reverse();
 }
 
 /** The year in numbers. */
@@ -36,7 +36,7 @@ let open = null;
 export async function startReplay(year, onClose) {
   stopReplay();
   const t = new Date().toISOString().slice(0, 10);
-  const list = S.moments().filter((m) => dayOf(m).startsWith(year) && dayOf(m) <= t && m.kind !== 'plan')
+  const list = S.moments().filter((m) => dayOf(m).startsWith(year) && dayOf(m) <= t && m.kind !== 'plan' && !m.mine)
     .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   const stats = yearStats(list);
   const slides = [{ type: 'intro' }, ...list.slice(0, 60).map((m) => ({ type: 'moment', m })), { type: 'outro' }];
@@ -191,7 +191,7 @@ function slideHtml(st, slide) {
   return `${ph ? `<div class="replay-photo"><img data-photo="${esc(ph.id)}" data-size="f" alt=""></div>` : `<div class="replay-sticker">${sticker(m.sticker, 64) || icon('heart', 56)}</div>`}
     <p class="eyebrow"><span class="dot" style="background:${k.color}"></span> ${esc(fmtDay(dayOf(m), { year: true }))}</p>
     <h3>${esc(m.title)}</h3>${m.place_name ? `<p class="small">${icon('pin', 14)} ${esc(m.place_name)}</p>` : ''}
-    ${m.note ? `<p class="small muted">“${esc(m.note.slice(0, 120))}${m.note.length > 120 ? '…' : ''}”</p>` : ''}`;
+    ${m.note ? `<p class="small muted">“${esc(noteWords(m).slice(0, 120))}${noteWords(m).length > 120 ? '…' : ''}”</p>` : ''}`;
 }
 
 // ---------- the picture to share ----------

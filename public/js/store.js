@@ -118,7 +118,8 @@ export const isCircle = () => others().length > 1;
 // Presentation mode (this device only): moments and photos marked "hide when presenting" disappear everywhere.
 export const presenting = () => localStorage.getItem('heartmap-present') === '1';
 export function setPresenting(on) { if (on) localStorage.setItem('heartmap-present', '1'); else localStorage.removeItem('heartmap-present'); emit('change'); }
-const shown = (m) => m && !m.deleted && !(m.discreet && presenting());
+// "Only me" moments too, and those are also out of view for a profile sharing this phone.
+const shown = (m) => m && !m.deleted && !((m.discreet || m.mine) && presenting()) && !(m.mine && m.written_by !== actingId());
 const photoShown = (p) => !p.deleted && !(p.discreet && presenting()) && shown(state.moments[p.moment_id]);
 export const moments = () => Object.values(state.moments).filter(shown);
 export const isShown = shown;
@@ -144,6 +145,8 @@ export const isPostShown = postShown;
 export const photosOfPost = (id) => Object.values(state.photos).filter((p) => p.post_id === id && !p.deleted && !presenting()).sort((a, b) => (a.at || a.rev || Infinity) - (b.at || b.rev || Infinity));
 export const commentsOfPost = (id) => Object.values(state.comments || {}).filter((c) => !c.deleted && c.post_id === id && (reportsOn(c.id) || (!isHidden(c.person_id) && !reportedByMe(c.id)))).sort((a, b) => a.created_at - b.created_at);
 export const reactionsOn = (target) => Object.values(state.reactions || {}).filter((r) => !r.deleted && r.target === target && !isHidden(r.person));
+/** Where journal entries being written in a space are kept (journal.js). */
+export const draftsOf = (space) => `heartmap-draft:${space}:`;
 // What this device has seen of each wall, by the server's clock.
 const wallKey = (id = state.spaceId) => `heartmap-wall:${id}`;
 export const wallSeen = () => Number(localStorage.getItem(wallKey())) || 0;
@@ -456,18 +459,18 @@ export function sync() {
       const pendingIds = new Set(outbox.map((o) => o.id));
       // A new photo order not sent yet stays on screen over what the server still has.
       const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
-      let r = await api('GET', `/api/spaces/${space}/sync?since=${state.rev}`);
+      let r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=${state.rev}`);
       if (left()) return;
       // What this person may see changed (someone became a parent, or stopped being one): fetch it all again.
       if (state.rev && (r.view || '') !== (state.view || '')) {
         state.rev = 0;
-        r = await api('GET', `/api/spaces/${space}/sync?since=0`);
+        r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0`);
         if (left()) return;
       }
       const key = await keyFor(r, space);
       if (left()) return;
       // The key just arrived: what came before it was kept locked, so start over.
-      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?since=0`); }
+      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0`); }
       const locked = await openIncoming(r, key);
       const keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
       if (left()) return;
@@ -612,7 +615,7 @@ async function send(op) {
 const momentBody = (m) => ({
   kind: m.kind, title: m.title, place_name: m.place_name || null, lat: m.lat ?? null, lng: m.lng ?? null,
   starts_at: m.starts_at, ends_at: m.ends_at || null, sticker: m.sticker || null, note: m.note || null,
-  favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private && !m.parents, parents: !!m.parents, discreet: !!m.discreet,
+  favorite: !!m.favorite, with: m.with || [], yearly: m.kind === 'milestone' && !!m.yearly, private: !!m.private && !m.parents && !m.mine, parents: !!m.parents && !m.mine, mine: !!m.mine, discreet: !!m.discreet,
   postponed: m.kind === 'plan' && !!m.postponed,
 });
 /** Saves a moment. One that's also in other spaces of yours changes there too: in all of them, or only those in `also`. */
@@ -621,7 +624,7 @@ export async function saveMoment(m, { also = null } = {}) {
   const old = state.moments[id];
   if (old?.aside && !m.aside) m = { ...m, aside: old.aside };
   const body = momentBody(m);
-  const links = old && !body.private && !body.parents ? linksOf(id).filter((l) => !also || also.includes(l.space)) : [];
+  const links = old && !body.private && !body.parents && !body.mine ? linksOf(id).filter((l) => !also || also.includes(l.space)) : [];
   const patch = links.length ? sharedChanges(momentBody(old), body) : null;
   state.moments[id] = { ...old, ...body, ...(m.aside && { place_name: null, lat: null, lng: null, aside: m.aside }), id, written_by: old?.written_by || actingId(), deleted: false, pending: true };
   await queue({ type: 'moment', space: state.spaceId, id, body });
@@ -1021,7 +1024,7 @@ let signingOut = false;
 /** Forgets a space on this device: its copy, key, unsent changes and cached photos. */
 async function forgetSpace(id) {
   closeLive(id);
-  for (const k of [seenKey(id), wallKey(id), `${TAPS_AT}:${id}`, `heartmap-as:${id}`]) localStorage.removeItem(k);
+  for (const k of [seenKey(id), wallKey(id), ...Object.keys(localStorage).filter((x) => x.startsWith(draftsOf(id))), `${TAPS_AT}:${id}`, `heartmap-as:${id}`, `heartmap-look:${id}`]) localStorage.removeItem(k);
   state.spaces = state.spaces.filter((s) => s.id !== id);
   if (state.spaceId === id) { Object.assign(state, blank(), { spaceId: null }); syncing = null; syncAgain = false; clearTimeout(saveTimer); }
   emit('forgot', id);

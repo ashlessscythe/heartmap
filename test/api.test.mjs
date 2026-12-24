@@ -2287,3 +2287,71 @@ test('profile pictures: an admin hides one from the space, and can\'t choose it'
   assert.equal((await who(a, space, riley)).picture, pic.id);
   assert.equal((await picture(a, space, riley)).status, 403);
 });
+
+test('journal: "Only me" is sent to nobody but whoever wrote it, by any road', async () => {
+  const { env, a, b, space, yael, riley } = await couple();
+  const u = `/api/spaces/${space}`, id = 'journal--001';
+  const entry = { kind: 'journal', title: 'The quiet part', note: 'x'.repeat(15000), starts_at: '2026-12-19', with: [yael, riley], mine: true };
+  assert.equal((await a.put(`${u}/moments/${id}`, entry)).status, 200);
+  const fd = new FormData();
+  fd.set('id', 'jphoto---001'); fd.set('moment_id', id);
+  for (const k of ['full', 'thumb']) fd.set(k, new Blob([jpg(4)], { type: 'image/jpeg' }), 'p.jpg');
+  assert.equal((await a.req('POST', `${u}/photos`, fd)).status, 200);
+  const mine = (await a.get(`${u}/sync?since=0&journals=1`)).body;
+  assert.deepEqual([mine.moments[0].kind, mine.moments[0].mine, mine.moments[0].note.length, mine.photos.length], ['journal', true, 15000, 1]);
+  assert.equal((await a.get(`${u}/sync?since=0`)).body.moments[0].kind, 'happening', 'an app from before it can draw it');
+  // Riley, though the entry says Riley was there.
+  const all = (await b.get(`${u}/sync?since=0&journals=1`)).body;
+  assert.deepEqual([all.moments, all.photos, all.edits], [[], [], []]);
+  assert.doesNotMatch(JSON.stringify((await b.get(`${u}/sync?since=1&journals=1`)).body), /quiet part|xxx/);
+  assert.equal((await b.get(`${u}/moments/${id}`)).status, 404);
+  assert.equal((await b.get(`${u}/photos/jphoto---001`)).status, 404);
+  assert.equal((await b.put(`${u}/moments/${id}`, { ...entry, mine: false })).status, 404);
+  assert.equal((await b.put(`${u}/comments/jcomment-001`, { moment_id: id, body: 'hi' })).status, 404);
+  assert.equal((await b.get(`${u}/export`)).body.moments.length, 0);
+  assert.equal((await a.get(`${u}/export`)).body.moments[0].only_me, true);
+  await b.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  await a.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abd' });
+  assert.equal(await sendReminders(env, Date.parse('2026-12-19T15:00:00Z'), async () => new Response(null, { status: 201 })), 0, 'nothing to be reminded of');
+  // An older app edits it: still a journal entry, still only Yael's.
+  const { mine: _, ...old } = entry;
+  await a.put(`${u}/moments/${id}`, { ...old, kind: 'happening', note: 'My secret first draft' });
+  const kept = (await a.get(`${u}/sync?since=0&journals=1`)).body;
+  assert.deepEqual([kept.moments[0].kind, kept.moments[0].mine, kept.edits.length], ['journal', true, 2], 'and its words are not kept as history');
+  // Shared: Riley gets it, and nothing about what it said before.
+  await a.put(`${u}/moments/${id}`, { ...entry, note: 'For both of us', mine: false });
+  const shared = (await b.get(`${u}/sync?since=0&journals=1`)).body;
+  assert.deepEqual([shared.moments[0].note, shared.photos.length, shared.edits.map((e) => e.changes)], ['For both of us', 1, [{ mine: [true, false] }]]);
+  assert.doesNotMatch(JSON.stringify(shared), /secret/);
+  assert.equal((await b.put(`${u}/moments/${id}`, { ...entry, mine: true })).status, 403, 'only the writer can take it back');
+  await a.put(`${u}/moments/${id}`, entry);
+  assert.equal((await b.get(`${u}/sync?since=${shared.rev}&journals=1`)).body.moments[0].deleted, true);
+});
+
+test('journal: "Only me" entries go, words and photos, when their writer leaves; shared ones stay', async () => {
+  const { env, a, b, space } = await couple();
+  const u = `/api/spaces/${space}`;
+  await b.put(`${u}/moments/journal--011`, { kind: 'journal', title: 'Mine alone', note: 'Secret', starts_at: '2026-12-19', mine: true });
+  await b.put(`${u}/moments/journal--012`, { kind: 'journal', title: 'For us', note: 'Open', starts_at: '2026-12-19' });
+  await b.post(`${u}/leave`);
+  const row = await env.DB.prepare("SELECT title, note, deleted FROM moments WHERE id = 'journal--011'").first();
+  assert.deepEqual({ ...row }, { title: '', note: null, deleted: 1 });
+  assert.deepEqual((await a.get(`${u}/sync?since=0&journals=1`)).body.moments.map((m) => m.title), ['For us']);
+});
+
+test('journal: imported entries are the importer\'s alone unless the file says otherwise, and an export reads back the same', async () => {
+  const { a, b, space } = await couple();
+  const u = `/api/spaces/${space}`;
+  const file = { version: 1, moments: [
+    { date: '2026-01-01', kind: 'journal', note: 'First words.\n\nMore.' }, { date: '2026-01-01', kind: 'journal', note: 'Later that day.' },
+    { date: '2026-01-02', kind: 'journal', title: 'For us', note: 'Open', only_me: false }, { date: '2026-01-03', kind: 'date', title: 'Dinner' }] };
+  const r = (await a.post(`${u}/import`, file)).body;
+  assert.deepEqual([r.add, r.onlyMe, r.errorCount], [4, 2, 0]);
+  assert.deepEqual((await b.get(`${u}/export`)).body.moments.map((m) => m.title), ['For us', 'Dinner']);
+  const out = (await a.get(`${u}/export`)).body;
+  assert.deepEqual(out.moments.map((m) => [m.kind, m.title, m.only_me]), [['journal', 'First words.', true], ['journal', 'Later that day.', true], ['journal', 'For us', false], ['date', 'Dinner', undefined]]);
+  assert.equal(out.moments[0].note, 'First words.\n\nMore.');
+  assert.equal((await a.post(`${u}/import?dry=1`, out)).body.duplicates, 4);
+  // Riley importing the same file isn't told that Yael already has those.
+  assert.deepEqual([(await b.post(`${u}/import?dry=1`, file)).body.duplicates, (await b.post(`${u}/import?dry=1`, file)).body.add], [2, 2]);
+});

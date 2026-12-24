@@ -1,5 +1,7 @@
 // Small helpers shared by every screen.
 
+import { autoTitle, plain } from './rich.js';
+
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -8,6 +10,7 @@ export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.n
 export const KINDS = {
   date: { label: 'Date', color: '#E0607E', soft: '#FBE1E7' },
   happening: { label: 'Happening', color: '#5B8DEF', soft: '#DDE8FC' },
+  journal: { label: 'Journal', color: '#9A6B4F', soft: '#F0E4DA' },
   trip: { label: 'Trip', color: '#D98A1F', soft: '#FCEBD2' },
   milestone: { label: 'Milestone', color: '#3FA39A', soft: '#D7F0EC' },
   plan: { label: 'Plan', color: '#8E7CE0', soft: '#E6E0FA' },
@@ -50,6 +53,9 @@ const PATHS = {
   gift: '<rect x="4" y="10" width="16" height="10" rx="2"/><path d="M3 10h18M12 10v10M12 10c-1.5-4-6-4.5-6-2s3.5 2 6 2zM12 10c1.5-4 6-4.5 6-2s-3.5 2-6 2z"/>',
   wall: '<rect x="4" y="4" width="16" height="13" rx="4"/><path d="M9 17v3.5l4-3.5M8.5 9h7M8.5 12.5h4"/>',
   smile: '<circle cx="12" cy="12" r="8"/><path d="M8.8 14c.8 1.2 1.9 1.8 3.2 1.8s2.4-.6 3.2-1.8M9.3 10h.01M14.7 10h.01"/>',
+  bullets: '<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="3"/>',
+  numbers: '<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 4.500 5.200 4v4.500M4 15.500h2.200L4 19h2.400" stroke-width="1.500"/>',
+  quote: '<path d="M10 7c-3 .5-4.500 2.500-4.500 5.500V17H10v-4.500H7.500M19 7c-3 .5-4.500 2.500-4.500 5.500V17H19v-4.500h-2.500"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
   eyeoff: '<path d="M4 4l16 16M9.9 5.8A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.8M6.3 7.6A16.5 16.5 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.4 9.4 0 0 0 4-.9"/>',
@@ -95,6 +101,10 @@ export function countdown(m) {
   }
   return n === 1 ? 'Tomorrow' : `${n} days`;
 }
+/** A moment's note as words alone: journal entries keep their formatting as marks in the text. */
+export const noteWords = (m) => (m.kind === 'journal' ? plain(m.note) : m.note || '');
+/** A journal entry without a title is called by how it starts. */
+export const isAutoTitle = (m) => m.kind === 'journal' && !!m.note && m.title === autoTitle(m.note);
 export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 // ---- anniversaries (yearly milestones) ----

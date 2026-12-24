@@ -3,7 +3,7 @@
 // person sharing picks goes over. See "one moment in several spaces" in store.js.
 
 import * as S from './store.js';
-import { esc, icon, toast, plural, buzz } from './util.js';
+import { esc, icon, noteWords, toast, plural, buzz } from './util.js';
 
 let h = null; // the pieces app.js shares: hydratePhotos, photoImg, openSpace, go, names
 export const useShare = (helpers) => { h = helpers; };
@@ -11,7 +11,7 @@ export const useShare = (helpers) => { h = helpers; };
 const nameOf = (id) => S.spaceName(id) || 'your other space';
 /** "Family", "Family and Friends". */
 export const spacesText = (links) => { const n = links.map((l) => nameOf(l.space)); return n.length < 2 ? n.join('') : `${n.slice(0, -1).join(', ')} and ${n.at(-1)}`; };
-const limited = (m) => m.private || m.parents;
+const limited = (m) => m.private || m.parents || m.mine;
 const photoKey = (p) => p.link || p.id;
 
 /** On an open moment: where else it is. Not while presenting: it names your other spaces. */
@@ -104,7 +104,7 @@ function body() {
   const who = h.names(i.with.map((p) => S.state.people[p.here]).filter(Boolean));
   return `${spaces}
     <p class="small muted">Everyone in ${name} will see the title, day${st.m.place_name ? ', place' : ''} and what you pick here. ${who ? `Marked as there: ${esc(who)}.` : 'Nobody is marked as there yet.'} Comments, reactions and photos added later stay in their own space.</p>
-    ${st.m.note ? `<label class="switch"><span>Share the note too<small class="d" style="display:block;font-weight:600">“${esc(st.m.note.length > 90 ? `${st.m.note.slice(0, 89)}…` : st.m.note)}”</small></span><input type="checkbox" name="share-note" ${st.note ? 'checked' : ''} ${st.busy ? 'disabled' : ''}></label>` : ''}
+    ${st.m.note ? `<label class="switch"><span>Share the note too<small class="d" style="display:block;font-weight:600">“${esc(noteWords(st.m).length > 90 ? `${noteWords(st.m).slice(0, 89)}…` : noteWords(st.m))}”</small></span><input type="checkbox" name="share-note" ${st.note ? 'checked' : ''} ${st.busy ? 'disabled' : ''}></label>` : ''}
     ${grid}${open}
     <button class="btn primary block" data-act="share-go" ${st.busy ? 'disabled' : ''}>${st.busy || `Share into ${name}`}</button>
     <p class="small muted">People here will see in its history that you shared it, not where.</p>`;

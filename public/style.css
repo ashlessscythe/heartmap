@@ -5,7 +5,7 @@
 @font-face { font-family: Fredoka; font-weight: 500; font-display: swap; src: url(/fonts/fredoka-latin-500-normal.woff2) format('woff2'); }
 @font-face { font-family: Fredoka; font-weight: 600; font-display: swap; src: url(/fonts/fredoka-latin-600-normal.woff2) format('woff2'); }
 
-:root {
+[data-theme="blush"], :root {
   --cream: #FFF7F4; --blush: #F6EEF0; --rose: #E0607E; --rose-deep: #B2445E; --rose-ink: #8A2F46; --pink: #FBE1E7; --pink-2: #F6C2CE;
   --ink: #3A2E39; --muted: #6F616D; --line: #E3D6DC; --white: #FFFFFF; --lav: #E6E0FA; --lav-ink: #5E4BC2; --mint: #EAF3EC;
   --on-rose: var(--white); --danger: #B3261E; --danger-line: #F3C9C6;
@@ -116,6 +116,7 @@ button { cursor: pointer; }
 .chip.dark[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--cream); }
 .seg { display: flex; background: var(--white); border-radius: 18px; padding: 4px; gap: 4px; }
 .seg button { flex: 1; min-height: 40px; border: none; border-radius: 14px; background: none; font-weight: 800; color: var(--muted); }
+.themes-for { background: var(--blush); margin-top: 8px; }
 .seg button[aria-pressed="true"] { background: var(--pink); color: var(--rose-ink); }
 
 /* forms */
@@ -417,3 +418,49 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .crop { position: relative; flex-shrink: 0; width: min(280px, 100%, 34dvh); aspect-ratio: 1; margin: 0 auto; border-radius: 24px; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
 .crop canvas { display: block; width: 100%; height: 100%; }
 .crop::after { content: ''; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 200px rgba(30, 20, 28, 0.5); outline: 2px solid #FFFFFF; outline-offset: -2px; pointer-events: none; }
+
+/* journal entries: a page to write on, and to read back */
+.journal { gap: 14px; padding-bottom: 84px; }
+.journal .top { position: sticky; top: 0; z-index: 3; background: var(--cream); margin: calc(-16px - var(--safe-t)) -20px 0; padding: calc(16px + var(--safe-t)) 20px 8px; }
+.journal .save { min-height: 44px; padding: 0 20px; font-size: 15px; }
+.journal .err:empty { display: none; }
+.journal.writing > .chips { display: none; }
+.jmeta { display: flex; flex-wrap: wrap; gap: 8px; }
+.jmeta button { min-height: 40px; max-width: 100%; border: none; border-radius: 14px; padding: 0 12px; background: var(--white); color: var(--ink); box-shadow: var(--shadow); font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+.jmeta button > svg { flex-shrink: 0; }
+.jmeta button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jback { display: flex; align-items: center; justify-content: space-between; margin: -6px 0; }
+textarea.jtitle { border: none; border-radius: 0; background: none; padding: 0; resize: none; overflow: hidden; field-sizing: content; }
+textarea.jtitle { min-height: 34px; margin-top: 4px; font-family: var(--font-head); font-weight: var(--head-weight); font-size-adjust: var(--head-adjust); text-transform: var(--head-case); letter-spacing: var(--head-track); font-size: 27px; line-height: 1.2; }
+.jnote { min-height: 130px; font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; -webkit-user-select: text; user-select: text; }
+.jnote[data-empty]::before { content: attr(data-hint); float: left; height: 0; pointer-events: none; }
+/* An entry's formatting, the same while writing and reading. */
+.rich h3 { font-size: 22px; line-height: 1.3; margin: 10px 0 4px; }
+.rich ul, .rich ol { margin: 0; padding-left: 26px; }
+.rich li::marker { color: var(--rose-deep); font-weight: 700; }
+.rich blockquote { margin: 0; padding: 2px 0 2px 14px; border-left: 3px solid var(--rose); color: var(--muted); }
+.rich b { font-weight: 800; }
+.jtitle::placeholder, .jnote[data-empty]::before { color: var(--muted); opacity: 0.8; }
+.jnudge { display: flex; align-items: center; gap: 8px; background: var(--pink); color: var(--rose-ink); border-radius: 20px; padding: 6px 12px 6px 16px; }
+.jnudge > button.grow { border: none; background: none; text-align: left; padding: 8px 0; min-height: 48px; color: inherit; }
+.jnudge small { display: block; font-weight: 800; font-size: 13px; }
+.jnudge b { font-size: 16px; line-height: 1.35; }
+.jnudge .btn { color: inherit; }
+/* Above the keyboard: --kb is its height in the iPhone app, --vk in a browser. */
+.jbar { position: fixed; z-index: 4; left: 0; right: 0; bottom: max(var(--kb, 0px), var(--vk, 0px)); background: var(--white); box-shadow: 0 -2px 16px rgba(90, 50, 70, 0.08);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px max(12px, calc(50% - 268px)) calc(6px + var(--safe-b)); }
+.journal.writing .jbar { padding-bottom: 6px; }
+.jbar button, .jbar label { width: 48px; height: 44px; border: none; border-radius: 14px; background: none; color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+.jbar .on { background: var(--pink); color: var(--rose-ink); }
+.jbar label:focus-within { outline: 3px solid var(--rose); }
+.jbar .aa { font-weight: 800; font-size: 18px; }
+.jfmt { flex: 1 0 100%; display: flex; justify-content: space-between; padding-bottom: 4px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+.jfmt[hidden] { display: none; }
+.jbar .jfmt button { flex: 1; width: auto; font-size: 18px; }
+.jfmt b { font-weight: 800; } .jfmt i { font-family: Georgia, serif; } .jfmt .h { font-size: 21px; }
+.jfmt [aria-pressed="true"] { background: var(--pink); color: var(--rose-ink); }
+.jbar .st { flex: 1; min-width: 0; text-align: right; line-height: 1.2; padding-right: 4px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.jpanel { position: fixed; inset: 0; z-index: 6; background: rgba(30, 20, 28, 0.38); display: flex; align-items: flex-end; justify-content: center; }
+.jpanel .box { width: 100%; max-width: 560px; max-height: 85dvh; overflow-y: auto; background: var(--cream); border-radius: 30px 30px 0 0; padding: 22px 20px calc(20px + var(--safe-b) + max(var(--kb, 0px), var(--vk, 0px))); display: flex; flex-direction: column; gap: 14px; }
+.jpanel h3 { font-size: 22px; }
+.jread { font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

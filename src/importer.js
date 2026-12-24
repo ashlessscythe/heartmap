@@ -1,12 +1,14 @@
 // Heartmap's JSON format, shared by import and export (an export is always a valid import file).
 // Pure functions: no D1, no fetch. The browser never runs this; the worker checks files and builds the preview.
 
+import { autoTitle } from '../public/js/rich.js';
+
 export const FORMAT_VERSION = 1;
-export const KINDS = ['date', 'happening', 'trip', 'milestone', 'plan'];
+export const KINDS = ['date', 'happening', 'journal', 'trip', 'milestone', 'plan'];
 export const STICKERS = ['heart', 'star', 'laugh', 'cozy', 'spicy', 'sparkle', 'flower', 'coffee'];
 export const MAX_MOMENTS = 2000;
 export const MAX_NOTES = 500;
-export const LIMITS = { title: 120, place: 160, note: 2000, name: 40, noteLabel: 60, noteBody: 1000, relation: 24 };
+export const LIMITS = { title: 120, place: 160, note: 20000, name: 40, noteLabel: 60, noteBody: 1000, relation: 24 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -62,8 +64,9 @@ export function checkFile(data) {
     if (!date || !validDate(date)) return bad('date', 'date must be a real day written YYYY-MM-DD.');
     const kind = str(m.kind) || 'date';
     if (!KINDS.includes(kind)) return bad('kind', `kind must be one of ${KINDS.join(', ')}.`);
-    const title = str(m.title);
-    if (!title) return bad('title', 'title is required.');
+    // A journal entry can do without a title: its first words stand in.
+    const title = str(m.title) || (kind === 'journal' ? autoTitle(str(m.note)) : '');
+    if (!title) return bad('title', kind === 'journal' ? 'A journal entry needs a note (what you wrote) or a title.' : 'title is required.');
     const time = str(m.time);
     if (time && !TIME.test(time)) return bad('time', 'time must be HH:MM (24-hour) or left out.');
     const endDate = str(m.end_date);
@@ -92,13 +95,20 @@ export function checkFile(data) {
       note: (str(m.note) || '').slice(0, LIMITS.note) || null, sticker, favorite: m.favorite === true, photos: photos.slice(0, 20), files: [...new Set(files)].slice(0, 20),
       // Milestones repeat each year unless the file says "yearly": false.
       yearly: kind === 'milestone' && m.yearly !== false,
-      private: m.private === true,
-      parents: m.parents_only === true,
+      // Journal entries are only for whoever imports them unless the file says who else may see them.
+      ...who(m, kind),
       discreet: m.hide_when_presenting === true,
       postponed: kind === 'plan' && m.postponed === true,
     });
   });
   return { people, moments, notes, errors, warnings };
+}
+
+/** Who can see a moment: "only_me", "parents_only" or "private" (only who was there); everyone when none is true. */
+function who(m, kind) {
+  const parents = m.parents_only === true, there = m.private === true;
+  const mine = m.only_me === true || (kind === 'journal' && m.only_me !== false && !parents && !there);
+  return { mine, parents: parents && !mine, private: there && !parents && !mine };
 }
 
 /** little_things [{ about, label, text }] and gift_ideas [{ for, text, given }] to { kind, name, label, body, done }. */
@@ -124,8 +134,10 @@ function checkNotes(data, warnings) {
 /** Same note about the same person = already there. */
 export const noteKey = (kind, about, body) => [kind, about, normName(body)].join('|');
 
-/** Same date, same place and the same people = the same moment. `withIds` must be sorted person ids. */
-export const dedupeKey = (date, place, withIds) => [date, normPlace(place), withIds.join(',')].join('|');
+/** Same date, same place and the same people = the same moment. `withIds` must be sorted person ids. A day can have
+ *  several journal entries, so those (`m.kind`) are the same only if they say the same. */
+export const dedupeKey = (date, place, withIds, m = null) =>
+  [date, normPlace(place), withIds.join(','), ...(m?.kind === 'journal' ? ['journal', normName(m.title), normName(m.note)] : [])].join('|');
 
 /**
  * Matches names in the file to people in the space (case-insensitive). Returns { byName: Map(norm -> person id),
@@ -155,7 +167,7 @@ export function planImport(checked, spacePeople, existingKeys, existingNotes = n
   const keys = new Set(existingKeys);
   for (const m of checked.moments) {
     const withIds = [...new Set(m.with.map((n) => byName.get(normName(n))).filter(Boolean))].sort();
-    const key = dedupeKey(m.date, m.place, withIds);
+    const key = dedupeKey(m.date, m.place, withIds, m);
     if (keys.has(key)) { duplicates.push(m); continue; }
     keys.add(key);
     add.push({ ...m, withIds });
@@ -219,6 +231,8 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
       if (m.kind === 'milestone' && !m.yearly) o.yearly = false;
       if (m.private) o.private = true;
       if (m.parents) o.parents_only = true;
+      if (m.mine) o.only_me = true;
+      else if (m.kind === 'journal' && !m.private && !m.parents) o.only_me = false;
       if (m.discreet) o.hide_when_presenting = true;
       if (m.postponed) o.postponed = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);

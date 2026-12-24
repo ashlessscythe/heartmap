@@ -103,6 +103,26 @@ await Y.reload();
 await Y.waitForSelector('.space-pill:has-text("Yael & Riley")');
 ok(true, 'the open space is remembered after a reload');
 
+// A theme of its own: only the space it was picked for wears it, also after a restart.
+const look = (p) => p.evaluate(() => document.documentElement.dataset.theme);
+await Y.goto(`${BASE}/app#/us`);
+await Y.click('[data-act="theme"][data-t="mint"]');
+await Y.click('[data-act="theme-for"][data-k="own"]');
+await Y.click('[data-act="theme"][data-t="night"]');
+await Y.evaluate(() => document.querySelector('.themes-for').scrollIntoView({ block: 'center' }));
+await shot(Y, 's4-theme');
+await pick(Y, 'Family');
+ok(await look(Y) === 'mint', 'the other space keeps the usual theme');
+await pick(Y, 'Yael & Riley');
+await Y.waitForTimeout(600); // the open space is saved shortly after
+await Y.reload();
+await Y.waitForSelector('.space-pill:has-text("Yael & Riley")');
+ok(await look(Y) === 'night', 'a space wears its own theme, also after a reload');
+await Y.goto(`${BASE}/app#/us`);
+await Y.click('[data-act="theme-for"][data-k="all"]');
+ok(await look(Y) === 'mint', 'back to the usual theme');
+await Y.click('[data-act="theme"][data-t="blush"]');
+
 // Hearts and news from the space that isn't open.
 await Y.goto(`${BASE}/app#/home`);
 await M.goto(`${BASE}/app#/home`);

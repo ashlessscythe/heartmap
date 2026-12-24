@@ -218,4 +218,6 @@ export const MIGRATIONS = [
   // hid it from everyone else in the space.
   'ALTER TABLE people ADD COLUMN picture_own INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE people ADD COLUMN picture_hidden INTEGER NOT NULL DEFAULT 0',
+  // "Only me": seen by nobody but whoever wrote it (journal entries start that way).
+  'ALTER TABLE moments ADD COLUMN mine INTEGER NOT NULL DEFAULT 0',
 ];

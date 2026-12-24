@@ -7,7 +7,7 @@ struct Snapshot: Decodable {
     struct Next: Decodable { let id, eyebrow, big: String; let unit, title: String?; let when: String }
     struct Memory: Decodable { let id, eyebrow: String; let title: String?; let when: String; let photo: String? }
     struct Day: Decodable { let next: Next?; let memory: Memory? }
-    struct Space: Decodable { let id: String; let name: String?; let label: String; let days: [String: Day] }
+    struct Space: Decodable { let id: String; let name: String?; let label: String; let theme: Theme?; let days: [String: Day] }
     let current: String?
     let theme: Theme
     let spaces: [Space]
@@ -37,6 +37,7 @@ struct Shown {
         theme = s.theme
         guard let sp = s.spaces.first(where: { $0.id == (id ?? s.current ?? s.spaces[0].id) }) else { state = .left; return }
         spaceId = sp.id
+        theme = sp.theme ?? s.theme // each space can have its own; none before app 1.36
         space = s.spaces.count > 1 ? sp.name : nil
         guard let day = sp.days[Shown.key(date)] else { state = .stale; return }
         state = .ready
