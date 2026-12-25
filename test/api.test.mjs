@@ -2037,6 +2037,43 @@ async function sharedTrip(over = {}) {
   return { ...c, home, famId: c.fam, fam, r };
 }
 
+test('sharing: a post goes on another wall as its own copy; only its writer can do it and is told where', async () => {
+  const c = await twoSpaces(), { a, b, mum, space, fam } = c;
+  const home = `/api/spaces/${space}`, there = `/api/spaces/${fam}`, from = { space, post: 'lpost-0001' };
+  assert.equal((await a.put(`${home}/posts/lpost-0001`, { body: 'Puppy!' })).status, 200);
+  assert.equal((await b.put(`${home}/posts/lpost-0002`, { body: 'x', from })).status, 400, 'not onto the same wall');
+  assert.equal((await mum.put(`${there}/posts/lcopy-0009`, { body: 'x', from })).status, 403, 'not from a space you aren’t in');
+  assert.equal((await a.put(`${there}/posts/lcopy-0001`, { body: 'Puppy!', from })).status, 200);
+  assert.equal((await a.put(`${there}/posts/lcopy-0001`, { body: 'Puppy!', from })).status, 200, 'sent again after a lost answer');
+  assert.equal((await a.put(`${there}/posts/lcopy-0002`, { body: 'Puppy!', from })).status, 409, 'once per wall');
+  assert.deepEqual((await seen(a, home)).post_links, [{ id: 'lpost-0001', space: fam, post: 'lcopy-0001' }]);
+  assert.deepEqual((await seen(a, there)).post_links, [{ id: 'lcopy-0001', space, post: 'lpost-0001' }]);
+  assert.deepEqual([(await seen(b, home)).post_links, (await seen(mum, there)).post_links], [[], []]);
+  assert.ok(!JSON.stringify(await seen(mum, there)).includes('lpost-0001'));
+  // Riley's own post can't be moved on by Yael.
+  await b.put(`${home}/posts/lpost-0003`, { body: 'Riley says' });
+  assert.equal((await a.put(`${there}/posts/lcopy-0003`, { body: 'Riley says', from: { space, post: 'lpost-0003' } })).status, 403);
+  // Each goes on its own.
+  assert.equal((await a.del(`${home}/posts/lpost-0001`)).status, 200);
+  const s = await seen(mum, there);
+  assert.deepEqual([s.posts.map((p) => p.id), (await seen(a, there)).post_links], [['lcopy-0001'], []]);
+});
+
+test('sharing: someone on both walls hears of a post once, unless they muted the first', async () => {
+  const { a, m, b: one, space } = await family3();
+  const two = (await a.post('/api/spaces', { me: { name: 'Yael' }, others: [{ name: 'Mum' }] })).body;
+  await join(m, two.invite, a, two.space);
+  const other = `/api/spaces/${two.space}`, count = async () => (await titles(m)).filter((t) => t === 'Yael posted on the wall').length;
+  await a.put(`${one}/posts/lpost-0001`, { body: 'Hi' });
+  await a.put(`${other}/posts/lcopy-0001`, { body: 'Hi', from: { space, post: 'lpost-0001' } });
+  assert.equal(await count(), 1);
+  await m.post(`${one}/quiet`, { on: true });
+  await a.put(`${one}/posts/lpost-0002`, { body: 'Hello' });
+  const before = await count();
+  await a.put(`${other}/posts/lcopy-0002`, { body: 'Hello', from: { space, post: 'lpost-0002' } });
+  assert.equal(await count(), before + 1);
+});
+
 test('sharing: a moment goes into another space as its own copy; only someone in both is told where else it is', async () => {
   const { a, b, mum, home, fam, space, famId, r } = await sharedTrip();
   assert.equal(r.status, 200, JSON.stringify(r.body));

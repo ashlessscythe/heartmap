@@ -89,7 +89,10 @@ solo profiles can switch on later without a migration.
   phone agrees; others' answers show once yours is in), and On this day. A post can be saved as a moment. Made to end:
   no counts, no "seen by", no endless scroll, and each person can mute a space. Hide a person, report a post or comment
   (it goes to whoever runs the space, who keeps or removes it), and a small list of blocked words. In sync, wall photos
-  and comments come as `post_photos` and `post_comments`, which older apps ignore.
+  and comments come as `post_photos` and `post_comments`, which older apps ignore. A post can go on **several walls**:
+  picked under the post while writing, or later from the post by whoever wrote it. Each space gets its own row (same
+  `posts.link`), photos, comments and reactions; edits go to the others if ticked, and deleting asks. Only the writer is
+  told where else it is (`post_links` in sync), and someone in both spaces is notified once.
 - **Profile pictures** (`public/js/picture.js`): dragged and zoomed into a circle, then stored as a photo with a
   `person_id`, one per person and space. Only you set yours; for someone who doesn't use Heartmap, whoever added them does
   (`people.added_by`; for a kid the parents too; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they
@@ -132,7 +135,7 @@ node test/spaces-playtest.mjs         # two spaces: switching, offline changes, 
 node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, against a stand-in for Apple (no wrangler dev needed)
 node test/picture-playtest.mjs        # profile pictures: cropping, who can set whose, two spaces, turning private
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
-node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out
+node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out; a wall post on two walls
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
 node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left

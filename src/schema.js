@@ -220,4 +220,7 @@ export const MIGRATIONS = [
   'ALTER TABLE people ADD COLUMN picture_hidden INTEGER NOT NULL DEFAULT 0',
   // "Only me": seen by nobody but whoever wrote it (journal entries start that way).
   'ALTER TABLE moments ADD COLUMN mine INTEGER NOT NULL DEFAULT 0',
+  // One post on several walls: like moments, each space keeps its own row, and rows with the same link are the same post.
+  'ALTER TABLE posts ADD COLUMN link TEXT',
+  'CREATE INDEX IF NOT EXISTS posts_link ON posts(link) WHERE link IS NOT NULL',
 ];

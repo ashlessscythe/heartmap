@@ -4,6 +4,7 @@
 
 import * as S from './store.js';
 import { $, esc, icon, today, dayOf, fmtDay, parseDay, plural, toast, buzz, ymd } from './util.js';
+import { openNotice, spacesText } from './share.js';
 import { questionFor, questionText } from './questions.js';
 
 const PAGE = 30, PHOTOS = 6;
@@ -13,7 +14,7 @@ export const useWall = (helpers) => { h = helpers; };
 
 // What's half-written, kept while the screen redraws. `seen` is what had been seen when the wall was opened, so the
 // "caught up" line stays where it was while you read.
-const blank = () => ({ text: '', files: [], answer: '', seen: null, limit: PAGE, reactFor: null, editing: null });
+const blank = () => ({ text: '', files: [], answer: '', seen: null, limit: PAGE, reactFor: null, editing: null, into: [], sharing: null, shareTo: [] });
 let ui = blank();
 export function resetWall() { ui.files.forEach((f) => URL.revokeObjectURL(f.preview)); ui = blank(); }
 /** Leaving the tab: next time, everything seen now is old. */
@@ -47,8 +48,10 @@ export function reactionsHtml(kind, target) {
 
 function postHead(p) {
   const a = S.state.people[p.person_id];
-  return `<div class="row">${h.avatar(a)}<p class="grow"><b>${esc(who(p.person_id))}</b>${a ? h.relTag(a) : ''}<br><span class="small muted">${esc(h.when(p.created_at))}${p.edited ? ' · edited' : ''}${p.pending ? ' · sending' : ''}</span></p></div>`;
+  return `<div class="row">${h.avatar(a)}<p class="grow"><b>${esc(who(p.person_id))}</b>${a ? h.relTag(a) : ''}<br><span class="small muted">${esc(h.when(p.created_at))}${p.edited ? ' · edited' : ''}${p.pending ? ' · sending' : ''}${also(p)}</span></p></div>`;
 }
+// Only you are told where else your post is.
+const also = (p) => { const l = S.linksOfPost(p.id); return l.length ? ` · also in ${esc(spacesText(l))}` : ''; };
 const photosHtml = (p, size = 't') => {
   const l = S.photosOfPost(p.id);
   return l.length ? `<div class="post-ph n${Math.min(l.length, 4)}">${l.map((x) => `<button data-act="wall-photo" data-id="${esc(x.id)}" aria-label="Open the photo">${h.photoImg(x, l.length === 1 ? 'f' : size)}</button>`).join('')}</div>` : '';
@@ -110,12 +113,33 @@ function feed(all) {
 }
 const pastQuestion = (x) => `<article class="card question"><p class="eyebrow">${esc(fmtDay(x.day, { weekday: true }))}</p><h3>${esc(questionText(x.answers[0].q))}</h3>${x.answers.map(answerRow).join('')}</article>`;
 
+/** Chips for your other walls. `picked` are the ids of the ones chosen. */
+const wallChips = (walls, picked, act) => `<div class="chips">${walls.map((s) => `<button type="button" class="chip" data-act="${act}" data-id="${esc(s.id)}" aria-pressed="${picked.includes(s.id)}">${esc(S.spaceName(s.id))}${s.e2e ? ' 🔒' : ''}</button>`).join('')}</div>`;
+const flip = (list, id) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+/** Under a new post: other walls it goes on as well. None is picked to begin with. */
+function intoWalls() {
+  const walls = S.otherWalls();
+  ui.into = ui.into.filter((id) => walls.some((s) => s.id === id));
+  return walls.length ? `<fieldset class="f into"><legend>Also post in</legend>${wallChips(walls, ui.into, 'wall-into')}</fieldset>${openNotice(ui.into)}` : '';
+}
+/** On your own post: where else it is, and putting it on more walls. */
+function otherWallsCard(p) {
+  if (p.kind !== 'post' || p.person_id !== S.state.meId) return '';
+  const links = S.linksOfPost(p.id), walls = S.otherWalls().filter((s) => !links.some((l) => l.space === s.id));
+  const ready = walls.length && !p.pending && !S.photosOfPost(p.id).some((x) => x.pending), to = ui.shareTo.filter((id) => walls.some((s) => s.id === id));
+  return links.map((l) => `<div class="row">${icon(l.pending ? 'cloud' : 'link', 20)}<span class="grow">${l.pending ? 'On its way to' : 'Also in'} ${esc(S.spaceName(l.space))}</span>${l.pending ? '' : `<button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-post="${esc(l.post)}" style="min-height:28px">Open</button>`}</div>`).join('')
+    + (!ready ? '' : ui.sharing !== p.id ? `<button class="btn ghost" data-act="post-share" data-id="${esc(p.id)}">${icon('link', 20)} Post in another space too</button>`
+      : `<div class="card"><fieldset class="f"><legend>Also post in</legend>${wallChips(walls, to, 'post-share-to')}</fieldset>
+        <p class="small muted">Everyone there will see your words${S.photosOfPost(p.id).length ? ' and photos' : ''}. Comments and reactions stay in each space.</p>${openNotice(to)}
+        <div class="row"><button class="btn primary" data-act="post-share-go" data-id="${esc(p.id)}" ${to.length ? '' : 'disabled'}>Post</button><button class="btn quiet" data-act="post-share" data-id="${esc(p.id)}">Cancel</button></div></div>`);
+}
+
 function composer() {
   const w = S.state.people[S.actingId()];
   return `<form data-form="post" class="card composer"><div class="row" style="align-items:flex-start">${h.avatar(w)}
       <textarea name="body" rows="2" maxlength="2000" data-wall="text" placeholder="Share something with ${esc(S.partner()?.display_name || 'everyone')}" aria-label="Write a post">${esc(ui.text)}</textarea></div>
     ${ui.files.length ? `<div class="photos">${ui.files.map((f) => `<span class="ph"><img src="${f.preview}" alt=""><button type="button" class="icon-btn" data-act="wall-rm" data-id="${f.id}" aria-label="Remove photo">${icon('close', 14)}</button></span>`).join('')}</div>` : ''}
-    <p class="err" role="alert"></p>
+    ${intoWalls()}<p class="err" role="alert"></p>
     <div class="row"><label class="btn quiet">${icon('camera', 20)} Photos<input type="file" accept="image/*" multiple data-act="wall-files" class="sr"></label><span class="grow"></span>
       <button class="btn primary" style="min-height:44px">Post</button></div></form>`;
 }
@@ -144,11 +168,12 @@ export function viewPost(p) {
   const list = answer ? [] : S.commentsOfPost(p.id);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button></header>
     ${answer ? `<p class="eyebrow">${esc(questionText(p.q))}</p>` : ''}${postHead(p)}${reportedCard('post', p)}
-    ${ui.editing === p.id ? `<form data-form="post-edit" data-id="${esc(p.id)}"><textarea name="body" rows="4" maxlength="2000" aria-label="Edit your post">${esc(p.body || '')}</textarea><p class="err" role="alert"></p>
+    ${ui.editing === p.id ? `<form data-form="post-edit" data-id="${esc(p.id)}"><textarea name="body" rows="4" maxlength="2000" aria-label="Edit your post">${esc(p.body || '')}</textarea>
+      ${mine && S.linksOfPost(p.id).length ? `<fieldset class="f"><legend>Also change it in</legend>${S.linksOfPost(p.id).map((l) => `<label class="switch"><span>${esc(S.spaceName(l.space))}</span><input type="checkbox" name="also" value="${esc(l.space)}" checked></label>`).join('')}</fieldset>` : ''}<p class="err" role="alert"></p>
       <div class="row"><button class="btn primary">Save</button><button type="button" class="btn quiet" data-act="post-edit-cancel">Cancel</button></div></form>`
     : p.body ? `<p class="body" style="font-size:18px">${lines(p.body)}</p>` : ''}
     ${photosHtml(p, 'f')}${reactionsHtml('post', p.id)}
-    ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>`}</div>
+    ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>`}</div>${otherWallsCard(p)}
     <div class="card"><h3>Comments</h3>
       ${list.map((c) => { const own = c.person_id === S.actingId(); return `<div class="row comment" style="align-items:flex-start">${h.avatar(S.state.people[c.person_id])}
         <div class="grow"><p class="small"><b>${esc(who(c.person_id))}</b> <span class="muted">· ${esc(h.when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p>
@@ -182,7 +207,23 @@ export async function wallAct(act, el) {
     case 'wall-photo': { const p = S.state.photos[id], l = S.photosOfPost(p.post_id); h.openViewer(l, Math.max(0, l.findIndex((x) => x.id === id))); break; }
     case 'post-edit': ui.editing = id; h.redraw(); $('form[data-form="post-edit"] textarea')?.focus(); break;
     case 'post-edit-cancel': ui.editing = null; h.redraw(); break;
-    case 'post-delete': if (confirm(`Delete this ${S.state.posts[id]?.kind === 'answer' ? 'answer' : 'post, with its comments'}?${S.state.posts[id]?.moment_id ? ' The moment made from it stays.' : ''}`)) { await S.deletePost(id); h.go('#/wall'); toast('Deleted'); } break;
+    case 'post-delete': if (confirm(`Delete this ${S.state.posts[id]?.kind === 'answer' ? 'answer' : 'post, with its comments'}?${S.state.posts[id]?.moment_id ? ' The moment made from it stays.' : ''}`)) {
+      const links = S.linksOfPost(id);
+      await S.deletePost(id, links.length > 0 && confirm(`It’s also in ${spacesText(links)}. Delete it there too? Cancel leaves it there.`));
+      h.go('#/wall'); toast('Deleted');
+    } break;
+    case 'wall-into': ui.into = flip(ui.into, id); h.redraw(); $(`[data-act="wall-into"][data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }); break;
+    case 'post-share': ui.sharing = ui.sharing === id ? null : id; ui.shareTo = []; h.redraw(); break;
+    case 'post-share-to': ui.shareTo = flip(ui.shareTo, id); h.redraw(); $(`[data-act="post-share-to"][data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }); break;
+    case 'post-share-go': {
+      const to = ui.shareTo;
+      el.disabled = true;
+      await S.sharePost(id, to);
+      ui.sharing = null; ui.shareTo = [];
+      buzz(15); h.redraw();
+      toast(`On its way to ${spacesText(to.map((space) => ({ space })))} ♥`);
+      break;
+    }
     case 'post-keep': {
       const p = S.state.posts[id];
       if (!p || p.moment_id) break;
@@ -233,9 +274,10 @@ export async function wallSubmit(form, d) {
   if (kind === 'post') {
     if (!text && !ui.files.length) return true;
     const files = ui.files;
-    const bad = await S.savePost({ body: text, files: files.map((f) => f.file) });
+    const bad = await S.savePost({ body: text, files: files.map((f) => f.file), into: ui.into });
     files.forEach((f) => URL.revokeObjectURL(f.preview));
-    ui.text = ''; ui.files = [];
+    if (ui.into.length) toast(`Posted here and in ${spacesText(ui.into.map((space) => ({ space })))} ♥`);
+    ui.text = ''; ui.files = []; ui.into = [];
     if (bad) toast(`${plural(bad, 'photo')} couldn't be read.`, 4000);
   } else if (kind === 'answer') {
     if (!text) return true;
@@ -244,7 +286,7 @@ export async function wallSubmit(form, d) {
     buzz(15);
   } else {
     if (!text && !S.photosOfPost(form.dataset.id).length) throw new Error('Write something first.');
-    await S.editPost(form.dataset.id, text);
+    await S.editPost(form.dataset.id, text, d.getAll('also'));
     ui.editing = null;
   }
   document.activeElement?.blur();

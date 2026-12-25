@@ -103,7 +103,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '27';
+const SCHEMA_VERSION = '28';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -1219,6 +1219,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     kids, pictures: sets, pictures_hidden: hiddenPics.filter((id) => runs || sets.includes(id)), removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
     // Moments that are also in another space this device opens. The whole list each time, like hides.
     links: who ? await linkedTo(env, who, space, me) : [],
+    post_links: who ? await linkedPosts(env, who, space, me) : [],
     posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     person_photos: pictures.filter((p) => since > 0 || !hiddenFrom(p.person_id)).map((p) => (hiddenFrom(p.person_id) ? { ...p, deleted: 1 } : p)).map((p) => ({ ...p, stored: !!p.stored, e2e: !!p.e2e, deleted: !!p.deleted })),
@@ -1610,6 +1611,24 @@ async function mayTakeDown(env, space, person, author) {
   return !!p?.kid && looksAfter(env, space, person, author);
 }
 const livePost = (env, space, id) => first(env, 'SELECT * FROM posts WHERE id = ? AND space_id = ? AND deleted = 0', id, space);
+/** The post behind `from` ({space, post}) if this person wrote it and may put it on `space`'s wall too. */
+async function postSource(env, me, space, from) {
+  if (!ID.test(from?.post || '') || from.space === space) fail(400, 'Pick another space.');
+  const person = await member(env, me, from.space);
+  const p = await livePost(env, from.space, from.post);
+  if (!p || p.kind !== 'post') fail(404, 'That post is gone.');
+  if (p.person_id !== person.id) fail(403, 'Only the person who wrote a post can put it on another wall.');
+  if (p.link && await first(env, 'SELECT 1 FROM posts WHERE link = ? AND space_id = ? AND deleted = 0', p.link, space)) fail(409, 'This post is already on that wall.');
+  return p;
+}
+/** Where else this person's own posts are, for what they can open: [{id (here), space, post (there)}]. Nobody else is told. */
+async function linkedPosts(env, { accountId, scope }, space, person) {
+  const rows = await all(env, `SELECT p.id, o.space_id AS space, o.id AS post FROM posts p
+    JOIN posts o ON o.link = p.link AND o.space_id != p.space_id AND o.deleted = 0
+    JOIN people w ON w.id = o.person_id AND w.account_id = ? AND w.deleted = 0 AND w.gone = 0
+    WHERE p.space_id = ? AND p.person_id = ? AND p.link IS NOT NULL AND p.deleted = 0 ORDER BY o.created_at, o.id`, accountId, space, person.id);
+  return rows.filter((r) => inScope(scope, r.space));
+}
 /** Takes a post off the wall, with its comments and reactions. Its photos go too, except ones also in a moment. */
 async function erasePost(env, space, id, rev) {
   const now = Date.now();
@@ -1677,6 +1696,10 @@ async function wallRoute(env, ctx, { request, method, rest, space, me, person, a
     const hasPhotos = old ? !!(await first(env, 'SELECT 1 FROM photos WHERE post_id = ? AND deleted = 0 LIMIT 1', id)) : b.photos > 0;
     const text = !e2e && kind === 'post' && hasPhotos && !b.body ? null : cleanOr(b.body, e2e, 2000) || fail(400, 'Write something first.');
     if (old && old.body === text) return json({ rev: old.rev });
+    // Also on another wall of theirs: both rows get the same link. Sent again after a lost answer, it's there already.
+    const from = b.from && !old ? await postSource(env, me, space, b.from) : null;
+    if (from && (actor.id !== person.id || kind !== 'post')) fail(403, 'Only the person who wrote a post can put it on another wall.');
+    const link = from ? from.link || uid() : null;
     let day = old?.day || null, ask = old?.q || null;
     if (!old) {
       if (kind === 'answer') {
@@ -1690,13 +1713,17 @@ async function wallRoute(env, ctx, { request, method, rest, space, me, person, a
       await postLimit(env, me);
     }
     const rev = await bump(env, space), now = Date.now();
-    await run(env, `INSERT INTO posts (id, space_id, person_id, kind, body, day, q, created_at, e2e, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const put = q(env, `INSERT INTO posts (id, space_id, person_id, kind, body, day, q, created_at, e2e, link, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = ${reseal ? 'edited' : 1}, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at`,
-    id, space, actor.id, kind, (await seal(env, 'posts', { body: text }, space, id)).body, day, ask, now, e2e ? 1 : 0, rev, now);
+    id, space, actor.id, kind, (await seal(env, 'posts', { body: text }, space, id)).body, day, ask, now, e2e ? 1 : 0, link, rev, now);
+    await env.DB.batch([put, ...(from ? [q(env, 'UPDATE posts SET link = ? WHERE id = ? AND link IS NULL', link, from.id)] : [])]);
     // Answers don't notify anyone: they wait on the wall.
     if (!old && kind === 'post') {
       const pics = Math.min(POST_PHOTOS, Math.max(0, Number(b.photos) || 0));
-      await notify(env, await otherAccounts(env, space, me.accountId), { id: `post:${id}`, space_id: space, from: actor.id, kind: 'wall', title: `${actor.display_name} posted on the wall`,
+      // Someone who has it on another wall already heard of it there, unless they muted that space or hid its writer.
+      const heard = new Set(link ? (await all(env, `SELECT p.account_id AS a FROM posts o JOIN people p ON p.space_id = o.space_id AND p.deleted = 0 AND p.gone = 0 AND p.quiet = 0 AND p.account_id IS NOT NULL
+        WHERE o.link = ? AND o.space_id != ? AND o.deleted = 0 AND NOT EXISTS (SELECT 1 FROM hides h WHERE h.space_id = o.space_id AND h.person_id = p.id AND h.kind = 'person' AND h.target = o.person_id)`, link, space)).map((r) => r.a) : []);
+      await notify(env, (await otherAccounts(env, space, me.accountId)).filter((a) => !heard.has(a)), { id: `post:${id}`, space_id: space, from: actor.id, kind: 'wall', title: `${actor.display_name} posted on the wall`,
         body: e2e ? null : text ? text.slice(0, 140) : pics === 1 ? 'A photo' : `${pics} photos` }, fetch, ctx);
     }
     return changed(rev);

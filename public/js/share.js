@@ -28,11 +28,15 @@ export function intoFields(f) {
   if (f.forId || !S.many() || S.presenting() || !S.canRead()) return '';
   if ((f.sees || 'all') !== 'all') return '<p class="small muted">Only some people here can see this moment, so it can’t go into another space.</p>';
   const others = S.state.spaces.filter((s) => s.id !== S.state.spaceId), picked = others.filter((s) => f.into.includes(s.id));
-  const open = S.state.space?.e2e ? picked.filter((s) => !s.e2e) : [];
   return `<fieldset class="f"><legend>Put it in another space too?</legend><div class="chips">${others.map((s) => `<button type="button" class="chip" data-act="into" data-id="${esc(s.id)}" aria-pressed="${f.into.includes(s.id)}">${esc(nameOf(s.id))}${s.e2e ? ' 🔒' : ''}</button>`).join('')}</div>
     ${picked.length ? `<p class="small muted" style="margin:0">Everyone in ${esc(spacesText(picked.map((s) => ({ space: s.id }))))} will see the title, day, place and photos. Comments and reactions stay in each space.</p>
       <label class="switch"><span>Share the note too</span><input type="checkbox" name="into-note" ${f.intoNote ? 'checked' : ''}></label>` : ''}
-    ${open.length ? `<p class="small notice">${icon('eye', 16)} This space is Private and ${esc(spacesText(open.map((s) => ({ space: s.id }))))} isn’t. What goes there is not end-to-end encrypted.</p>` : ''}</fieldset>`;
+    ${openNotice(f.into)}</fieldset>`;
+}
+/** Said before something from a private space goes into ones that aren't. */
+export function openNotice(ids) {
+  const open = S.state.space?.e2e ? S.state.spaces.filter((s) => ids.includes(s.id) && !s.e2e) : [];
+  return open.length ? `<p class="small notice">${icon('eye', 16)} This space is Private and ${esc(spacesText(open.map((s) => ({ space: s.id }))))} ${open.length > 1 ? 'aren’t' : 'isn’t'}. What goes there is not end-to-end encrypted.</p>` : '';
 }
 /** In the edit form of a shared moment: which of the other spaces get the change too. */
 export function alsoFields(f) {
@@ -143,8 +147,8 @@ export async function shareAct(act, el) {
       return true;
     }
     case 'share-open': {
-      const { space, id } = el.dataset;
-      if (await h.openSpace(space)) { await S.sync(); h.go(S.isShown(S.state.moments[id]) ? `#/moment/${encodeURIComponent(id)}` : '#/home'); }
+      const { space, id, post } = el.dataset;
+      if (await h.openSpace(space)) { await S.sync(); h.go(post ? (S.state.posts[post] ? `#/post/${encodeURIComponent(post)}` : '#/wall') : S.isShown(S.state.moments[id]) ? `#/moment/${encodeURIComponent(id)}` : '#/home'); }
       return true;
     }
     default: return false;

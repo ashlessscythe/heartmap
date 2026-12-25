@@ -42,7 +42,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // seen (kv 'space:<id>') and catch up when opened. Changes, photos and keys all carry their space, so work that is
 // still going when the person switches ends up where it started.
 const blank = () => ({
-  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], quiet: false,
+  meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], postLinks: [], quiet: false,
   locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], hiddenPictures: [], view: '',
 });
 export const state = {
@@ -66,9 +66,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, hiddenPictures, view } = state;
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view } = state;
   const saved = [kvSet('state', { account, spaces, limited, apple, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, quiet, locked, kids, pictures, hiddenPictures, view, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -502,7 +502,7 @@ export function sync() {
       for (const p of r.person_photos || []) state.photos[p.id] = p;
       for (const c of r.post_comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const x of r.reactions || []) { const id = `${x.target}:${x.person}`; if (!pendingIds.has(id)) state.reactions[id] = x; }
-      state.hides = r.hides || []; state.reports = r.reports || []; state.links = r.links || []; state.quiet = !!r.quiet;
+      state.hides = r.hides || []; state.reports = r.reports || []; state.links = r.links || []; state.postLinks = [...(r.post_links || []), ...outbox.filter((o) => o.type === 'post' && o.body.from?.space === space).map(postLink)]; state.quiet = !!r.quiet;
       state.rev = r.rev;
       persist();
       emit('change');
@@ -556,7 +556,7 @@ export function flush() {
         } catch (e) {
           if (e instanceof NoKeyYet) { waiting.add(op.space); continue; }
           if (e.status === 0 || e.status >= 500 || e.status === 429) return; // offline or busy: try again later
-          emit('error', op.type === 'share' ? `Couldn't put it all in ${spaceName(op.space) || 'the other space'}: ${e.message}` : `Couldn't save a change: ${e.message}`);
+          emit('error', op.type === 'share' || op.body?.from ? `Couldn't put it all in ${spaceName(op.space) || 'the other space'}: ${e.message}` : `Couldn't save a change: ${e.message}`);
           // For a space that isn't on screen, its saved copy is fetched afresh when it's opened.
           if (op.space !== state.spaceId) await kvDel(`space:${op.space}`).catch(() => {});
           else if (op.type === 'photoOrder') startOver = true;
@@ -580,6 +580,8 @@ export function flush() {
 }
 
 async function send(op) {
+  // A change to a post that's also on another wall: it may be gone from there, or you are.
+  if (op.also) return send({ ...op, also: false }).catch((e) => { if (e.status === 404 || e.status === 403) return null; throw e; });
   if (op.type === 'linked') return sendLinked(op);
   if (op.type === 'share') return sendShare(op);
   op = await sealOut(op);
@@ -769,8 +771,36 @@ export async function deleteNote(id) {
   if (state.notes[id]) state.notes[id].deleted = true;
   await queue({ type: 'deleteNote', space: state.spaceId, id });
 }
-/** Posts to the wall, with up to 6 photos. Resolves how many photos couldn't be read. */
-export async function savePost({ body, files = [] }) {
+// One post on several walls: each space gets its own copy, with its own comments and reactions. The server knows which
+// are the same (state.postLinks) and tells only their writer.
+const postLink = (op) => ({ id: op.body.from.post, space: op.space, post: op.id, pending: true });
+/** The other walls your post is also on: [{space, post, pending}], one per space. */
+export const linksOfPost = (id) => (state.postLinks || []).filter((l, i, a) => l.id === id && spaceName(l.space) && a.findIndex((x) => x.id === id && x.space === l.space) === i);
+/** Your other spaces that have a wall: someone else is there to read it. Only what you write as yourself can go there. */
+export const otherWalls = () => (actingId() !== state.meId || !canRead() || presenting() ? [] : state.spaces.filter((s) => s.id !== state.spaceId && s.shape !== 'solo'));
+/** Puts copies of a post on other walls, through the outbox: its words, and its photos as { full, thumb, width, height, taken_at }. */
+async function copyPost(home, post, body, shots, spaces) {
+  for (const space of spaces) {
+    const op = { type: 'post', space, as: '', id: uid(), body: { kind: 'post', body: body || null, photos: shots.length, from: { space: home, post } } };
+    if (home === state.spaceId) state.postLinks = [...(state.postLinks || []), postLink(op)];
+    await queue(op);
+    for (const s of shots) {
+      const id = uid();
+      await queue({ type: 'photo', space, as: '', id, body: { id, post_id: op.id, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+    }
+  }
+}
+/** Puts a post of yours on other walls as well. Its photos are read first, which can need a connection. */
+export async function sharePost(id, spaces) {
+  const home = state.spaceId, p = state.posts[id], shots = [];
+  for (const x of photosOfPost(id)) {
+    const [full, thumb] = await Promise.all(['f', 't'].map((size) => photoBlob(x, size, home)));
+    shots.push({ full, thumb, width: x.width, height: x.height, taken_at: x.taken_at });
+  }
+  await copyPost(home, id, p.body, shots, spaces);
+}
+/** Posts to the wall, with up to 6 photos, and to the walls of the spaces in `into`. Resolves how many photos couldn't be read. */
+export async function savePost({ body, files = [], into = [] }) {
   const space = state.spaceId, as = actingId(), id = uid(), shots = [];
   for (const f of files) { const s = await shrinkPhoto(f).catch(() => null); if (s) shots.push(s); }
   if (!body && !shots.length) throw new Error(files.length ? 'Those photos could not be read.' : 'Write something first.');
@@ -784,6 +814,7 @@ export async function savePost({ body, files = [] }) {
     localBlobs.set(pid + 'f', URL.createObjectURL(s.full));
     await queue({ type: 'photo', space, as, id: pid, body: { id: pid, post_id: id, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
   }
+  await copyPost(space, id, body, shots, into);
   return files.length - shots.length;
 }
 /** Answers the question of the day. */
@@ -792,14 +823,20 @@ export async function saveAnswer({ body, day, q }) {
   state.posts[id] = { id, person_id: actingId(), kind: 'answer', body, day, q, created_at: Date.now(), pending: true };
   await queue({ type: 'post', space: state.spaceId, id, body: { kind: 'answer', body, day, q } });
 }
-export async function editPost(id, body) {
+/** Changes a post here, and its copies on the walls of the spaces in `also`. */
+export async function editPost(id, body, also = []) {
   const old = state.posts[id];
   state.posts[id] = { ...old, body: body || null, edited: true, pending: true };
+  const links = linksOfPost(id).filter((l) => also.includes(l.space));
   await queue({ type: 'post', space: state.spaceId, id, body: { kind: old.kind, body: body || null } });
+  for (const l of links) await queue({ type: 'post', also: true, space: l.space, as: '', id: l.post, body: { kind: 'post', body: body || null } });
 }
-export async function deletePost(id) {
+/** Takes a post off this wall, and with `everywhere`, off the other walls it's on. */
+export async function deletePost(id, everywhere = false) {
+  const links = everywhere ? linksOfPost(id) : [];
   if (state.posts[id]) state.posts[id].deleted = true;
   await queue({ type: 'deletePost', space: state.spaceId, id });
+  for (const l of links) await queue({ type: 'deletePost', also: true, space: l.space, as: '', id: l.post });
 }
 /** Makes a moment out of a post: its words, day and photos. The post stays on the wall. Resolves the moment's id. */
 export async function keepPost(id, m) {
