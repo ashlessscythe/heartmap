@@ -18,9 +18,10 @@
 .history[open] summary { margin-bottom: 4px; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--cream); color: var(--ink); font: 16px/1.4 var(--font-body); font-synthesis-weight: none; }
-/* An app, not a document: no pinch or double-tap zoom, no rubber-band or sideways drag of the whole page. */
-html { touch-action: pan-x pan-y; overscroll-behavior: none; overflow-x: hidden; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-body { min-height: 100dvh; overscroll-behavior: none; overflow-x: clip; }
+/* An app, not a document: no pinch or double-tap zoom, no sideways drag of the whole page. Up and down it
+   springs back at the ends like any iPhone list (the app turns that on in KeychainPlugin.swift), without pull-to-refresh. */
+html { touch-action: pan-x pan-y; overscroll-behavior: none contain; overflow-x: hidden; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { min-height: 100dvh; overscroll-behavior: none contain; overflow-x: clip; }
 h1, h2, h3 { font-family: var(--font-head); font-weight: var(--head-weight); font-size-adjust: var(--head-adjust); text-transform: var(--head-case); letter-spacing: var(--head-track); margin: 0; line-height: 1.15; }
 p { margin: 0; }
 a { color: var(--rose-deep); }
@@ -49,7 +50,7 @@ button { cursor: pointer; }
 .small { font-size: 14px; }
 
 /* tab bar */
-.tabs { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; height: calc(var(--tabs) + var(--safe-b)); padding-bottom: var(--safe-b);
+.tabs { touch-action: none; position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; height: calc(var(--tabs) + var(--safe-b)); padding-bottom: var(--safe-b);
   background: var(--white); display: flex; justify-content: space-around; align-items: center; box-shadow: 0 -2px 16px rgba(90, 50, 70, 0.06); }
 .tabs a { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1; min-width: 0; max-width: 84px; min-height: 52px; justify-content: center;
   font-size: 12px; font-weight: 700; color: var(--muted); text-decoration: none; border-radius: 16px; padding: 4px 2px; position: relative; }
@@ -156,6 +157,8 @@ input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-an
 .sheet { position: fixed; inset: 0; z-index: 40; background: var(--cream); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; animation: up 0.22s ease-out; }
 /* --kb is the iPhone app's keyboard height while it is up (set by native/native-entry.js; 0 on the web). */
 .sheet .inner { max-width: 560px; margin: 0 auto; padding: calc(16px + var(--safe-t)) 20px calc(28px + var(--safe-b) + var(--kb, 0px)); display: flex; flex-direction: column; gap: 16px; }
+/* A pixel taller than the screen, so even a short sheet springs under a finger. */
+@media (pointer: coarse) { .sheet .inner { min-height: calc(100% + 1px); } }
 @keyframes up { from { transform: translateY(24px); opacity: 0; } }
 
 /* calendar */
@@ -318,6 +321,9 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .space-pill .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .space-pill svg { flex-shrink: 0; }
 .space-pill .news { width: 10px; height: 10px; border-radius: 50%; background: var(--rose); flex-shrink: 0; }
+/* What is behind a menu stays still; its box scrolls by itself. */
+.space-menu, .jpanel { touch-action: none; }
+.space-menu .box, .jpanel .box { touch-action: pan-x pan-y; overscroll-behavior: contain; }
 .space-menu { position: fixed; inset: 0; z-index: 60; background: rgba(30, 20, 28, 0.35); padding: calc(14px + var(--safe-t)) 14px 14px; }
 .space-menu .box { max-width: 420px; max-height: 80dvh; overflow-y: auto; margin: 0 auto; background: var(--cream); border-radius: 26px; box-shadow: var(--shadow); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .space-menu .list, .space-list { gap: 4px; }

@@ -68,6 +68,13 @@ public class KeychainPlugin: CAPPlugin, CAPBridgedPlugin {
 /// The app's web view controller: Capacitor's own, plus the plugins that live in this app (Main.storyboard uses it).
 class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
+        // Scroll like an iPhone app: Capacitor turns the spring at the ends off, and paints what shows behind it in the
+        // system colour (black in dark mode). With no colour of its own the web view uses the page's, so it follows the theme.
+        if let scroll = webView?.scrollView {
+            scroll.bounces = true
+            scroll.decelerationRate = .normal
+            scroll.backgroundColor = nil
+        }
         bridge?.registerPluginInstance(KeychainPlugin())
         bridge?.registerPluginInstance(BiometricPlugin())
         bridge?.registerPluginInstance(WidgetPlugin())

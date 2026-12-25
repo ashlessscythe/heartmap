@@ -126,6 +126,7 @@ solo profiles can switch on later without a migration.
 npx wrangler dev                      # http://127.0.0.1:8787
 node --test test/*.test.mjs # the real worker against node:sqlite and a fake R2
 node test/playtest.mjs                # two-phone Playwright playtest against wrangler dev
+node test/scroll-playtest.mjs         # scrolling: flicks, tab places, back to top
 node test/circle-playtest.mjs         # five-person circle: a browser per person, private moments, taps, invites, sign-in links
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
 node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, against a stand-in for Apple (no wrangler dev needed)

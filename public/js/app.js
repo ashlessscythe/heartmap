@@ -56,6 +56,9 @@ function parse() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   return { name: parts[0] || 'home', arg: decodeURIComponent(parts[1] || ''), sub: parts[2] || '', id: parts[3] || '' };
 }
+/** How far down each tab was left, so coming back to one finds the same place. */
+let places = {};
+history.scrollRestoration = 'manual';
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
 async function route() {
@@ -88,11 +91,30 @@ async function route() {
   }
   closeSheet();
   if (tab === 'wall' && r.name !== 'wall') leaveWall();
+  const last = tab, y = Math.max(0, scrollY);
   tab = TABS[r.name] || r.name === 'search' ? r.name : 'home';
   renderTab();
+  if (tab !== last) { places[last] = y; scrollTo(0, tab === 'search' ? 0 : places[tab] || 0); }
   if (tab === 'search') $('#search-q')?.focus({ preventScroll: true });
 }
 addEventListener('hashchange', route);
+// Tapping the tab you're on glides back to the top.
+tabs.addEventListener('click', (e) => {
+  if (e.target.closest('a[aria-current="page"]') && !sheetRoute) scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+});
+
+// Redrawing a page stops a flick dead, so news from other phones waits until the page (or sheet) has come to rest.
+let scrolledAt = 0, fingers = 0, restTimer = 0, waiting = null;
+const REST = 160;
+const moving = () => { const ms = Date.now() - scrolledAt; return ms < REST || (fingers > 0 && ms < 3000); };
+function whenStill(fn) {
+  if (!moving()) { waiting = null; return fn(); }
+  waiting = fn;
+  clearTimeout(restTimer);
+  restTimer = setTimeout(() => { if (waiting) whenStill(waiting); }, REST);
+}
+document.addEventListener('scroll', (e) => { if (e.target === document || e.target === sheet) scrolledAt = Date.now(); }, { capture: true, passive: true });
+for (const t of ['touchstart', 'touchend', 'touchcancel']) document.addEventListener(t, (e) => { fingers = e.touches.length; }, { capture: true, passive: true });
 
 /** #/in/<space>/<tab>: where a notification leads, so tapping one opens the space it came from. A Home Screen widget
  *  leads to a moment: #/in/<space>/moment/<id>. */
@@ -114,7 +136,7 @@ function resetScreens() {
   $('.viewer')?.remove(); $('.space-menu')?.remove(); $('.writer-menu')?.remove();
   Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
   resetWall();
-  importData = null; importPhotos = new Map();
+  importData = null; importPhotos = new Map(); places = {};
   if (/^#\/(moment|post|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
   app.innerHTML = '';
   scrollTo(0, 0);
@@ -254,14 +276,7 @@ S.on((type, data) => {
   if (type === 'change') {
     if (!S.state.spaceId) return route();
     updatePill(); updateTabs();
-    const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
-    const viewing = ['moment', 'person', 'post'].includes(sheetRoute?.name);
-    if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
-    if (!sheetRoute || viewing) {
-      const y = scrollY;
-      const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
-      if (app.querySelector('.page, .mapwrap') && !typing && !$('.writer-menu', app) && !$('#person-edit form, #add-person form, #space-names form', app)) { renderTab(); scrollTo(0, y); }
-    }
+    whenStill(redrawChanged);
   }
   if (type === 'net') updateStatus();
   if (type === 'tap') receiveTap(data);
@@ -270,6 +285,18 @@ S.on((type, data) => {
   if (type === 'removed') toast(`You're no longer in ${data || 'that space'}.`, 5000);
   if (type === 'signedout') { toast('This device was signed out.'); S.signOutHere(); }
 });
+/** Shows what changed on whatever is open, where it was scrolled to, leaving anything being typed alone. */
+function redrawChanged() {
+  if (!S.state.spaceId) return;
+  const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
+  const viewing = ['moment', 'person', 'post'].includes(sheetRoute?.name);
+  if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
+  if (!sheetRoute || viewing) {
+    const y = scrollY;
+    const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
+    if (app.querySelector('.page, .mapwrap') && !typing && !$('.writer-menu', app) && !$('#person-edit form, #add-person form, #space-names form', app)) { renderTab(); scrollTo(0, y); }
+  }
+}
 
 // ---------- photos load after render ----------
 
