@@ -2,7 +2,7 @@
 // Holding one (or a right click, or its dots) opens a menu with everything you can do with it.
 
 import * as S from './store.js';
-import { $, esc, icon, plural, toast, buzz } from './util.js';
+import { $, esc, linked, icon, plural, toast, buzz } from './util.js';
 
 /** How many levels are drawn. A reply keeps what it answers however deep it is; past the last level it lines up with the
  *  others there and says whose comment it's to. */
@@ -54,7 +54,7 @@ export function commentsCard(on, { react = true, placeholder = 'Say something' }
     const acts = `${act('comment-reply', 'Reply', c, `aria-label="Reply to ${esc(own ? 'your comment' : h.nameOf(c.person_id))}"`)}<button class="btn quiet dots" data-act="comment-menu" data-id="${esc(c.id)}" aria-haspopup="menu" aria-label="More for ${esc(whose)} comment">•••</button>`;
     return `<div class="comment${ui.selecting === c.id ? ' selecting' : ''}${menu?.id === c.id ? ' held' : ''}" data-comment="${esc(c.id)}"><div class="row">${h.avatar(S.state.people[c.person_id], level > 1 ? 'sm' : '')}
         <p class="small grow"><b>${esc(who(c.person_id))}</b>${to && !to.gone ? ` <span class="muted">to ${esc(to.c.person_id === S.actingId() ? 'you' : h.nameOf(to.c.person_id))}</span>` : ''} <span class="muted">· ${esc(h.when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p></div>
-      <p class="body">${esc(c.body).replace(/\n/g, '<br>')}</p>${on.post ? h.reportedCard('comment', c) : ''}
+      <p class="body">${linked(c.body)}</p>${on.post ? h.reportedCard('comment', c) : ''}
       ${react ? h.reactionsHtml('comment', c.id, acts) : `<div class="reacts">${acts}</div>`}
       ${ui.replyTo === c.id ? form(`data-parent="${esc(c.id)}"`, `Reply to ${own ? 'your comment' : h.nameOf(c.person_id)}`, '', small('Reply')) : ''}</div>${under}`;
   };

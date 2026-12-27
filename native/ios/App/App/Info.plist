@@ -28,6 +28,19 @@
 	<true/>
 	<key>HeartmapSharedKeychain</key>
 	<string>$(AppIdentifierPrefix)info.tonysapps.heartmap.shared</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>None</string>
+			<key>CFBundleURLName</key>
+			<string>info.tonysapps.heartmap</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>heartmap</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSApplicationCategoryType</key>

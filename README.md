@@ -120,6 +120,9 @@ solo profiles can switch on later without a migration.
   in `store.js`), except where `people.picture_own` says that space has its own or none. An admin can hide one
   (`people.picture_hidden`): then only its owner is sent it.
 - **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device, for every space or just one (each space can wear its own). Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
+- **Shared from other apps** (iPhone, `public/js/inbox.js`): Share, Heartmap in Photos, Safari, TikTok and so on opens
+  the app with "Add to Heartmap": a wall post, a new moment, or the one being written, in any of your spaces. Nothing is
+  posted until you tap Post or Save. Web links in posts, comments and notes can be tapped (`linked` in `util.js`).
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
 - **Sign back in**: in Settings, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).
@@ -156,6 +159,7 @@ node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, aga
 node test/picture-playtest.mjs        # profile pictures: cropping, who can set whose, two spaces, turning private
 node test/taps-playtest.mjs           # quick taps: two phones, your own words, two spaces, then private
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
+node test/inbox-playtest.mjs          # the iPhone share sheet: links, photos and words into a post or moment, spaces, presenting, locked
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out; a wall post on two walls
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
 node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private

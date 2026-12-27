@@ -3,6 +3,18 @@
 import { autoTitle, plain } from './rich.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+/** Words people typed, as HTML: line breaks kept, and web links (http and https only) made tappable, shown short. */
+export function linked(text) {
+  return String(text ?? '').split(/(https?:\/\/[^\s<>"]+)/i).map((part, i) => {
+    if (i % 2 === 0) return esc(part).replace(/\n/g, '<br>');
+    let url = part, after = '';
+    // Punctuation after a link isn't part of it, and nor is a bracket it was put in.
+    for (let m; (m = /[.,;:!?'’”…*]$/.exec(url) || (/\)$/.test(url) && !url.includes('(') && [')']));) { url = url.slice(0, -m[0].length); after = m[0] + after; }
+    const label = url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+    if (!label) return esc(part);
+    return `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label.length > 42 ? `${label.slice(0, 41)}…` : label)}</a>${esc(after)}`;
+  }).join('');
+}
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));

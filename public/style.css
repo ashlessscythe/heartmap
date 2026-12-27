@@ -486,6 +486,11 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .item .d svg { vertical-align: -2px; }
 /* Sharing a moment into another space: photos are picked by tapping. */
 .share-menu .box h3 { overflow-wrap: anywhere; }
+/* Something shared from another app's share sheet, on its way into a post or a moment. */
+.shared-menu .photos { display: grid; grid-template-columns: repeat(4, 1fr); }
+.shared-menu .ph .more { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(30, 20, 28, 0.5); color: #fff; font-size: 20px; }
+.shared-menu .words { max-height: 7.5em; overflow-y: auto; padding: 10px 14px; border-radius: 16px; background: var(--white); white-space: pre-line; overflow-wrap: anywhere; }
+a.link { overflow-wrap: anywhere; font-weight: 700; }
 .share-menu .ph { opacity: 0.45; transition: opacity 0.15s; }
 .share-menu .ph[aria-pressed="true"] { opacity: 1; box-shadow: 0 0 0 3px var(--rose); }
 .share-menu .ph .tick { display: none; position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 50%; place-items: center; background: var(--rose); color: var(--on-rose); }

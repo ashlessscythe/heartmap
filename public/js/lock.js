@@ -93,7 +93,7 @@ export function lockScreen({ onForgot, cancelable = false, title = '', handBack 
     document.body.append(el);
     document.body.style.overflow = 'hidden';
     const input = el.querySelector('input'), err = el.querySelector('.err');
-    const unlock = () => { if (!el.isConnected) return; misses = 0; shown = false; el.remove(); document.body.style.overflow = ''; done(true); };
+    const unlock = () => { if (!el.isConnected) return; misses = 0; shown = false; el.remove(); document.body.style.overflow = ''; done(true); dispatchEvent(new Event('heartmap:unlocked')); };
     // With Face ID on, it asks right away and the keyboard stays down; "Use passcode" (or a failed scan) brings it up.
     // Without a Heartmap passcode, iOS offers the iPhone's passcode itself. An iPhone with no passcode at all has
     // nothing to check against, so it opens.

@@ -3,7 +3,7 @@
 
 import * as S from './store.js';
 import {
-  $, $$, esc, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
+  $, $$, esc, linked, icon, sticker, STICKERS, KINDS, COLORS, today, dayOf, timeOf, startMs, fmtDay, fmtTime, fmtWhen, countdown,
   daysBetween, parseDay, ymd, MONTHS, plural, toast, buzz, uid, timezone, onYear, nextAnniversary, yearsLabel,
   nextBirthday, isAutoTitle, noteWords, distanceKm, fmtDistance, clockIn, zoneGap, callWindow, saveFile,
 } from './util.js';
@@ -13,11 +13,13 @@ import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments, selecting } from './comments.js';
-import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
+import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, addToPost, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useTaps, tapArt, quickChips, tapsNow, viewTaps, viewTap, tapsAct, resetTaps, startTap, sorting } from './taps.js';
 import { useSettings, viewSettings, pageOf } from './settings.js';
 import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
+import { useInbox, inboxAct, start as startInbox } from './inbox.js';
+import { fromPlain } from './rich.js';
 import { useJournal, journalForm, journalPage, journalAct, journalTitle, setKind, pickUpDraft, dropDraft, flushDraft, fit, written as writtenEntry, listen as listenJournal } from './journal.js';
 import { pickPicture, pictureButtons, pictureAct } from './picture.js';
 import * as W from './widget.js';
@@ -383,6 +385,30 @@ useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: (
   placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });
 listenJournal(sheet);
 useShare({ hydratePhotos, photoImg, openSpace, go, names });
+useInbox({
+  openSpace,
+  /** A moment is open in the form, with something in it that isn't saved. */
+  writing: () => {
+    if (!ui.form || sheetRoute?.name !== 'log') return false;
+    readForm();
+    const f = ui.form;
+    return !!(f.forId || f.title.trim() || f.note.trim() || f.files.length);
+  },
+  toForm: ({ files, text, title }) => {
+    const f = ui.form, journal = f.kind === 'journal';
+    formAddFiles(files);
+    if (title && !journal && !f.title.trim()) f.title = title; else if (title) text = [title, text].filter(Boolean).join('\n');
+    if (text) f.note = [f.note.trimEnd(), journal ? fromPlain(text) : text].filter(Boolean).join('\n');
+    rerenderForm(false);
+  },
+  toWall: (shared) => { closeSheet(); addToPost(shared); go('#/write'); },
+  toMoment: ({ files, text, title, day }) => {
+    closeSheet();
+    pendingFiles = files; pendingDay = day; pendingWords = { title, note: text.slice(0, 2000) };
+    if (text.length > 2000) toast('That’s longer than a note can be, so the end is left out.', 4000);
+    go('#/log');
+  },
+});
 useKids({ avatar, go, redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
   inviteHtml: (p) => inviteHtml(p) });
 // ---------- several spaces: the switcher ----------
@@ -1236,7 +1262,7 @@ const THING_HINTS = {
   'Love language': 'Quality time', 'Can’t stand': 'Cilantro, loud chewing', 'Favorite color': 'Sage green',
   'Dream trip': 'Northern lights in Norway', 'Favorite song': 'The one from the car that night', 'Makes them laugh': 'Bad puns about cheese',
 };
-function noteText(t) { return esc(t).replace(/\n/g, '<br>'); }
+const noteText = linked;
 function thingForm(p, n = null) {
   const used = new Set(S.notesAbout(p.id, 'thing').map((x) => x.label));
   const ideas = Object.keys(THING_HINTS).filter((l) => !used.has(l));
@@ -1457,7 +1483,7 @@ function viewMoment(m) {
     ${m.kind === 'plan' ? `<div class="row"><button class="btn primary grow" data-act="plan-done" data-id="${esc(m.id)}">${icon('heart', 18)} We did it</button>
       ${m.postponed ? `<a class="btn ghost grow" href="#/log/${esc(m.id)}">Pick a new day</a>` : `<button class="btn ghost grow" data-act="plan-postpone" data-id="${esc(m.id)}">Postpone</button>`}</div>` : ''}
     ${m.mine ? '' : editedLine(m)}
-    ${m.note && m.kind !== 'journal' ? `<div class="card"><p>${esc(m.note).replace(/\n/g, '<br>')}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
+    ${m.note && m.kind !== 'journal' ? `<div class="card"><p>${linked(m.note)}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
     <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
     ${shareButton(m)}
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
@@ -1505,8 +1531,8 @@ function historyHtml(m) {
 // ---------- log a moment ----------
 
 function newForm(m) {
-  const kind = pendingKind, day = pendingDay, dropped = !m && pendingFiles;
-  pendingKind = pendingDay = pendingFiles = null;
+  const kind = pendingKind, day = pendingDay, dropped = !m && pendingFiles, words = !m && pendingWords;
+  pendingKind = pendingDay = pendingFiles = pendingWords = null;
   const at = { space: S.state.spaceId, as: S.actingId() }; // whose draft it is, if it's a journal entry
   const f = m ? {
     ...at, forId: m.id, id: m.id, kind: m.kind, title: isAutoTitle(m) ? '' : m.title, day: dayOf(m), time: timeOf(m), end: m.ends_at || '', multi: !!m.ends_at && m.ends_at > dayOf(m), sticker: m.sticker,
@@ -1514,7 +1540,7 @@ function newForm(m) {
     also: S.linksOf(m.id).map((l) => l.space), files: [], removed: [], order: S.photosOf(m.id).map((p) => p.id), kindTouched: true,
   } : {
     ...at, forId: null, id: null, kind: kind || (day && day > today() ? 'plan' : 'date'), title: '', day: day || today(), time: '', end: '', multi: false, sticker: null, note: '', favorite: false, yearly: true,
-    with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), into: [], intoNote: false, removed: [], kindTouched: !!kind,
+    with: S.people().map((p) => p.id), place: null, ...droppedFiles(dropped), into: [], intoNote: false, removed: [], kindTouched: !!kind, ...words,
   };
   if (m && f.kind === 'journal') pickUpDraft(f);
   return f;
@@ -1523,7 +1549,7 @@ const droppedFiles = (list) => {
   const files = (list || []).map((file) => ({ id: uid(), file, preview: URL.createObjectURL(file) }));
   return { files, order: files.map((x) => x.id) };
 };
-let pendingKind = null, pendingDay = null;
+let pendingKind = null, pendingDay = null, pendingWords = null;
 /** Adds picked or dropped photo files to the moment form (after what's there). */
 function formAddFiles(files) {
   readForm();
@@ -2056,7 +2082,7 @@ document.addEventListener('click', async (e) => {
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
   if (journalAct(act, el, e)) return;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await commentAct(act, el) || await bellAct(act, el) || await tapsAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await commentAct(act, el) || await bellAct(act, el) || await tapsAct(act, el) || await shareAct(act, el) || await inboxAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -2570,6 +2596,7 @@ document.addEventListener('submit', async (e) => {
   await S.init();
   await resumeApple();
   W.start();
+  startInbox();
   if (S.state.token) {
     S.loadMe().then(() => {
       // Apple can give the phone a new address, and permission can be switched off in Settings: check at every start.

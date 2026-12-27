@@ -13,6 +13,8 @@
 //    NotifyExtension decrypts it with the key put in the Keychain here. Tapping one opens the page it names.
 //  - Home Screen widgets (ios/App/Widgets) show what public/js/widget.js hands them through WidgetPlugin.swift; tapping
 //    one opens the app at heartmap://in/<space>/moment/<id>, which becomes the route #/in/….
+//  - The share sheet (ios/App/ShareExtension) leaves photos, links and text for the app (ShareInboxPlugin.swift) and
+//    opens it at heartmap://share; public/js/inbox.js asks where they go.
 //  - Sign in with Apple (AppleSignInPlugin.swift) shows iOS's own sheet; the server checks what Apple answers.
 //  - Automatic backups (public/js/backup.js) go to a folder chosen in the Files picker (BackupFolderPlugin.swift),
 //    or else to Documents/Backups, which the Files app shows under
@@ -30,6 +32,7 @@ const BackupFolder = registerPlugin('BackupFolder');
 const PushNotifications = registerPlugin('PushNotifications');
 const Widget = registerPlugin('Widget');
 const AppleSignIn = registerPlugin('AppleSignIn');
+const ShareInbox = registerPlugin('ShareInbox');
 
 const base64 = (blob) => new Promise((res, rej) => {
   const r = new FileReader();
@@ -68,8 +71,10 @@ PushNotifications.addListener('pushNotificationActionPerformed', ({ notification
   if (typeof to === 'string' && /^#\/(in\/[\w-]+\/)?[a-z]+$/.test(to)) location.hash = to;
 }).catch(() => {});
 
-// A tap on a widget. Only iOS hands these over (the app registers no web address or scheme for others to use).
+// A tap on a widget, or the share sheet. Any app can open heartmap:// addresses, so they only ever lead to a page:
+// nothing is taken from the address itself.
 App.addListener('appUrlOpen', ({ url }) => {
+  if (/^heartmap:\/\/share\/?$/.test(url || '')) return void dispatchEvent(new Event('heartmap:shared'));
   const to = /^heartmap:\/\/(in\/[\w-]+\/(?:home|moment\/[\w-]+))$/.exec(url || '');
   if (to) location.hash = `#/${to[1]}`;
 }).catch(() => {});
@@ -128,6 +133,29 @@ const backup = {
   } : null,
 };
 
+// What other apps shared: batches of { id, title, items }, each item { kind: 'text', text } or { kind: 'photo', id, taken }.
+const shared = {
+  pending: async () => (await ShareInbox.pending()).batches,
+  /** The same batches with each photo's `file` in place (left out if it can't be read). */
+  open: async (batches) => {
+    const out = [];
+    for (const b of batches) {
+      const items = [];
+      for (const it of b.items) {
+        if (it.kind !== 'photo') { items.push(it); continue; }
+        try {
+          const { data } = await ShareInbox.photo({ id: it.id });
+          const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), at = it.taken ? new Date(it.taken).getTime() : NaN;
+          items.push({ ...it, file: new File([bytes], 'shared.jpg', { type: 'image/jpeg', ...(at > 0 && { lastModified: at }) }) });
+        } catch { /* gone, or unreadable */ }
+      }
+      out.push({ ...b, items });
+    }
+    return out;
+  },
+  discard: (ids) => ShareInbox.discard({ ids }),
+};
+
 globalThis.HeartmapNative = {
   api: 'https://heartmap.tonysapps.info',
   web: 'https://heartmap.tonysapps.info',
@@ -135,6 +163,7 @@ globalThis.HeartmapNative = {
   saveFile,
   backup,
   push: { enable: enablePush },
+  shared: Capacitor.getPlatform() === 'ios' ? shared : null,
   widget: Capacitor.getPlatform() === 'ios' ? { photos: async () => (await Widget.photos()).ids, set: (v) => Widget.set(v), clear: () => Widget.clear() } : null,
   apple: Capacitor.getPlatform() === 'ios' ? {
     /** Shows Apple's sheet. Resolves { id_token, code }, or null if it was closed. `nonce` is already hashed. */

@@ -80,5 +80,6 @@ class MainViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(WidgetPlugin())
         bridge?.registerPluginInstance(AppleSignInPlugin())
         bridge?.registerPluginInstance(BackupFolderPlugin())
+        bridge?.registerPluginInstance(ShareInboxPlugin())
     }
 }

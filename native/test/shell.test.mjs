@@ -14,7 +14,7 @@ test('the app id and name match the iOS project', () => {
   assert.equal(cfg.appName, 'Heartmap');
   assert.equal(cfg.webDir, 'www');
   const pbx = read(here, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
-  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => ![cfg.appId, `${cfg.appId}.notify`, `${cfg.appId}.widgets`].includes(m[1])).length, 0);
+  assert.equal([...pbx.matchAll(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/g)].filter((m) => ![cfg.appId, `${cfg.appId}.notify`, `${cfg.appId}.widgets`, `${cfg.appId}.share`].includes(m[1])).length, 0);
   assert.equal(new Set([...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1])).size, 1, 'the app and its extensions share a version');
   assert.match(read(here, 'ios', 'App', 'App', 'Info.plist'), /<key>CFBundleDisplayName<\/key>\s*<string>Heartmap<\/string>/);
 });
@@ -144,4 +144,23 @@ test('backups can go to a folder picked in Files, and the plugin for it is built
   for (const m of ['pick', 'info', 'clear', 'write', 'finish', 'abort', 'list', 'remove', 'holdOn', 'letGo']) assert.match(swift, new RegExp(`@objc func ${m}\\(`), m);
   const entry = read(here, 'native-entry.js');
   assert.match(entry, /registerPlugin\('BackupFolder'\)/);
+});
+
+test('share sheet: the extension is embedded, writes the Keychain group the app reads, and opens the app at an address it knows', () => {
+  const ios = path.join(here, 'ios', 'App');
+  const pbx = read(ios, 'App.xcodeproj', 'project.pbxproj');
+  assert.equal(pbx.match(/ShareExtension\.appex in Embed Foundation Extensions/g)?.length, 2);
+  assert.equal(pbx.match(/ShareStore\.swift in Sources/g)?.length, 4, 'built into the app and the extension');
+  assert.match(read(ios, 'App', 'KeychainPlugin.swift'), /registerPluginInstance\(ShareInboxPlugin\(\)\)/);
+  assert.match(read(ios, 'App', 'ShareInboxPlugin.swift'), /jsName = "ShareInbox"/);
+  const plist = read(ios, 'ShareExtension', 'Info.plist');
+  assert.match(plist, /<key>HeartmapSharedKeychain<\/key>\s*<string>\$\(AppIdentifierPrefix\)info\.tonysapps\.heartmap\.shared<\/string>/);
+  assert.match(plist, /com\.apple\.share-services/);
+  assert.ok(read(ios, 'ShareExtension', 'ShareExtension.entitlements').includes('$(AppIdentifierPrefix)info.tonysapps.heartmap.shared'));
+  assert.match(read(ios, 'App', 'Info.plist'), /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>heartmap<\/string>/);
+  assert.ok(read(ios, 'ShareExtension', 'ShareViewController.swift').includes('"heartmap://share"'));
+  const entry = read(here, 'native-entry.js');
+  assert.match(entry, /registerPlugin\('ShareInbox'\)/);
+  assert.match(entry, /'heartmap:shared'/);
+  assert.match(read(pub, 'js', 'inbox.js'), /HeartmapNative\?\.shared/);
 });

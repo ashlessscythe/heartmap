@@ -4,7 +4,7 @@
 // There are no counts to compare, no list of who has seen what, and answering a question notifies nobody.
 
 import * as S from './store.js';
-import { $, esc, icon, today, dayOf, fmtDay, parseDay, plural, toast, buzz, ymd } from './util.js';
+import { $, esc, linked, icon, today, dayOf, fmtDay, parseDay, plural, toast, buzz, ymd } from './util.js';
 import { useComments, commentsCard } from './comments.js';
 import { openNotice, spacesText } from './share.js';
 import { questionFor, questionText } from './questions.js';
@@ -21,7 +21,6 @@ let ui = blank();
 export function resetWall() { ui.files.forEach((f) => URL.revokeObjectURL(f.preview)); ui = blank(); }
 export function leaveWall() { ui.limit = PAGE; ui.reactFor = null; }
 
-const lines = (t) => esc(t).replace(/\n/g, '<br>');
 const kindOf = () => (S.state.space?.family ? 'f' : S.isCircle() ? '' : 'c');
 const who = (id) => (id === S.actingId() ? 'You' : h.nameOf(id));
 
@@ -100,7 +99,7 @@ function row(x) {
     ${photos.length ? `<span class="im">${h.photoImg(photos[0])}${photos.length > 1 ? `<u aria-label="${plural(photos.length, 'photo')}">${photos.length}</u>` : ''}</span>` : ''}</a>`;
 }
 const keptLink = (p) => (S.isShown(S.state.moments[p.moment_id]) ? `<a class="btn quiet" href="#/moment/${esc(p.moment_id)}">${icon('heart', 16)} In your story</a>` : '');
-const answerRow = (p) => `<div class="answer">${postHead(p)}${reportedCard('post', p)}<p class="body">${lines(p.body)}</p>${reactionsHtml('post', p.id)}
+const answerRow = (p) => `<div class="answer">${postHead(p)}${reportedCard('post', p)}<p class="body">${linked(p.body)}</p>${reactionsHtml('post', p.id)}
     <a class="btn quiet more" href="#/post/${esc(p.id)}" aria-label="More about this answer">More</a></div>`;
 
 /** A day's question, on its own. The others' answers to today's stay covered until yours is in. */
@@ -217,7 +216,7 @@ export function viewPost(p) {
     ${ui.editing === p.id ? `<form data-form="post-edit" data-id="${esc(p.id)}"><textarea name="body" rows="4" maxlength="2000" aria-label="Edit your post">${esc(p.body || '')}</textarea>
       ${mine && S.linksOfPost(p.id).length ? `<fieldset class="f"><legend>Also change it in</legend>${S.linksOfPost(p.id).map((l) => `<label class="switch"><span>${esc(S.spaceName(l.space))}</span><input type="checkbox" name="also" value="${esc(l.space)}" checked></label>`).join('')}</fieldset>` : ''}<p class="err" role="alert"></p>
       <div class="row"><button class="btn primary">Save</button><button type="button" class="btn quiet" data-act="post-edit-cancel">Cancel</button></div></form>`
-    : p.body ? `<p class="body" style="font-size:18px">${lines(p.body)}</p>` : ''}
+    : p.body ? `<p class="body" style="font-size:18px">${linked(p.body)}</p>` : ''}
     ${photosHtml(p, 'f')}${reactionsHtml('post', p.id)}
     ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>`}</div>${otherWallsCard(p)}
     ${commentsCard({ post: p.id })}`}
@@ -301,6 +300,13 @@ export async function wallAct(act, el) {
     default: return false;
   }
   return true;
+}
+/** Puts something shared from another app into the post being written, after what's there. */
+export function addToPost({ files, text }) {
+  const all = [ui.text.trim(), text].filter(Boolean).join('\n');
+  if (all.length > 2000) toast('That’s longer than a post can be, so the end is left out.', 4000);
+  ui.text = all.slice(0, 2000);
+  if (files.length) wallFiles(files);
 }
 export function wallFiles(files) {
   const room = PHOTOS - ui.files.length;

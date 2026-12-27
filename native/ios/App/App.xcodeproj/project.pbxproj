@@ -29,6 +29,11 @@
 		7A1C0E2B2F00000000000215 /* WidgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000204 /* WidgetStore.swift */; };
 		7A1C0E2B2F00000000000216 /* WidgetPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000205 /* WidgetPlugin.swift */; };
 		7A1C0E2B2F00000000000217 /* Widgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000208 /* Widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7A1C0E2B2F00000000000511 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000501 /* ShareViewController.swift */; };
+		7A1C0E2B2F00000000000512 /* ShareStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000502 /* ShareStore.swift */; };
+		7A1C0E2B2F00000000000513 /* ShareStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000502 /* ShareStore.swift */; };
+		7A1C0E2B2F00000000000514 /* ShareInboxPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000503 /* ShareInboxPlugin.swift */; };
+		7A1C0E2B2F00000000000515 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7A1C0E2B2F00000000000506 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -46,6 +51,13 @@
 			remoteGlobalIDString = 7A1C0E2B2F00000000000230;
 			remoteInfo = Widgets;
 		};
+		7A1C0E2B2F00000000000520 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7A1C0E2B2F00000000000530;
+			remoteInfo = ShareExtension;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -57,6 +69,7 @@
 			files = (
 				7A1C0E2B2F00000000000106 /* NotifyExtension.appex in Embed Foundation Extensions */,
 				7A1C0E2B2F00000000000217 /* Widgets.appex in Embed Foundation Extensions */,
+				7A1C0E2B2F00000000000515 /* ShareExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -92,6 +105,12 @@
 		7A1C0E2B2F00000000000206 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		7A1C0E2B2F00000000000207 /* Widgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Widgets.entitlements; sourceTree = "<group>"; };
 		7A1C0E2B2F00000000000208 /* Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Widgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7A1C0E2B2F00000000000501 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000502 /* ShareStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareStore.swift; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000503 /* ShareInboxPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareInboxPlugin.swift; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000504 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000505 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		7A1C0E2B2F00000000000506 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -117,6 +136,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7A1C0E2B2F00000000000532 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -127,6 +153,7 @@
 				504EC3061FED79650016851F /* App */,
 				7A1C0E2B2F00000000000107 /* NotifyExtension */,
 				7A1C0E2B2F00000000000209 /* Widgets */,
+				7A1C0E2B2F00000000000509 /* ShareExtension */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -137,6 +164,7 @@
 				504EC3041FED79650016851F /* App.app */,
 				7A1C0E2B2F00000000000105 /* NotifyExtension.appex */,
 				7A1C0E2B2F00000000000208 /* Widgets.appex */,
+				7A1C0E2B2F00000000000506 /* ShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -152,6 +180,8 @@
 				7A1C0E2B2F00000000000401 /* BackupFolderPlugin.swift */,
 				7A1C0E2B2F00000000000204 /* WidgetStore.swift */,
 				7A1C0E2B2F00000000000205 /* WidgetPlugin.swift */,
+				7A1C0E2B2F00000000000502 /* ShareStore.swift */,
+				7A1C0E2B2F00000000000503 /* ShareInboxPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				A1E0D7C12F00000100000002 /* PrivacyInfo.xcprivacy */,
@@ -186,6 +216,16 @@
 			path = Widgets;
 			sourceTree = "<group>";
 		};
+		7A1C0E2B2F00000000000509 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				7A1C0E2B2F00000000000501 /* ShareViewController.swift */,
+				7A1C0E2B2F00000000000504 /* Info.plist */,
+				7A1C0E2B2F00000000000505 /* ShareExtension.entitlements */,
+			);
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -203,6 +243,7 @@
 			dependencies = (
 				7A1C0E2B2F0000000000010E /* PBXTargetDependency */,
 				7A1C0E2B2F00000000000221 /* PBXTargetDependency */,
+				7A1C0E2B2F00000000000521 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -246,6 +287,23 @@
 			productReference = 7A1C0E2B2F00000000000208 /* Widgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		7A1C0E2B2F00000000000530 /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7A1C0E2B2F00000000000540 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				7A1C0E2B2F00000000000531 /* Sources */,
+				7A1C0E2B2F00000000000532 /* Frameworks */,
+				7A1C0E2B2F00000000000533 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShareExtension;
+			productName = ShareExtension;
+			productReference = 7A1C0E2B2F00000000000506 /* ShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -265,6 +323,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					7A1C0E2B2F00000000000230 = {
+						CreatedOnToolsVersion = 16.0;
+						ProvisioningStyle = Automatic;
+					};
+					7A1C0E2B2F00000000000530 = {
 						CreatedOnToolsVersion = 16.0;
 						ProvisioningStyle = Automatic;
 					};
@@ -289,6 +351,7 @@
 				504EC3031FED79650016851F /* App */,
 				7A1C0E2B2F00000000000108 /* NotifyExtension */,
 				7A1C0E2B2F00000000000230 /* Widgets */,
+				7A1C0E2B2F00000000000530 /* ShareExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -322,6 +385,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7A1C0E2B2F00000000000533 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -336,6 +406,8 @@
 				7A1C0E2B2F00000000000402 /* BackupFolderPlugin.swift in Sources */,
 				7A1C0E2B2F00000000000215 /* WidgetStore.swift in Sources */,
 				7A1C0E2B2F00000000000216 /* WidgetPlugin.swift in Sources */,
+				7A1C0E2B2F00000000000513 /* ShareStore.swift in Sources */,
+				7A1C0E2B2F00000000000514 /* ShareInboxPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -358,6 +430,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7A1C0E2B2F00000000000531 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7A1C0E2B2F00000000000511 /* ShareViewController.swift in Sources */,
+				7A1C0E2B2F00000000000512 /* ShareStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -370,6 +451,11 @@
 			isa = PBXTargetDependency;
 			target = 7A1C0E2B2F00000000000230 /* Widgets */;
 			targetProxy = 7A1C0E2B2F00000000000220 /* PBXContainerItemProxy */;
+		};
+		7A1C0E2B2F00000000000521 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7A1C0E2B2F00000000000530 /* ShareExtension */;
+			targetProxy = 7A1C0E2B2F00000000000520 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -516,7 +602,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -539,7 +625,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -562,7 +648,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -586,7 +672,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.notify;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -610,7 +696,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -634,8 +720,56 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.43;
+				MARKETING_VERSION = 1.44;
 				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		7A1C0E2B2F00000000000541 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.44;
+				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		7A1C0E2B2F00000000000542 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.44;
+				PRODUCT_BUNDLE_IDENTIFIER = info.tonysapps.heartmap.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -679,6 +813,15 @@
 			buildConfigurations = (
 				7A1C0E2B2F00000000000241 /* Debug */,
 				7A1C0E2B2F00000000000242 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7A1C0E2B2F00000000000540 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7A1C0E2B2F00000000000541 /* Debug */,
+				7A1C0E2B2F00000000000542 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
