@@ -253,6 +253,7 @@ export const QUOTA = {
   photosPerSpace: 5000,
   bytesPerSpace: 2e9,      // full + thumbnail, as uploaded
   postsPerSpace: 20000,
+  seenPerPerson: 50000,    // posts and moments someone has looked at, per space
   postsPerHour: 120,       // new posts and wall comments from one account
   photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
   geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
@@ -575,7 +576,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'posts', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'posts', 'seen', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -649,6 +650,7 @@ async function removePerson(env, ctx, space, p, how, by) {
     q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
     q(env, 'DELETE FROM key_requests WHERE space_id = ? AND person_id = ?', space, p.id),
     q(env, 'DELETE FROM hides WHERE space_id = ? AND (person_id = ? OR target = ?)', space, p.id, p.id),
+    q(env, 'DELETE FROM seen WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM reports WHERE space_id = ? AND person_id = ?', space, p.id),
     // Gift ideas were only ever theirs to see: nobody can read them now, so they go.
     q(env, "DELETE FROM notes WHERE space_id = ? AND author = ? AND kind = 'gift'", space, p.id),
@@ -1059,6 +1061,7 @@ async function deleteMoment(env, space, me, mid) {
     q(env, 'UPDATE posts SET moment_id = NULL, rev = ?, updated_at = ? WHERE space_id = ? AND moment_id = ?', rev, Date.now(), space, mid),
     q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE target = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), mid),
+    q(env, 'DELETE FROM seen WHERE space_id = ? AND target = ?', space, mid),
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
   ]);
@@ -1141,7 +1144,29 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false, devic
   return rev;
 }
 
-async function syncSince(env, space, since, me, { device = '', e2eClient = true, who = null, journals = false } = {}) {
+/** What this person has looked at since `since` (0: everything), for their own devices only. `now` is what to ask with next time. */
+async function seenBy(env, me, since) {
+  const now = Date.now();
+  // The first app that asks starts it off: a wall full of old posts shouldn't turn up as new.
+  if (me.seen_from == null) await run(env, 'UPDATE people SET seen_from = ? WHERE id = ? AND seen_from IS NULL', now, me.id);
+  const from = me.seen_from ?? (await first(env, 'SELECT seen_from FROM people WHERE id = ?', me.id)).seen_from;
+  // Asked again from a little earlier, in case one was still being written.
+  return { from, now: now - 5000, rows: await all(env, 'SELECT target, at FROM seen WHERE person_id = ? AND updated_at >= ?', me.id, since) };
+}
+const SEEN_MAX = 200;
+/** PUT /seen { items: [{ target, at }] }. Nobody else is told, so nothing is poked: other devices of theirs hear at their next sync. */
+async function saveSeen(env, space, person, b) {
+  const now = Date.now(), items = Array.isArray(b.items) ? b.items.slice(0, SEEN_MAX) : [];
+  const ok = items.filter((i) => i && typeof i.target === 'string' && (ID.test(i.target) || /^q:\d{4}-\d\d-\d\d$/.test(i.target)) && Number.isSafeInteger(i.at) && i.at >= 0);
+  const n = await first(env, 'SELECT COUNT(*) AS n FROM seen WHERE person_id = ?', person.id);
+  if (n.n + ok.length > QUOTA.seenPerPerson) fail(413, 'That is more than Heartmap keeps track of.');
+  // A phone that was offline must not undo what another one has seen since; 0 is someone keeping it as new.
+  if (ok.length) await env.DB.batch(ok.map((i) => q(env, `INSERT INTO seen (person_id, target, space_id, at, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(person_id, target) DO UPDATE SET at = CASE WHEN excluded.at = 0 THEN 0 ELSE MAX(at, excluded.at) END, updated_at = excluded.updated_at`, person.id, i.target, space, Math.min(i.at, now), now)));
+  return json({ ok: true });
+}
+
+async function syncSince(env, space, since, me, { device = '', e2eClient = true, who = null, journals = false, seen = null } = {}) {
   const live = since > 0 ? '' : ' AND deleted = 0';
   const pid = me.id;
   const s = await first(env, 'SELECT id, name, shape, family, long_distance, remove_rule, e2e, key_check, e2e_ready, rev, created_at FROM spaces WHERE id = ?', space);
@@ -1220,6 +1245,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     // Moments that are also in another space this device opens. The whole list each time, like hides.
     links: who ? await linkedTo(env, who, space, me) : [],
     post_links: who ? await linkedPosts(env, who, space, me) : [],
+    ...(seen != null && { seen: await seenBy(env, me, seen) }),
     posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     person_photos: pictures.filter((p) => since > 0 || !hiddenFrom(p.person_id)).map((p) => (hiddenFrom(p.person_id) ? { ...p, deleted: 1 } : p)).map((p) => ({ ...p, stored: !!p.stored, e2e: !!p.e2e, deleted: !!p.deleted })),
@@ -1636,6 +1662,7 @@ async function erasePost(env, space, id, rev) {
   await env.DB.batch([
     q(env, 'UPDATE posts SET deleted = 1, body = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, now, id),
     q(env, 'DELETE FROM reports WHERE target = ? OR target IN (SELECT id FROM comments WHERE post_id = ?)', id, id),
+    q(env, 'DELETE FROM seen WHERE space_id = ? AND target = ?', space, id),
     q(env, "UPDATE comments SET deleted = 1, body = '', rev = ?, updated_at = ? WHERE post_id = ? AND deleted = 0", rev, now, id),
     q(env, 'UPDATE reactions SET deleted = 1, rev = ?, updated_at = ? WHERE target = ? AND deleted = 0', rev, now, id),
     q(env, "UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE post_id = ? AND moment_id = '' AND deleted = 0", rev, now, id),
@@ -1943,6 +1970,24 @@ async function api(request, env, ctx, url) {
     await run(env, 'DELETE FROM notices WHERE account_id = ? AND created_at < ?', me.accountId, Date.now() - 30 * 86400e3);
     return json(list);
   }
+  // The app's own list of notifications (the bell): the last 30 days, read or not. Unlike /api/notices, looking here
+  // doesn't mark them as shown, so a push on its way still has its words.
+  if (path === '/api/bell' && method === 'GET') {
+    const only = me.scope ? ` AND (n.space_id IS NULL OR n.space_id IN (${me.scope.map(() => '?').join(',')}))` : '', ids = me.scope || [];
+    const now = Date.now();
+    await run(env, 'UPDATE accounts SET bell_at = ? WHERE id = ? AND bell_at IS NULL', now, me.accountId);
+    // Someone who has left a space, or muted it: gone from the list, and there without a dot.
+    const rows = await all(env, `SELECT n.id, n.space_id, n.kind, n.title, n.body, n.created_at, p.quiet FROM notices n LEFT JOIN people p ON p.space_id = n.space_id AND p.account_id = n.account_id AND p.deleted = 0
+      WHERE n.account_id = ? AND n.created_at > ? AND (n.space_id IS NULL OR p.id IS NOT NULL)${only} ORDER BY n.created_at DESC LIMIT 60`, me.accountId, now - 30 * 86400e3, ...ids);
+    const list = (await openAll(env, 'notices', rows, me.accountId)).map(({ quiet, ...n }) => ({ ...n, quiet: !!quiet }));
+    return json({ at: (await first(env, 'SELECT bell_at FROM accounts WHERE id = ?', me.accountId)).bell_at, list });
+  }
+  if (path === '/api/bell' && method === 'PUT') {
+    const at = Number((await body(request)).at);
+    if (!Number.isSafeInteger(at) || at < 0) fail(400, 'Bad time.');
+    await run(env, 'UPDATE accounts SET bell_at = MAX(COALESCE(bell_at, 0), ?) WHERE id = ?', Math.min(at, Date.now()), me.accountId);
+    return json({ ok: true });
+  }
   if (path === '/api/geo' && method === 'GET') return json(await geo(url, env, me.accountId), 200, { 'cache-control': 'private, max-age=3600' });
 
   if (path === '/api/invites/' + seg[1] + '/accept' && seg[0] === 'invites' && method === 'POST') {
@@ -2010,8 +2055,10 @@ async function api(request, env, ctx, url) {
   }
   if (rest[0] === 'sync' && method === 'GET') {
     return json(await syncSince(env, space, Math.max(0, parseInt(url.searchParams.get('since'), 10) || 0), person,
-      { device: me.deviceId, who: me, e2eClient: request.headers.get('x-heartmap-e2e') === '1', journals: url.searchParams.get('journals') === '1' }));
+      { device: me.deviceId, who: me, e2eClient: request.headers.get('x-heartmap-e2e') === '1', journals: url.searchParams.get('journals') === '1',
+        seen: url.searchParams.has('seen') ? Math.max(0, parseInt(url.searchParams.get('seen'), 10) || 0) : null }));
   }
+  if (rest[0] === 'seen' && method === 'PUT') return saveSeen(env, space, person, await body(request));
   if (rest[0] === 'privacy') return privacyRoute(env, ctx, request, space, person, me, actor, rest, changed);
   if (rest.length === 0 && method === 'PATCH') {
     const b = await body(request);

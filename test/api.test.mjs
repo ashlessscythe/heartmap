@@ -2392,3 +2392,53 @@ test('journal: imported entries are the importer\'s alone unless the file says o
   // Riley importing the same file isn't told that Yael already has those.
   assert.deepEqual([(await b.post(`${u}/import?dry=1`, file)).body.duplicates, (await b.post(`${u}/import?dry=1`, file)).body.add], [2, 2]);
 });
+
+test('seen: what someone opened is kept for their own devices, and never told to anyone else', async () => {
+  const { a, m, d, b, space, env, mum } = await family3();
+  await a.put(`${b}/posts/post-0001`, { body: 'Before the app kept track' });
+  const start = (await m.get(`${b}/sync?since=0&seen=0`)).body.seen;
+  assert.ok(start.from > 0 && !start.rows.length, 'what is there already counts as seen');
+  assert.equal((await m.get(`${b}/sync?since=0`)).body.seen, undefined, 'older apps are not sent it');
+  assert.equal((await m.get(`${b}/sync?since=0&seen=0`)).body.seen.from, start.from, 'and that moment stays put');
+  const rev = (await a.get(`${b}/sync?since=0`)).body.rev, pokes = env.HUB.pokes.length;
+  const at = Date.now();
+  assert.equal((await m.put(`${b}/seen`, { items: [{ target: 'post-0001', at }, { target: 'q:2026-12-26', at: at - 50 }, { target: '../x', at }, { target: 'post-0002', at: 'soon' }, null] })).status, 200);
+  const rows = async (c, since = 0) => Object.fromEntries((await c.get(`${b}/sync?since=0&seen=${since}`)).body.seen.rows.map((r) => [r.target, r.at]));
+  assert.deepEqual(await rows(m), { 'post-0001': at, 'q:2026-12-26': at - 50 });
+  assert.deepEqual([await rows(a), await rows(d)], [{}, {}]);
+  assert.deepEqual([(await a.get(`${b}/sync?since=0`)).body.rev, env.HUB.pokes.length], [rev, pokes], 'looking at something changes nothing for the others');
+  assert.deepEqual(await rows(m, Date.now() + 1000), {}, 'only what is newer than asked for');
+  await m.put(`${b}/seen`, { items: [{ target: 'post-0001', at: at - 5000 }] });
+  assert.equal((await rows(m))['post-0001'], at, 'a phone that was offline does not undo it');
+  await m.put(`${b}/seen`, { items: [{ target: 'post-0001', at: 0 }] });
+  assert.equal((await rows(m))['post-0001'], 0, 'kept as new');
+  const outsider = client(env); await outsider.signUp();
+  assert.equal((await outsider.put(`${b}/seen`, { items: [] })).status, 403);
+  await a.del(`${b}/posts/post-0001`);
+  assert.deepEqual(Object.keys(await rows(m)), ['q:2026-12-26'], 'gone with the post');
+  await m.post(`${b}/leave`);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM seen WHERE person_id = ?').get(mum).n, 0, 'and when they leave');
+  assert.ok(space);
+});
+
+test('bell: the last 30 days of notifications, read on every device, without using up a push', async () => {
+  const { env, a, m, b, space } = await family3();
+  const first = (await m.get('/api/bell')).body;
+  assert.ok(first.at > 0);
+  await a.put(`${b}/posts/post-0001`, { body: 'Snow day!' });
+  const { list } = (await m.get('/api/bell')).body;
+  assert.deepEqual([list[0].title, list[0].body, list[0].space_id, list[0].quiet, list[0].id.split(':').slice(0, 2)], ['Yael posted on the wall', 'Snow day!', space, false, ['post', 'post-0001']]);
+  assert.deepEqual(await titles(m), ['Yael posted on the wall'], 'the push still finds its words');
+  assert.equal((await m.get('/api/bell')).body.list.length, list.length, 'and the list still has it after');
+  assert.ok(!(await a.get('/api/bell')).body.list.some((n) => n.title.includes('posted')));
+  await m.put('/api/bell', { at: list[0].created_at });
+  await m.put('/api/bell', { at: 5 });
+  assert.ok((await m.get('/api/bell')).body.at >= list[0].created_at, 'it only moves forward');
+  assert.equal((await m.put('/api/bell', { at: 'x' })).status, 400);
+  await m.post(`${b}/quiet`, { on: true });
+  assert.equal((await m.get('/api/bell')).body.list[0].quiet, true);
+  env.DB.raw.prepare('UPDATE notices SET created_at = ? WHERE id LIKE ?').run(Date.now() - 31 * 86400e3, 'post:%');
+  assert.ok(!(await m.get('/api/bell')).body.list.some((n) => n.title.includes('posted')));
+  await m.post(`${b}/leave`);
+  assert.equal((await m.get('/api/bell')).body.list.filter((n) => n.space_id === space).length, 0);
+});

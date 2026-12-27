@@ -44,9 +44,10 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 const blank = () => ({
   meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], postLinks: [], quiet: false,
   locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], hiddenPictures: [], view: '',
+  seen: {}, seenFrom: null, seenNow: 0, seenOut: {},
 });
 export const state = {
-  token: null, account: null, spaces: [], limited: false, apple: null, spaceId: null, ...blank(),
+  token: null, account: null, spaces: [], limited: false, apple: null, bell: null, spaceId: null, ...blank(),
   pending: 0, online: navigator.onLine, syncing: false, loaded: false,
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
@@ -66,9 +67,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view } = state;
-  const saved = [kvSet('state', { account, spaces, limited, apple, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, format: FORMAT }));
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, bell, seen, seenFrom, seenNow, seenOut } = state;
+  const saved = [kvSet('state', { account, spaces, limited, apple, bell, spaceId })];
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, seen, seenFrom, seenNow, seenOut, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -150,9 +151,108 @@ export const draftsOf = (space) => `heartmap-draft:${space}:`;
 // What this device has seen of each wall, by the server's clock.
 const wallKey = (id = state.spaceId) => `heartmap-wall:${id}`;
 export const wallSeen = () => Number(localStorage.getItem(wallKey())) || 0;
-const lastPost = () => posts().find((p) => p.person_id !== state.meId && !p.pending)?.created_at || 0;
-export const wallNews = () => lastPost() > wallSeen();
-export function markWallSeen() { const at = lastPost(); if (at > wallSeen() && document.visibilityState === 'visible') localStorage.setItem(wallKey(), String(at)); }
+const wallNewest = () => { let at = 0; for (const n of allNews().values()) if (n.on !== 'moment' && n.at > at) at = n.at; return at; };
+/** Something came to the wall since it was last open here, and you haven't seen it on another device either. */
+export const wallNews = () => wallNewest() > wallSeen();
+export function markWallSeen() { const at = wallNewest(); if (at > wallSeen() && document.visibilityState === 'visible') localStorage.setItem(wallKey(), String(at)); }
+
+// ---------- what you haven't seen yet ----------
+
+// Something others wrote stands out until you open it; a new comment brings it back. It is kept per person, so what you
+// open on one device settles down on the others. Nobody else is ever told.
+const theirs = (pid) => pid !== state.meId && pid !== actingId();
+let newsNow = null;
+/** What's new to you, by post, moment or 'q:<day>': { on: 'post' | 'question' | 'moment', what: 'new' | 'comment' | 'photo', by, at }. */
+export function allNews() {
+  if (newsNow) return newsNow;
+  const out = new Map(), seen = state.seen || {};
+  const add = (target, on, what, by, at) => {
+    if (!theirs(by) || !(at > (seen[target] ?? state.seenFrom ?? Infinity))) return;
+    const n = out.get(target);
+    if (!n) out.set(target, { on, what, by, at });
+    else if (n.what === 'new') n.at = Math.max(n.at, at);
+    else if (what === 'new' || at > n.at) out.set(target, { on, what, by, at: Math.max(n.at, at) });
+  };
+  for (const p of Object.values(state.posts || {})) if (!p.pending && postShown(p)) add(p.kind === 'answer' ? `q:${p.day}` : p.id, p.kind === 'answer' ? 'question' : 'post', 'new', p.person_id, p.created_at);
+  for (const e of Object.values(state.edits || {})) {
+    const what = e.action === 'created' || (e.changes?.mine && !e.changes.mine[1]) ? 'new' : e.action === 'photo_added' ? 'photo' : null;
+    if (what && shown(state.moments[e.moment_id])) add(e.moment_id, 'moment', what, e.person_id, e.at);
+  }
+  for (const c of Object.values(state.comments || {})) {
+    if (c.deleted || c.pending || isHidden(c.person_id) || reportedByMe(c.id)) continue;
+    if (c.post_id ? postShown(state.posts[c.post_id]) : shown(state.moments[c.moment_id])) add(c.post_id || c.moment_id, c.post_id ? 'post' : 'moment', 'comment', c.person_id, c.created_at);
+  }
+  newsNow = out;
+  queueMicrotask(() => { newsNow = null; }); // one drawing of the screen asks many times
+  return out;
+}
+export const newsOn = (target) => allNews().get(target) || null;
+/** You looked at these (ids, or 'q:<day>'). True if any of them stood out until now. */
+export function markSeen(targets) {
+  if (document.visibilityState !== 'visible') return false;
+  const news = targets.map((t) => [t, newsOn(t)]).filter(([, n]) => n);
+  if (!news.length) return false;
+  setSeen(news.map(([t, n]) => [t, n.at]));
+  return true;
+}
+/** Leaves something standing out, to come back to. */
+export const keepAsNew = (target) => setSeen([[target, 0]]);
+function setSeen(list) {
+  for (const [t, at] of list) { state.seen[t] = at; state.seenOut[t] = at; }
+  newsNow = null;
+  persist();
+  sendSeen();
+}
+/** Sends what was seen. Not through the outbox: it isn't something being saved, and can wait for the next time. */
+let sendingSeen = false;
+async function sendSeen() {
+  const space = state.spaceId, out = state.seenOut, items = Object.entries(out || {}).slice(0, 200).map(([target, at]) => ({ target, at }));
+  if (!items.length || !state.token || !state.online || sendingSeen) return;
+  sendingSeen = true;
+  let ok = false;
+  try {
+    await api('PUT', `/api/spaces/${space}/seen`, { items });
+    ok = true;
+  } catch (e) { ok = e.status >= 400 && e.status < 500 && e.status !== 429; } finally { sendingSeen = false; }
+  if (!ok) return;
+  for (const i of items) if (out[i.target] === i.at) delete out[i.target];
+  if (space === state.spaceId) persist();
+  sendSeen();
+}
+/** Whether seen things are left out of a list ('wall' or 'home'), on this device. */
+export const hidesSeen = (list) => localStorage.getItem(`heartmap-hide-seen:${list}`) === '1';
+export function setHidesSeen(list, on) { if (on) localStorage.setItem(`heartmap-hide-seen:${list}`, '1'); else localStorage.removeItem(`heartmap-hide-seen:${list}`); }
+
+// ---------- the bell: notifications, read in the app ----------
+
+let bellTimer = null;
+export async function fetchBell() {
+  clearTimeout(bellTimer); bellTimer = null;
+  const token = state.token;
+  if (!token) return;
+  try {
+    const r = await api('GET', '/api/bell');
+    if (token !== state.token) return;
+    state.bell = { ...r, at: Math.max(r.at || 0, state.bell?.at || 0) };
+    persist();
+    emit('bell');
+  } catch { /* next time */ }
+}
+const bellSoon = () => { bellTimer ??= setTimeout(fetchBell, 1500); };
+/** The last 30 days' notifications, newest first, from the spaces this device opens. */
+export const bellList = () => (state.bell?.list || []).filter((n) => !n.space_id || state.spaces.some((s) => s.id === n.space_id));
+/** The list as it last came from the server, or null before the first time. */
+export const bell = () => state.bell;
+export const bellAt = () => state.bell?.at || 0;
+/** Something came that you haven't seen in the list (a muted space doesn't count). */
+export const bellNews = () => bellList().some((n) => !n.quiet && n.created_at > bellAt());
+export function markBellSeen() {
+  const at = bellList()[0]?.created_at || 0;
+  if (at <= bellAt() || document.visibilityState !== 'visible') return;
+  state.bell.at = at;
+  persist();
+  api('PUT', '/api/bell', { at }).catch(() => {});
+}
 
 export const allPhotos = () => Object.values(state.photos).filter(photoShown);
 
@@ -198,7 +298,7 @@ export async function init() {
   state.loaded = true;
   addEventListener('online', () => { state.online = true; emit('net'); flush(); sync(); });
   addEventListener('offline', () => { state.online = false; emit('net'); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); if (many()) refreshSpaces(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.spaceId) { sync(); connectLive(); fetchTaps(); fetchBell(); if (many()) refreshSpaces(); } });
 }
 
 /**
@@ -280,7 +380,7 @@ export async function nameSpace(name, nick) {
 
 // When each space was last on screen, by the server's clock: something newer in it is news.
 const seenKey = (id) => `heartmap-seen:${id}`;
-function markSeen(id = state.spaceId) {
+function markOpened(id = state.spaceId) {
   const s = state.spaces.find((x) => x.id === id);
   if (s?.news_at && document.visibilityState === 'visible') localStorage.setItem(seenKey(id), String(s.news_at));
 }
@@ -311,7 +411,7 @@ function takeMe(r) {
   const gone = state.spaces.filter((s) => !r.spaces.some((x) => x.id === s.id));
   state.spaces = r.spaces;
   for (const s of gone) if (s.id !== state.spaceId) forgetSpace(s.id);
-  markSeen();
+  markOpened();
   bringPicture().catch(() => {});
 }
 /** Looks again at which spaces there are and which have news, without touching the one on screen. */
@@ -345,7 +445,7 @@ export async function switchSpace(id) {
   Object.assign(state, blank(), fromSaved(saved), { spaceId: id, meId: s.me, hasKey: !!key });
   state.space ??= { id, name: s.name, e2e: s.e2e };
   syncing = null; syncAgain = false; startOver = false;
-  markSeen();
+  markOpened();
   persist();
   emit('switched');
   emit('change');
@@ -459,18 +559,18 @@ export function sync() {
       const pendingIds = new Set(outbox.map((o) => o.id));
       // A new photo order not sent yet stays on screen over what the server still has.
       const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
-      let r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=${state.rev}`);
+      let r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=${state.rev}&seen=${state.seenNow || 0}`);
       if (left()) return;
       // What this person may see changed (someone became a parent, or stopped being one): fetch it all again.
       if (state.rev && (r.view || '') !== (state.view || '')) {
         state.rev = 0;
-        r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0`);
+        r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0&seen=0`);
         if (left()) return;
       }
       const key = await keyFor(r, space);
       if (left()) return;
       // The key just arrived: what came before it was kept locked, so start over.
-      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0`); }
+      if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0&seen=0`); }
       const locked = await openIncoming(r, key);
       const keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
       if (left()) return;
@@ -503,10 +603,16 @@ export function sync() {
       for (const c of r.post_comments || []) if (!pendingIds.has(c.id)) state.comments[c.id] = c;
       for (const x of r.reactions || []) { const id = `${x.target}:${x.person}`; if (!pendingIds.has(id)) state.reactions[id] = x; }
       state.hides = r.hides || []; state.reports = r.reports || []; state.links = r.links || []; state.postLinks = [...(r.post_links || []), ...outbox.filter((o) => o.type === 'post' && o.body.from?.space === space).map(postLink)]; state.quiet = !!r.quiet;
+      if (r.seen) {
+        state.seenFrom = r.seen.from; state.seenNow = r.seen.now;
+        for (const x of r.seen.rows) if (!(x.target in state.seenOut)) state.seen[x.target] = x.at && Math.max(x.at, state.seen[x.target] || 0);
+      }
+      newsNow = null;
       state.rev = r.rev;
       persist();
       emit('change');
       convertSoon();
+      sendSeen();
     } catch (e) {
       if (e.status === 403) { const name = spaceName(space); await dropSpace(space); emit('removed', name); }
     } finally {
@@ -1022,10 +1128,12 @@ function connectOne(id) {
     c.backoff = 1000;
     clearInterval(c.ping); c.ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25e3);
     if (here()) { sync(); fetchTaps(); } else newsSoon();
+    bellSoon();
   };
   ws.onmessage = (e) => {
     if (e.data === 'pong') return;
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === 'changed' || msg.type === 'tap') bellSoon();
     if (msg.type === 'changed') { if (!here()) newsSoon(); else { if (msg.rev > state.rev) sync(); if (many()) newsSoon(); } }
     if (msg.type === 'tap') { if (here()) sawTap(id, msg.at); else newsSoon(); emit('tap', { ...msg, space: id }); }
   };
@@ -1090,6 +1198,7 @@ async function forgetAll() {
   for (const id of new Set([state.spaceId, ...state.spaces.map((s) => s.id), ...saved.map((s) => s.id)])) if (id) await forgetSpace(id);
   await tx('outbox', 'readwrite', (s) => s.clear()).catch(() => {});
   state.pending = 0;
+  state.bell = null;
 }
 /** Leaves the space on screen for good. Your moments and comments stay with the others; if nobody else joined it,
  *  it is erased. */

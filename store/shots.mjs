@@ -200,7 +200,7 @@ const others = ['Alex', 'Priya', 'Noor', 'Kai'];
 for (let i = 0; i < others.length; i++) await C.locator('input[name=other]').nth(i).fill(others[i]);
 await C.check('input[name=of_age]');
 await C.click('text=Start our story');
-await C.waitForSelector('[data-tab=us]');
+await C.waitForSelector('#tabs:not([hidden])');
 for (const size of ['iphone']) {
   await C.setViewportSize(SIZES[size]);
   await C.goto(`${BASE}/app#/us`); await settle(C);

@@ -22,6 +22,7 @@ const shot = (p, name, full = false) => p.screenshot({ path: `${OUT}/${name}.png
 const store = (p, fn, arg) => p.evaluate(async ([src, a]) => { const S = await import('/js/store.js'); return (0, eval)(src)(S, a); }, [fn.toString(), arg]);
 const until = async (p, fn, arg) => { for (const end = Date.now() + 10000; ;) { if (await store(p, fn, arg)) return; if (Date.now() > end) throw new Error(`Timed out: ${fn}`); await p.waitForTimeout(100); } };
 const tab = (p, t) => p.evaluate((x) => { location.hash = `#/${x}`; }, t);
+const write = async (p) => { await tab(p, 'wall'); await p.waitForSelector('#sheet', { state: 'hidden' }); await p.click('a[href="#/write"]'); await p.waitForSelector('#sheet .composer'); };
 const pics = readdirSync(new URL('../public/welcome/', import.meta.url)).filter((f) => f.endsWith('.webp')).slice(0, 3)
   .map((f) => ({ name: f, mimeType: 'image/webp', buffer: readFileSync(new URL(`../public/welcome/${f}`, import.meta.url)) }));
 const [Y, M] = [await page('Yael'), await page('Mum')];
@@ -47,7 +48,8 @@ await store(Y, (S, d) => S.saveMoment({ kind: 'date', title: 'First snow at the 
 
 // Question of the day.
 await Y.click('#tabs [data-tab="wall"]');
-const q = await Y.textContent('.question h3');
+const q = await Y.textContent('.question b');
+await Y.click('a.question');
 await Y.fill('[data-form="answer"] textarea', 'Grandma falling asleep in the soup');
 await Y.click('[data-form="answer"] button');
 await Y.waitForSelector('text=You’re the first');
@@ -55,34 +57,43 @@ await until(M, (S) => S.posts().length === 1);
 ok(await M.locator('#tabs [data-tab="wall"].news').count() === 1, 'a dot on the Wall tab says something is new');
 await tab(M, 'wall');
 await M.waitForSelector('text=Yael answered. Add yours to see it.');
-ok(await M.textContent('.question h3') === q && !(await M.locator('#app').innerText()).includes('soup'), 'the same question for both, and the answer stays covered');
+await M.click('a.question');
+await M.waitForSelector('#sheet >> text=Yael answered. Add yours to see it.');
+ok(await M.textContent('#sheet .question h2') === q && !(await M.locator('body').innerText()).includes('soup'), 'the same question for both, and the answer stays covered');
 await shot(M, 'w1-question', true);
 await M.fill('[data-form="answer"] textarea', 'The dog stealing a whole pizza');
 await M.click('[data-form="answer"] button');
 await M.waitForSelector('text=Grandma falling asleep');
 ok(true, 'answering uncovers the others');
+await M.click('#sheet [data-act="back"]');
+await M.waitForSelector('a.question:has-text("You answered")');
 ok(await M.locator('.otd:has-text("3 years ago"):has-text("First snow at the cabin")').count() === 1, 'on this day comes back on the wall');
 
 // A post with photos; reactions; comments.
+await write(Y);
 await Y.fill('[data-form="post"] textarea', 'Snow day! School is closed and nobody is getting out of pajamas.');
 await Y.setInputFiles('[data-act="wall-files"]', pics);
 await Y.waitForSelector('.composer .ph >> nth=2');
 ok(await Y.inputValue('[data-form="post"] textarea') !== '', 'picking photos keeps the words');
 await Y.click('[data-form="post"] button.primary');
+await Y.waitForSelector('.wrow.read:has-text("Snow day!")');
 await until(M, (S) => S.posts().some((p) => p.kind === 'post' && S.photosOfPost(p.id).filter((x) => !x.pending).length === 3));
 const post = await store(M, (S) => S.posts().find((p) => p.kind === 'post').id);
 const card = `[data-post="${post}"]`;
-await M.click(`${card} [data-act="react-open"]`);
-await M.waitForSelector(`${card} .react-pick`);
-await shot(M, 'w2-pick');
-await M.click(`${card} .react-pick [data-e="🥹"]`);
-await Y.waitForSelector(`${card} .react:has-text("Mum")`);
-await M.click(`${card} .acts a`);
+await M.waitForSelector(`${card}.new:not(.read)`);
+await shot(M, 'w2-new');
+ok(await M.locator('.caught-up').textContent() === 'That’s everything', 'a new post stands out, and the wall doesn’t claim you’re caught up');
+await M.click(card);
+await M.click('#sheet [data-act="react-open"]');
+await M.click('#sheet .react-pick [data-e="🥹"]');
+await until(Y, (S, p) => S.reactionsOn(p).length === 1, post);
+ok(await store(Y, (S, p) => !S.newsOn(p), post), 'a reaction alone doesn’t make a post new');
 await M.fill('#sheet [data-form="comment"] textarea', 'Send more pictures');
 await M.click('#sheet [data-form="comment"] button');
-await Y.waitForSelector(`${card} >> text=1 comment`);
-await Y.waitForFunction((s) => [...document.querySelectorAll(`${s} .post-ph img`)].every((i) => i.naturalWidth > 0), card);
-await shot(Y, 'w3-feed', true);
+await Y.waitForSelector(`${card}.new.read:has-text("New comment from Mum")`);
+await Y.waitForFunction((s) => [...document.querySelectorAll(`${s} .im img`)].every((i) => i.naturalWidth > 0), card);
+await shot(Y, 'w3-list', true);
+ok(await store(M, (S, p) => !S.newsOn(p), post), 'opening it settles it for whoever read it');
 await M.waitForSelector('#sheet .comment:has-text("Send more pictures")');
 await shot(M, 'w4-post', true);
 ok(await M.inputValue('#sheet [data-form="comment"] textarea') === '', 'a sent comment leaves the box empty');
@@ -105,18 +116,95 @@ ok(true, 'moments take reactions too');
 
 // Offline: a post and a reaction wait, and arrive.
 await tab(Y, 'wall');
+await write(Y);
 await Y.context().setOffline(true);
 await Y.fill('[data-form="post"] textarea', 'Written in the tunnel');
 await Y.click('[data-form="post"] button.primary');
-await Y.waitForSelector('.post:has-text("tunnel"):has-text("sending")');
+await Y.waitForSelector('.wrow:has-text("tunnel"):has-text("sending")');
 await store(Y, (S, p) => S.react('post', p, '👏'), post);
 await Y.context().setOffline(false);
 await store(Y, (S) => S.flush());
 await until(M, (S, p) => S.posts().some((x) => x.body === 'Written in the tunnel') && S.reactionsOn(p).length === 2, post);
 ok(true, 'offline posts and reactions arrive later');
 
+// New and seen: in order, on another device, left as new, hidden, on Home and Calendar.
+const post2 = async (p, body) => { await store(p, (S, b) => S.savePost({ body: b }), body); };
+await tab(M, 'wall');
+await store(M, (S) => S.markSeen([...S.allNews().keys()]));
+for (const t of ['First new one', 'Second new one', 'Third new one']) { await post2(Y, t); await until(M, (S, b) => S.posts().some((p) => p.body === b), t); }
+await M.waitForSelector('.wrow.new >> nth=2');
+await shot(M, 'w8-new-and-seen', true);
+await M.click('[data-act="wall-hide-seen"]');
+ok(await M.locator('.wrow').count() === 3 && await M.locator('.caught-up').textContent() === 'That’s everything new', 'the eye leaves only what’s new');
+await shot(M, 'w9-hidden');
+await M.click('.wrow:has-text("Third new one")');
+await M.click('[data-act="wall-next"]');
+await M.waitForSelector('#sheet >> text=Second new one');
+await shot(M, 'w10-next');
+await M.click('[data-act="wall-keep"]');
+await M.waitForSelector('#sheet', { state: 'hidden' });
+ok((await M.locator('.wrow .tx').allTextContents()).join() === 'Second new one,First new one', 'Next goes on to the next one, Back to the list, and one can be kept as new');
+const { body: code2 } = { body: await store(M, async (S) => (await S.api('POST', '/api/link')).code) };
+const M2 = await page('Mum’s laptop');
+await M2.goto(`${BASE}/app`);
+await M2.evaluate(async (c) => { const S = await import('/js/store.js'); await S.claimLink(c); location.hash = '#/wall'; }, code2);
+await M2.reload();
+await M2.waitForSelector('.wrow >> nth=3');
+ok((await M2.locator('.wrow.new .tx').allTextContents()).join() === 'Second new one,First new one', 'what was opened on the phone is seen on the laptop too');
+await M2.click('.wrow:has-text("First new one")');
+await M2.waitForSelector('#sheet .nextbar');
+await M2.waitForTimeout(600);
+await store(M, (S) => S.sync());
+await M.waitForFunction(() => document.querySelectorAll('.wrow').length === 1);
+ok(!(await store(Y, async (S) => JSON.stringify(await S.api('GET', `/api/spaces/${S.state.spaceId}/sync?since=0&seen=0`)))).includes('"at":0'), 'and nobody else is told');
+await M.click('[data-act="wall-hide-seen"] >> nth=0');
+const old = await store(Y, (S) => S.saveMoment({ kind: 'trip', title: 'That week in Oaxaca', starts_at: '2019-03-02', with: S.people().map((p) => p.id) }));
+await store(Y, (S, d) => S.saveMoment({ kind: 'date', title: 'Pancakes for dinner', starts_at: d, with: S.people().map((p) => p.id) }), day);
+await until(M, (S) => S.moments().some((m) => m.title.startsWith('Pancakes')));
+await tab(M, 'home');
+await M.waitForSelector('.item.new:has-text("Oaxaca"):has-text("New")');
+await shot(M, 'w11-home', true);
+await M.click('[data-act="home-hide-seen"]');
+ok(await M.locator('.item.read').count() === 0 && await M.locator('.item.new').count() >= 2, 'Home can leave out what’s been seen too');
+await M.click('[data-act="home-hide-seen"]');
+await tab(M, 'calendar');
+await M.waitForSelector('.cal .fresh');
+await shot(M, 'w12-calendar', true);
+await store(M, (S, i) => { location.hash = `#/moment/${S.moments().find((m) => m.title.startsWith('Pancakes')).id}`; }, old);
+await M.waitForSelector('#sheet >> text=Pancakes');
+await tab(M, 'calendar');
+await M.waitForSelector('#sheet', { state: 'hidden' });
+ok(await M.locator('.cal .fresh').count() === 0, 'a day with something new has a ring until it’s opened');
+
+// The bell, and Us behind your picture.
+await store(M, async (S, p) => { await S.saveComment(null, 'Look at the bell', undefined, p); }, post);
+await Y.waitForSelector('#tabs [data-tab="bell"].news');
+await Y.click('#tabs [data-tab="bell"]');
+await Y.waitForSelector('.bell-row.new:has-text("Mum commented on your post")');
+await shot(Y, 'w13-bell', true);
+ok(await Y.locator('#tabs [data-tab="bell"].news').count() === 0, 'opening the notifications takes the dot away');
+await Y.click('.bell-row:has-text("Look at the bell")');
+await Y.waitForSelector('#sheet .comment:has-text("Look at the bell")');
+ok(true, 'and one leads to what it’s about');
+await Y.click('#sheet [data-act="back"]');
+await Y.waitForSelector('.bell-row');
+await tab(Y, 'wall');
+await Y.waitForSelector('.bell-row', { state: 'detached' });
+await tab(Y, 'bell');
+await Y.waitForSelector('.bell-row');
+ok(await Y.locator('.bell-row.new').count() === 0, 'the next time they’re all seen');
+ok(await Y.locator('#tabs a').count() === 6 && await Y.locator('#tabs [data-tab="us"]').count() === 0, 'Us has left the bar');
+await Y.click('a.me');
+await Y.waitForSelector('text=Your devices');
+await shot(Y, 'w14-us');
+await Y.click('.top [data-act="back"]');
+await Y.waitForSelector('.bell-row');
+ok(true, 'it opens from your picture, and Back leaves it');
+await M2.context().close();
+
 // Report, decide, hide, mute, blocked words, presenting.
 await tab(M, 'wall');
+await write(M);
 await M.fill('[data-form="post"] textarea', 'kill yourself');
 await M.click('[data-form="post"] button.primary');
 await M.waitForSelector('text=aren’t allowed here');
@@ -128,7 +216,9 @@ await store(M, async (S) => { const c = S.posts().find((p) => p.body === 'Writte
 ok(!(await store(M, (S) => S.posts().some((p) => p.body === 'Written in the tunnel'))), 'a reported post is gone for whoever reported it');
 await tab(Y, `post/${yogurt}`);
 await Y.click('#sheet [data-act="hide-person"]');
-await Y.waitForFunction(() => location.hash === '#/wall');
+await Y.waitForFunction(() => location.hash === '#/bell' && document.querySelector('#sheet').hidden);
+ok(true, 'hiding someone from their post leads back to where it was opened');
+await tab(Y, 'wall');
 ok(!(await Y.locator('#app').innerText()).includes('yogurt'), 'hiding someone takes their posts away');
 await store(Y, async (S) => S.hidePerson(S.others()[0].id, false));
 await Y.waitForSelector('text=yogurt');
@@ -153,6 +243,7 @@ const asked = await store(M, (S) => S.askForKey());
 await store(Y, async (S) => { await S.sync(); await S.answerKeyRequest(S.keyRequests()[0].id, true); });
 await store(M, (S) => S.sync());
 await M.waitForSelector('text=yogurt');
+await write(M);
 await M.fill('[data-form="post"] textarea', 'A secret just for us');
 await M.setInputFiles('[data-act="wall-files"]', pics[0]);
 await M.waitForSelector('.composer .ph');
@@ -161,7 +252,7 @@ await until(Y, (S) => S.posts().some((p) => p.body === 'A secret just for us' &&
 const raw = await store(Y, async (S) => { const r = await S.api('GET', `/api/spaces/${S.state.spaceId}/sync?since=0`); return { posts: r.posts.map((p) => p.body), comments: r.post_comments.map((c) => c.body), photos: r.post_photos.map((p) => p.e2e) }; });
 ok(raw.posts.every((b) => b.startsWith('e2e1:')) && raw.comments.every((b) => b.startsWith('e2e1:')) && raw.photos.every(Boolean), 'the server holds only locked posts, comments and photos');
 ok(asked.check && (await store(Y, async (S) => (await S.exportFile()).wall.map((p) => p.text))).includes('A secret just for us'), 'the export opens the wall');
-await Y.waitForFunction(() => [...document.querySelectorAll('.post-ph img')].every((i) => i.naturalWidth > 0));
+await Y.waitForFunction(() => [...document.querySelectorAll('.wrow .im img')].every((i) => i.naturalWidth > 0));
 await store(Y, (S) => S.posts().length);
 
 // Dark theme, and a phone that skipped the wall in an older version.

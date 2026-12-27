@@ -135,8 +135,8 @@ await A.waitForSelector('.quick');
 await A.waitForTimeout(1200);
 ok(await A.locator('.missed').count() === 0, 'and is gone once seen');
 
-for (const tab of ['calendar', 'gallery', 'map', 'us']) {
-  await B.click(`a[data-tab=${tab}]`);
+for (const tab of ['calendar', 'map', 'gallery', 'us']) {
+  await B.click(tab === 'us' ? 'a.me' : `a[data-tab=${tab}]`);
   await B.waitForTimeout(tab === 'map' ? 2500 : 600);
   await shot(B, `08-${tab}`);
 }
@@ -171,11 +171,11 @@ await A.dispatchEvent('input[name=day]', 'change');
 ok((await A.getAttribute('textarea[name=note]', 'placeholder')) === 'Anything to remember for the day?', 'future entries ask about the plan');
 await A.goto(`${BASE}/app#/home`);
 // Night theme
-await A.click('a[data-tab=us]');
+await A.goto(`${BASE}/app#/us`);
 await A.click('[data-act="theme"][data-t="night"]');
 await A.click('a[data-tab=home]');
 await shot(A, '11-night');
-await A.click('a[data-tab=us]');
+await A.goto(`${BASE}/app#/us`);
 await A.click('[data-act="theme"][data-t="blush"]');
 
 // Quick send from B: A sees what was sent
@@ -237,7 +237,7 @@ await shot(A, '13-search');
 const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
 const example = /```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1];
 writeFileSync('/tmp/hm-import.json', example);
-await A.click('a[data-tab=us]');
+await A.goto(`${BASE}/app#/us`);
 await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.json');
 await A.waitForSelector('text=would be added');
 await shot(A, '09-import-preview');
@@ -259,7 +259,7 @@ await A.waitForTimeout(300);
 with zipfile.ZipFile('/tmp/hm-import.zip','w',zipfile.ZIP_DEFLATED) as z:
     z.writestr('export/heartmap.json', sys.argv[1]); z.write(sys.argv[2], 'export/photos/IMG_0001.png')`, json, new URL('../public/icon-512.png', import.meta.url).pathname]);
 }
-await A.click('a[data-tab=us]');
+await A.goto(`${BASE}/app#/us`);
 await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.zip');
 await A.waitForSelector('text=1 photo to add from your files');
 await A.click('[data-act="confirm-import"]');
@@ -268,7 +268,7 @@ ok(true, 'zip import added its moments and the photo inside it');
 
 // Replay 2023 from the Gallery: intro, the moments in order, and a picture to share
 await A.click('a[data-tab=gallery]');
-await A.waitForSelector('header a:has-text("Replay")');
+await A.waitForSelector('.sub-top a:has-text("Replay")');
 ok(true, 'gallery offers a replay');
 await A.goto(`${BASE}/app#/replay/2023`);
 await A.waitForSelector('.replay-card.intro:has-text("Our 2023")');

@@ -12,7 +12,8 @@ import { readZip } from './unzip.js';
 import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
-import { useWall, viewWall, viewPost, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
+import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
+import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import { useJournal, journalForm, journalPage, journalAct, journalTitle, setKind, pickUpDraft, dropDraft, flushDraft, fit, written as writtenEntry, listen as listenJournal } from './journal.js';
 import { pickPicture, pictureButtons, pictureAct } from './picture.js';
@@ -43,7 +44,7 @@ function applyTheme(t) {
   keepLook(t);
 }
 applyTheme(lastLook());
-const TABS = { home: 'Home', wall: 'Wall', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', us: 'Us' };
+const TABS = { home: 'Home', wall: 'Wall', calendar: 'Calendar', map: 'Map', gallery: 'Gallery', bell: 'Alerts', us: 'Us' };
 for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
 
 let tab = 'home';
@@ -59,6 +60,8 @@ function parse() {
 /** How far down each tab was left, so coming back to one finds the same place. */
 let places = {};
 history.scrollRestoration = 'manual';
+/** Goes somewhere in place of what's open now, so Back doesn't come back to it. */
+const land = (hash) => { history.replaceState(null, '', hash); route(); };
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route(); };
 
 async function route() {
@@ -81,16 +84,20 @@ async function route() {
     return startReplay(year, () => (history.length > 1 ? history.back() : go(`#/${tab}`)));
   }
   stopReplay();
-  if (r.name === 'moment' || r.name === 'log' || r.name === 'person' || r.name === 'post') {
-    if (r.name === 'post' && !app.querySelector('.page, .mapwrap')) tab = 'wall';
+  if (['moment', 'log', 'person', 'post', 'question', 'write'].includes(r.name)) {
+    if (['post', 'question', 'write'].includes(r.name) && !app.querySelector('.page, .mapwrap')) tab = 'wall';
     if (!app.querySelector('.page, .mapwrap')) renderTab();
     // The app looks again once it has heard from the server: what's being typed by then stays.
     if (r.name === 'log' && sheetRoute?.name === 'log' && (sheetRoute.arg || '') === (r.arg || '') && ui.form && $('form[data-form="moment"]', sheet)) return;
+    const same = sheetRoute?.name === r.name && sheetRoute.arg === r.arg;
     sheetRoute = r;
-    return renderSheet();
+    renderSheet();
+    if (!same) sheet.scrollTop = 0;
+    return;
   }
   closeSheet();
   if (tab === 'wall' && r.name !== 'wall') leaveWall();
+  if (tab === 'bell' && r.name !== 'bell') leaveBell();
   const last = tab, y = Math.max(0, scrollY);
   tab = TABS[r.name] || r.name === 'search' ? r.name : 'home';
   renderTab();
@@ -137,32 +144,35 @@ function resetScreens() {
   Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
   resetWall();
   importData = null; importPhotos = new Map(); places = {};
-  if (/^#\/(moment|post|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
+  if (/^#\/(moment|post|question|write|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
   app.innerHTML = '';
   scrollTo(0, 0);
 }
 
-/** The Wall tab is there once there's someone to share with; a dot says something new is on it. */
+/** The Wall tab is there once there's someone to share with; a dot says something new is on it, or among the notifications. */
 function updateTabs() {
   const a = $('[data-tab="wall"]', tabs), news = !S.presenting() && S.wallNews() && tab !== 'wall';
   a.hidden = solo() || S.presenting();
   a.classList.toggle('news', news);
   a.setAttribute('aria-label', news ? 'Wall, something new' : 'Wall');
+  const b = $('[data-tab="bell"]', tabs), rang = !S.presenting() && S.bellNews() && tab !== 'bell';
+  b.classList.toggle('news', rang);
+  b.setAttribute('aria-label', rang ? 'Notifications, something new' : 'Notifications');
 }
 function renderTab() {
   updateTabs();
   $$('a', tabs).forEach((a) => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (tab !== 'map') hideMap();
-  const views = { home: viewHome, wall: viewWall, calendar: viewCalendar, map: viewMap, gallery: viewGallery, us: viewUs, search: viewSearch };
+  const views = { home: viewHome, wall: viewWall, calendar: viewCalendar, map: viewMap, gallery: viewGallery, bell: viewBell, us: viewUs, search: viewSearch };
   if (tab === 'map' && app.querySelector('.mapwrap')) return showMap(app, mapOpts());
   app.innerHTML = views[tab]();
   if (tab === 'map') showMap(app, mapOpts());
-  if (tab !== 'map' && tab !== 'us' && tab !== 'search' && tab !== 'wall') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
+  if (tab !== 'map' && tab !== 'us' && tab !== 'search' && tab !== 'wall' && tab !== 'bell') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
   if (S.presenting()) app.insertAdjacentHTML('afterbegin', `<div class="presenting" role="status">${icon('eye', 16)} Presenting<button class="btn quiet" data-act="present-exit">Stop</button></div>`);
-  if (tab !== 'map' && tab !== 'search') $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
+  if (!['map', 'search', 'bell'].includes(tab)) $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
   if (tab === 'us') showAppleCard();
   hydratePhotos(app);
-  document.title = `${TABS[tab] || 'Search'} · Heartmap`;
+  document.title = `${tab === 'bell' ? 'Notifications' : TABS[tab] || 'Search'} · Heartmap`;
 }
 
 function renderSheet() {
@@ -171,13 +181,19 @@ function renderSheet() {
   if (r.name === 'moment') {
     const m = S.state.moments[r.arg];
     if (!S.isShown(m)) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    S.markSeen([m.id]);
     sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
   } else if (r.name === 'post') {
     const p = S.state.posts[r.arg];
     if (!S.isPostShown(p) || !S.canRead()) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    opened('post', p.id);
     const draft = $('form[data-form="comment"] textarea', sheet)?.value;
     sheet.innerHTML = `<div class="inner">${viewPost(p)}</div>`;
     if (draft) { const t = $('form[data-form="comment"] textarea', sheet); if (t) t.value = draft; }
+  } else if (r.name === 'question' || r.name === 'write') {
+    if (!S.hasCompany() || !S.canRead() || S.presenting() || (r.name === 'question' && !isQuestion(r.arg))) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    if (r.name === 'question') opened('question', r.arg);
+    sheet.innerHTML = `<div class="inner">${r.name === 'write' ? viewWrite() : viewQuestion(r.arg)}</div>`;
   } else if (r.name === 'person') {
     const p = S.state.people[r.arg];
     if (!p || p.deleted || p.gone) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
@@ -202,14 +218,16 @@ function renderSheet() {
   document.body.style.overflow = 'hidden';
   hydratePhotos(sheet);
   if (r.name === 'log' && !r.arg && ui.form.kind !== 'journal') $('#f-title', sheet)?.focus({ preventScroll: true });
+  updateTabs();
 }
 function closeSheet() {
   if (sheet.hidden) return;
   flushDraft();
+  closed();
   sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null; ui.editNote = null;
   document.body.style.overflow = '';
 }
-const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
+const back = () => (history.length > 1 ? history.back() : go(`#/${tab === 'us' ? 'home' : tab}`));
 
 // Swipe left to right on an open moment to close it, the way iPhone apps go back. The sheet follows the finger;
 // a short or mostly vertical drag springs back. Text fields and sideways-scrolling strips keep their own swipes.
@@ -217,7 +235,7 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
   let x0 = 0, y0 = 0, dx = 0, on = false, dragging = false;
   const sideways = (el) => { for (let e = el; e && e !== sheet; e = e.parentElement) if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true; return false; };
   sheet.addEventListener('touchstart', (e) => {
-    on = ['moment', 'person', 'post'].includes(sheetRoute?.name) && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
+    on = ['moment', 'person', 'post', 'question'].includes(sheetRoute?.name) && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
     if (!on) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false;
   }, { passive: true });
@@ -272,6 +290,7 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab}`));
 S.on((type, data) => {
   if (type === 'switched') { resetScreens(); return route(); }
   if (type === 'spaces') return updatePill();
+  if (type === 'bell') { updateTabs(); if (tab === 'bell' && !sheetRoute && app.querySelector('.page')) whenStill(redrawChanged); return; }
   if (type === 'forgot') return dropMissed(data);
   if (type === 'change') {
     if (!S.state.spaceId) return route();
@@ -289,7 +308,7 @@ S.on((type, data) => {
 function redrawChanged() {
   if (!S.state.spaceId) return;
   const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
-  const viewing = ['moment', 'person', 'post'].includes(sheetRoute?.name);
+  const viewing = ['moment', 'person', 'post', 'question', 'write'].includes(sheetRoute?.name);
   if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
   if (!sheetRoute || viewing) {
     const y = scrollY;
@@ -319,26 +338,32 @@ const avatar = (p, cls = '') => {
 };
 /** Everyone's circles, up to `max`, then how many more. */
 const avatarRow = (list, max = 5) => { const n = list.length > max ? max - 1 : max; return `<span class="avatars">${list.slice(0, n).map((p) => avatar(p)).join('')}${list.length > max ? `<span class="avatar more" aria-label="and ${list.length - n} more">+${list.length - n}</span>` : ''}</span>`; };
+const US = 'You, your people and settings';
+/** Your picture, at the top of a tab: it leads to Us. */
+const mePic = () => (S.presenting() || !S.me() ? '' : `<a class="me" href="#/us" aria-label="${US}">${avatar(S.me(), 'mine')}</a>`);
 const nameOf = (id) => S.state.people[id]?.display_name || 'Someone';
 function withLine(m) {
   const others = (m.with || []).filter((id) => id !== S.state.meId).map(nameOf);
   return others.length ? `with ${others.map(esc).join(', ')}` : '';
 }
-/** One moment in a list. With thumb, a moment that has photos shows its first one where the kind's dot would be. */
-function momentRow(m, { showDate = true, thumb = false } = {}) {
-  const k = KINDS[m.kind];
+/** What's new about a moment, in a word or two. */
+const NEWS = { new: 'New', comment: 'New comment', photo: 'New photo' };
+/** One moment in a list, bold with a tag when it's new to you; with fade, the others step back. With thumb, a moment that has photos shows its first one where the kind's dot would be. */
+function momentRow(m, { showDate = true, thumb = false, fade = false } = {}) {
+  const k = KINDS[m.kind], n = S.newsOn(m.id);
   const photos = S.photosOf(m.id), ph = thumb ? 0 : photos.length;
-  return `<a class="item" href="#/moment/${esc(m.id)}">
+  return `<a class="item${n ? ' new' : fade ? ' read' : ''}" href="#/moment/${esc(m.id)}">
     ${thumb && photos.length ? `<span class="row-ph" aria-hidden="true">${photoImg(photos[0])}</span>` : `<span class="dot" style="background:${k.color}" aria-hidden="true"></span>`}
     <span class="grow"><span class="t">${esc(m.title)}</span>${m.mine ? `<span class="d">${icon('lock', 13)} Only you</span>` : m.parents ? `<span class="d">${icon('lock', 13)} Parents only</span>` : m.place_name ? `<span class="d">${esc(m.place_name)}</span>` : ''}</span>
-    ${m.sticker ? sticker(m.sticker, 20) : ''}${ph ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
+    ${n ? `<b class="tag">${NEWS[n.what]}</b>` : ''}${m.sticker && !n ? sticker(m.sticker, 20) : ''}${ph && !n ? `<span class="d">${icon('camera', 16)} ${ph}</span>` : ''}
     ${m.postponed ? '<span class="d">Postponed</span>' : showDate ? `<span class="d">${esc(fmtDay(dayOf(m)))}</span>` : ''}${m.pending ? `<span class="d" title="Saving">${icon('cloud', 16)}</span>` : ''}
   </a>`;
 }
 useWall({
-  avatar, avatarRow, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), byStart: (a, b) => byStart(a, b), go, openViewer,
+  avatar, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), ago: (ms) => ago(ms), byStart: (a, b) => byStart(a, b), go, land, back, openViewer, mePic: () => mePic(),
   redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
 });
+useBell({ ago: (ms) => ago(ms), mePic: () => mePic(), openSpace, go });
 useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: () => rerenderForm(false), restart: () => { const { forId } = ui.form; ui.form = newForm(forId ? S.state.moments[forId] : null); if (!forId) setKind(ui.form, 'journal'); ui.form.kindTouched = true; rerenderForm(false); },
   placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });
 listenJournal(sheet);
@@ -422,7 +447,9 @@ function updateStatus() {
 function viewHome() {
   const ppl = S.people();
   const next = upcoming()[0];
-  const past = pastMoments();
+  const past = pastMoments(), hide = !solo() && S.hidesSeen('home');
+  // The latest ones, and anything new to you from further back (say, a trip from 2019 someone just logged).
+  const recent = past.filter((m, i) => S.newsOn(m.id) || (i < 6 && !hide)).slice(0, 12);
   const t = today();
   const sameDay = past.filter((m) => dayOf(m).slice(5) === t.slice(5) && dayOf(m) < t);
   const otd = sameDay[0];
@@ -468,13 +495,13 @@ function viewHome() {
     .map((r) => voteCard(r)).join('');
   return `<section class="page">
     <header class="top"><h1 class="wordmark">heartmap</h1><span id="status" class="status"></span>
-      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${writers().length > 1 ? writerButton() : avatarRow(ppl)}</header>
+      <a class="icon-btn" href="#/search" aria-label="Search moments">${icon('search', 20)}</a>${writers().length > 1 ? writerButton() : `<a class="me" href="#/us" aria-label="${US}">${avatarRow(ppl)}</a>`}</header>
     ${pendingCard()}${S.requests().map(requestCard).join('')}${missedCard()}${pushCard()}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${birthdayCard()}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${!S.others().length ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
     <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
-    <div class="card"><h3>Recent moments</h3>
-      ${past.length ? `<div class="list">${past.slice(0, 6).map((m) => momentRow(m)).join('')}</div>`
+    <div class="card"><div class="row"><h3 class="grow">Recent moments</h3>${past.length && !solo() ? `<button class="btn quiet hide-seen" data-act="home-hide-seen" aria-pressed="${hide}">${icon(hide ? 'eyeoff' : 'eye', 18)} ${hide ? 'Show seen' : 'Hide seen'}</button>` : ''}</div>
+      ${past.length ? recent.length ? `<div class="list">${recent.map((m) => momentRow(m, { fade: !solo() })).join('')}</div>` : '<p class="caught-up"><span>You’re all caught up</span></p>'
         : `<div class="empty"><p>Log your first date, trip or milestone and it shows up here, on the calendar and on your map.</p>
            <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div>`}
     </div>
@@ -512,7 +539,7 @@ function writerButton() {
 }
 function writerMenu() {
   return `<div class="writer-menu" role="menu" aria-label="Who's writing?"><p class="eyebrow">Who's writing?</p>${writers().map((p) =>
-    `<button role="menuitemradio" aria-checked="${p.id === S.actingId()}" data-act="as" data-id="${esc(p.id)}">${avatar(p)}<span class="grow">${esc(p.display_name)}</span>${p.id === S.state.meId ? '<small class="muted">you</small>' : ''}</button>`).join('')}</div>`;
+    `<button role="menuitemradio" aria-checked="${p.id === S.actingId()}" data-act="as" data-id="${esc(p.id)}">${avatar(p)}<span class="grow">${esc(p.display_name)}</span>${p.id === S.state.meId ? '<small class="muted">you</small>' : ''}</button>`).join('')}${ui.form ? '' : `<a class="btn quiet" href="#/us">${icon('us', 18)} People and settings</a>`}</div>`;
 }
 
 const TAP_ART = { miss: '💌', hug: '🤗', morning: '☀️', night: '🌙' };
@@ -638,8 +665,9 @@ function viewCalendar() {
     const kinds = [...new Set(list.map((x) => x.kind))].slice(0, 3);
     // A day with photos shows the first one behind the date.
     const cover = [...list].sort(byStart).map((x) => S.photosOf(x.id)[0]).find(Boolean);
-    cells.push(`<button data-act="day" data-day="${k}" data-moments="${list.map((x) => esc(x.id)).join(' ')}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''}" aria-pressed="${k === sel}"
-      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}${bdays.has(k) ? `, ${esc(bdays.get(k).map((p) => p.display_name).join(' and '))}'s birthday` : ''}">
+    const fresh = list.some((x) => dayOf(x) === k && S.newsOn(x.id));
+    cells.push(`<button data-act="day" data-day="${k}" data-moments="${list.map((x) => esc(x.id)).join(' ')}" class="${k === today() ? 'today' : ''} ${k === sel ? 'sel' : ''} ${cover ? 'ph' : ''} ${fresh ? 'fresh' : ''}" aria-pressed="${k === sel}"
+      aria-label="${esc(fmtDay(k, { year: true }))}${list.length ? `, ${plural(list.length, 'moment')}` : ''}${cover ? ', with photos' : ''}${fresh ? ', something new' : ''}${bdays.has(k) ? `, ${esc(bdays.get(k).map((p) => p.display_name).join(' and '))}'s birthday` : ''}">
       ${cover ? `<span class="cover" aria-hidden="true">${photoImg(cover)}</span>` : ''}<span>${d}</span><span class="dots">${bdays.has(k) ? '<b class="cake">🎂</b>' : ''}${kinds.map((x) => `<i style="background:${KINDS[x].color}"></i>`).join('')}</span></button>`);
   }
   const selAnniv = annivs.get(sel) || [];
@@ -723,7 +751,7 @@ function viewGallery() {
   const seg = `<div class="seg" role="group" aria-label="Show">${[['month', 'By month'], ['albums', 'Albums']].map(([k, l]) =>
     `<button data-act="gallery" data-g="${k}" aria-pressed="${ui.gallery === k}">${l}</button>`).join('')}</div>`;
   if (!photos.length) {
-    return `<section class="page"><header class="top"><h2>Gallery</h2></header>
+    return `<section class="page"><header class="top"><h2 class="grow">Gallery</h2>${mePic()}</header>
       <div class="card empty">${icon('gallery', 40)}<p>Photos you add to moments land here, sorted by month and gathered into albums.</p>
       <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div></section>`;
   }
@@ -760,11 +788,12 @@ function viewGallery() {
       <div class="selbar"><button class="btn dark grow" data-act="select-hide" ${n ? '' : 'disabled'}>${icon('eyeoff', 18)} Hide when presenting</button>
         <button class="btn ghost" data-act="select-show" ${n ? '' : 'disabled'}>${icon('eye', 18)} Show</button></div></section>`;
   }
-  // The count and Replay sit on their own line under the title: beside it they collided in wider theme fonts.
+  // The count, Present and Replay sit on their own line under the title: beside it they collided in wider theme fonts.
   return `<section class="page"><header class="top"><h2 class="grow">Gallery</h2>
     ${S.presenting() ? '' : `<button class="icon-btn" data-act="select-start" aria-label="Pick photos to hide when presenting">${icon('eyeoff', 20)}</button>
-    <button class="btn quiet" data-act="present" style="min-height:36px">${icon('eye', 18)} Present</button>`}</header>
+    ${mePic()}`}</header>
     <div class="row sub-top"><span class="small muted grow">${plural(photos.length, 'photo')}</span>
+    ${S.presenting() ? '' : `<button class="btn quiet" data-act="present" style="min-height:32px">${icon('eye', 16)} Present</button>`}
     ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:32px">${icon('map', 16)} Replay ${ry}</a>` : ''}</div>${seg}${body}</section>`;
 }
 function gridPhoto(p, m) {
@@ -1104,7 +1133,7 @@ const namesForm = () => `<form class="card" data-form="space-names">
 function viewUs() {
   const partner = S.partner(), helps = (p) => p.joined;
   return `<section class="page">
-    <header class="top"><h2>${esc(S.spaceName() || 'Us')}${S.nickOf() && !S.presenting() ? `<small class="in-space">${esc(S.state.space?.name)} to everyone else</small>` : ''}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
+    <header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button><h2 class="grow">${esc(S.spaceName() || 'Us')}${S.nickOf() && !S.presenting() ? `<small class="in-space">${esc(S.state.space?.name)} to everyone else</small>` : ''}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
     <div id="space-names"></div>
     <div class="card"><h3>People</h3>${peopleList()}
     <p class="small muted">Tap someone for their little things${S.others().length ? ' and your secret gift ideas' : ''}.</p>
@@ -2041,10 +2070,11 @@ document.addEventListener('click', async (e) => {
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
   if (journalAct(act, el, e)) return;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await bellAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
+    case 'home-hide-seen': { S.setHidesSeen('home', !S.hidesSeen('home')); const y = scrollY; renderTab(); scrollTo(0, y); $('[data-act="home-hide-seen"]')?.focus({ preventScroll: true }); break; }
     case 'tap': sendTap(el.dataset.say); break;
     case 'missed-ok': localStorage.setItem(MISSED, JSON.stringify(missedTaps().filter((t) => !missedHere(t)))); renderTab(); break;
     case 'push-later': localStorage.setItem(PUSH_ASKED, '1'); renderTab(); toast('You can turn them on any time in Us.'); break;

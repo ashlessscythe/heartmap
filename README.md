@@ -86,13 +86,20 @@ solo profiles can switch on later without a migration.
   (`moments.parents`), parents share gift ideas for a kid, and co-parents can't remove each other.
 - **The wall** (`#/wall`, `public/js/wall.js`; only with two or more people): posts with up to 6 photos, comments, one
   reaction each from a set of six, a question of the day (`questions.js`, picked from the day and the space, so every
-  phone agrees; others' answers show once yours is in), and On this day. A post can be saved as a moment. Made to end:
+  phone agrees; others' answers show once yours is in), and On this day. It's a list; each thing opens on its own (`#/post/<id>`,
+  `#/question/<day>`, `#/write`), with Next new post under it. A post can be saved as a moment. Made to end:
   no counts, no "seen by", no endless scroll, and each person can mute a space. Hide a person, report a post or comment
   (it goes to whoever runs the space, who keeps or removes it), and a small list of blocked words. In sync, wall photos
   and comments come as `post_photos` and `post_comments`, which older apps ignore. A post can go on **several walls**:
   picked under the post while writing, or later from the post by whoever wrote it. Each space gets its own row (same
   `posts.link`), photos, comments and reactions; edits go to the others if ticked, and deleting asks. Only the writer is
   told where else it is (`post_links` in sync), and someone in both spaces is notified once.
+- **New and seen**: what others added stands out until you open it, on the wall, Home and Calendar, and a new comment
+  brings it back; the eye button leaves seen things out (a choice per device). Kept per person in `seen` (`PUT
+  /api/spaces/<id>/seen`, `seen` in sync when asked for with `&seen=<last now>`), so it follows you across devices. Only you
+  are ever sent it, and it bumps no `rev`. `allNews` in `store.js` works out what's new.
+- **The bell** (`#/bell`, `public/js/bell.js`): the last 30 days' notifications (`GET /api/bell`; `PUT` says how far you've
+  read). Us isn't in the tab bar: it opens from your picture at the top of Home, Wall, Gallery and Notifications.
 - **Profile pictures** (`public/js/picture.js`): dragged and zoomed into a circle, then stored as a photo with a
   `person_id`, one per person and space. Only you set yours; for someone who doesn't use Heartmap, whoever added them does
   (`people.added_by`; for a kid the parents too; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they

@@ -54,10 +54,14 @@ ok(us > 200, `the page stayed where the flick took it (${us})`);
 await p.click('[data-tab="calendar"]');
 await p.waitForSelector('.cal');
 ok(await y() === 0, 'another tab opens at its top');
-await p.click('[data-tab="us"]');
+await p.evaluate(() => { location.hash = '#/us'; });
 await p.waitForFunction((n) => Math.abs(scrollY - n) < 3, us);
 ok(true, 'coming back finds the same place');
-await p.click('[data-tab="us"]');
+await p.click('[data-tab="calendar"]');
+await p.waitForSelector('.cal');
+await p.evaluate(() => scrollTo(0, 60));
+await p.waitForFunction(() => scrollY > 0);
+await p.click('[data-tab="calendar"]');
 await p.waitForFunction(() => scrollY === 0);
 ok(true, 'tapping the open tab goes back to the top');
 

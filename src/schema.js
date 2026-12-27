@@ -97,6 +97,13 @@ CREATE INDEX IF NOT EXISTS hides_space ON hides(space_id);
 CREATE TABLE IF NOT EXISTS reports (space_id TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, person_id TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (target, person_id));
 CREATE INDEX IF NOT EXISTS reports_space ON reports(space_id);
+-- What each person has looked at, so it stops standing out on all their devices. Only ever sent to that person. target: a
+-- post, a moment, or 'q:<day>' for a day's question. at: the newest thing on it they've seen; 0 keeps it as new.
+-- What isn't listed counts as seen up to people.seen_from.
+CREATE TABLE IF NOT EXISTS seen (person_id TEXT NOT NULL, target TEXT NOT NULL, space_id TEXT NOT NULL, at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (person_id, target));
+CREATE INDEX IF NOT EXISTS seen_space ON seen(space_id);
+CREATE INDEX IF NOT EXISTS seen_recent ON seen(person_id, updated_at);
 -- Who looks after a kid (a person with kid = 1). Rows stay when a kid or a parent goes: two people who share a kid
 -- keep seeing the moments either of them marked "Parents only".
 CREATE TABLE IF NOT EXISTS guardians (kid_id TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, at INTEGER NOT NULL,
@@ -223,4 +230,8 @@ export const MIGRATIONS = [
   // One post on several walls: like moments, each space keeps its own row, and rows with the same link are the same post.
   'ALTER TABLE posts ADD COLUMN link TEXT',
   'CREATE INDEX IF NOT EXISTS posts_link ON posts(link) WHERE link IS NOT NULL',
+  // When this person's app first kept track of what they've seen: everything from before counts as seen.
+  'ALTER TABLE people ADD COLUMN seen_from INTEGER',
+  // The newest notification this account has seen in the app's list of them.
+  'ALTER TABLE accounts ADD COLUMN bell_at INTEGER',
 ];
