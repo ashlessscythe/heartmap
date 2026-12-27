@@ -65,7 +65,7 @@ await store(A, (S) => S.flush());
 ok(true, 'moment, photo, comment and a gift idea logged in Standard');
 
 // Yael asks; Riley agrees on Home; Yael sets it up and gets the recovery key.
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/private`);
 await A.click('[data-act="privacy-ask"]');
 await A.waitForSelector('text=You asked to make this space private');
 await shot(A, 'p1-asked');
@@ -139,7 +139,7 @@ await C.fill('form[data-form="recovery"] input', recovery.toLowerCase());
 await C.click('form[data-form="recovery"] button');
 const unlocked = await C.waitForFunction(async (id) => (await import('/js/store.js')).state.moments[id]?.title === 'Ice skating (again)', mid, { timeout: 10000 }).then(() => true, () => false);
 ok(unlocked, 'the recovery key unlocks a new device');
-await C.goto(`${BASE}/app#/us`);
+await C.goto(`${BASE}/app#/us/private`);
 await C.waitForSelector('[data-act="recovery-show"]');
 await C.click('[data-act="recovery-show"]');
 await C.waitForTimeout(300);

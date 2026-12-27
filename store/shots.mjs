@@ -84,7 +84,7 @@ await A.evaluate(async () => { const S = await import('/js/store.js'); await S.s
 await A.click(`.request:has-text("${check}") [data-act="req-approve"]`);
 await B.waitForSelector('#tabs:not([hidden])', { timeout: 15000 });
 
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/data`);
 await A.setInputFiles('input[data-act="import-file"]', zipPath);
 await A.waitForSelector('[data-act="confirm-import"]', { timeout: 20000 });
 await A.click('[data-act="confirm-import"]');
@@ -207,7 +207,7 @@ for (const size of ['iphone']) {
   shots[size].circle = await raw(C, 'circle', size);
 }
 C.on('dialog', (d) => d.accept());
-await C.goto(`${BASE}/app#/us`);
+await C.goto(`${BASE}/app#/us/private`);
 await C.locator('[data-act="privacy-ask"][data-want="on"]').click({ force: true });
 await C.goto(`${BASE}/app#/home`);
 await C.locator('[data-act="privacy-start"]').click({ force: true, timeout: 15000 });

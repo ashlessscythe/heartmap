@@ -64,7 +64,12 @@ await R.waitForSelector('#tabs:not([hidden])');
 ok(await Y.locator('.space-pill').count() === 0, 'with one space there is no switcher');
 await log(Y, 'Rooftop dinner', true);
 await Y.goto(`${BASE}/app#/us`);
+ok((await Y.locator('.seg button').allTextContents()).join() === 'Our space,You', 'settings: our space, and you');
 await shot(Y, 's1-us-one-space');
+await Y.click('[data-act="settings-side"][data-k="you"]');
+await Y.waitForSelector('.me-row');
+await shot(Y, 's1-you');
+await Y.click('a[href="#/you/spaces"]');
 
 // A second space, from Us.
 await Y.click('#spaces-card a[href="#/new"]');
@@ -105,7 +110,7 @@ ok(true, 'the open space is remembered after a reload');
 
 // A theme of its own: only the space it was picked for wears it, also after a restart.
 const look = (p) => p.evaluate(() => document.documentElement.dataset.theme);
-await Y.goto(`${BASE}/app#/us`);
+await Y.goto(`${BASE}/app#/us/theme`);
 await Y.click('[data-act="theme"][data-t="mint"]');
 await Y.click('[data-act="theme-for"][data-k="own"]');
 await Y.click('[data-act="theme"][data-t="night"]');
@@ -118,7 +123,7 @@ await Y.waitForTimeout(600); // the open space is saved shortly after
 await Y.reload();
 await Y.waitForSelector('.space-pill:has-text("Yael & Riley")');
 ok(await look(Y) === 'night', 'a space wears its own theme, also after a reload');
-await Y.goto(`${BASE}/app#/us`);
+await Y.goto(`${BASE}/app#/us/theme`);
 await Y.click('[data-act="theme-for"][data-k="all"]');
 ok(await look(Y) === 'mint', 'back to the usual theme');
 await Y.click('[data-act="theme"][data-t="blush"]');
@@ -182,7 +187,11 @@ await store(Y, (S) => S.setPresenting(true));
 await Y.goto(`${BASE}/app#/us`);
 await Y.waitForSelector('.presenting');
 ok(await Y.locator('.space-pill, #spaces-card').count() === 0 && !(await Y.locator('#app').innerText()).includes('Riley'), 'presenting hides that there are other spaces');
+await Y.goto(`${BASE}/app#/you`);
+await Y.waitForSelector('.me-row');
+ok(await Y.locator('a[href="#/you/spaces"]').count() === 0, 'nor under You');
 await store(Y, (S) => S.setPresenting(false));
+await Y.goto(`${BASE}/app#/home`);
 
 // Private in one space only. Its key isn't used for, or lost by, going to the other.
 await pick(Y, 'Yael & Riley');
@@ -240,7 +249,7 @@ await R.waitForSelector('text=Sunday lunch');
 
 // Your own name for a space: changed on Us, seen by nobody else, and out of sight while presenting.
 await R.goto(`${BASE}/app#/us`);
-await R.waitForSelector('h2:has-text("Her family")');
+await R.waitForSelector('.space-name:has-text("Her family")');
 await shot(R, 's10-us-own-name');
 await R.click('[data-act="rename-space"]');
 ok(await R.inputValue('form[data-form="space-names"] input[name=name]') === 'Family' && await R.inputValue('input[name=nick]') === 'Her family', 'the pencil shows both names');
@@ -251,7 +260,7 @@ ok(await R.inputValue('input[name=nick]') === 'The in-laws', 'a sync does not wi
 await R.click('form[data-form="space-names"] >> text=Save');
 await R.waitForSelector('.space-pill:has-text("The in-laws")');
 await R.reload();
-await R.waitForSelector('h2:has-text("The in-laws")');
+await R.waitForSelector('.space-name:has-text("The in-laws")');
 await store(M, (S) => S.sync());
 ok(await store(M, (S) => !JSON.stringify(S.state).match(/in-laws|Her family/) && S.spaceName() === 'Family'), 'nobody else sees it');
 await store(R, (S) => S.setPresenting(true));
@@ -260,7 +269,7 @@ await R.waitForSelector('.presenting');
 ok(!(await R.locator('#app').innerText()).includes('in-laws'), 'presenting shows the shared name');
 await store(R, (S) => S.setPresenting(false));
 await R.reload();
-await R.waitForSelector('h2:has-text("The in-laws")');
+await R.waitForSelector('.space-name:has-text("The in-laws")');
 
 // Leaving one, and being the only one in another.
 await R.goto(`${BASE}/app#/us`);

@@ -5,7 +5,7 @@ This file has three parts: a prompt to paste into any AI chat, the format it mus
 How to use it:
 1. Copy everything below the line "Prompt" into ChatGPT, Claude, Gemini or any LLM.
 2. Under it, paste your old notes: texts, a notes app dump, a spreadsheet, or a photo of a paper journal.
-3. Save what it returns as a `.json` file and open it in Heartmap (Us, then Import). You will see a preview before anything is saved, and you can undo the whole import in one tap.
+3. Save what it returns as a `.json` file and open it in Heartmap (Settings, Import and export, then Import a file). You will see a preview before anything is saved, and you can undo the whole import in one tap.
 4. Photos: if the notes name photo files (like `IMG_0412.jpg`), pick the `.json` and those photos together when you import, or put them all in one `.zip`. They're matched by file name.
 
 ## Prompt

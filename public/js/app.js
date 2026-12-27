@@ -14,7 +14,8 @@ import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLoc
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments, selecting } from './comments.js';
 import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
-import { useTaps, tapArt, quickChips, tapsCard, viewTaps, viewTap, tapsAct, resetTaps, startTap, sorting } from './taps.js';
+import { useTaps, tapArt, quickChips, tapsNow, viewTaps, viewTap, tapsAct, resetTaps, startTap, sorting } from './taps.js';
+import { useSettings, viewSettings, pageOf } from './settings.js';
 import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import { useJournal, journalForm, journalPage, journalAct, journalTitle, setKind, pickUpDraft, dropDraft, flushDraft, fit, written as writtenEntry, listen as listenJournal } from './journal.js';
@@ -50,6 +51,8 @@ const TABS = { home: 'Home', wall: 'Wall', calendar: 'Calendar', map: 'Map', gal
 for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${TABS[a.dataset.tab]}</span>`;
 
 let tab = 'home';
+let usAt = { side: 'us', page: '' }; // where in Settings: #/us/<page> or #/you/<page>
+const placeKey = () => (tab === 'us' ? `${usAt.side}/${usAt.page}` : tab);
 let sheetRoute = null;
 const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null, recovery: null };
 
@@ -101,10 +104,11 @@ async function route() {
   closeSheet();
   if (tab === 'wall' && r.name !== 'wall') leaveWall();
   if (tab === 'bell' && r.name !== 'bell') leaveBell();
-  const last = tab, y = Math.max(0, scrollY);
-  tab = TABS[r.name] || r.name === 'search' ? r.name : 'home';
+  const last = placeKey(), y = Math.max(0, scrollY);
+  tab = r.name === 'you' ? 'us' : TABS[r.name] || r.name === 'search' ? r.name : 'home';
+  if (tab === 'us') usAt = { side: r.name, page: pageOf(r.name, r.arg) };
   renderTab();
-  if (tab !== last) { places[last] = y; scrollTo(0, tab === 'search' ? 0 : places[tab] || 0); }
+  if (placeKey() !== last) { places[last] = y; scrollTo(0, tab === 'search' || (tab === 'us' && usAt.page) ? 0 : places[placeKey()] || 0); }
   if (tab === 'search') $('#search-q')?.focus({ preventScroll: true });
 }
 addEventListener('hashchange', route);
@@ -166,16 +170,16 @@ function renderTab() {
   updateTabs();
   $$('a', tabs).forEach((a) => a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   if (tab !== 'map') hideMap();
-  const views = { home: viewHome, wall: viewWall, calendar: viewCalendar, map: viewMap, gallery: viewGallery, bell: viewBell, us: viewUs, search: viewSearch };
+  const views = { home: viewHome, wall: viewWall, calendar: viewCalendar, map: viewMap, gallery: viewGallery, bell: viewBell, us: () => viewSettings(usAt.side, usAt.page), search: viewSearch };
   if (tab === 'map' && app.querySelector('.mapwrap')) return showMap(app, mapOpts());
   app.innerHTML = views[tab]();
   if (tab === 'map') showMap(app, mapOpts());
   if (tab !== 'map' && tab !== 'us' && tab !== 'search' && tab !== 'wall' && tab !== 'bell') app.insertAdjacentHTML('beforeend', `<button class="fab" data-act="log" aria-label="Log a moment">${icon('plus', 26)}</button>`);
   if (S.presenting()) app.insertAdjacentHTML('afterbegin', `<div class="presenting" role="status">${icon('eye', 16)} Presenting<button class="btn quiet" data-act="present-exit">Stop</button></div>`);
-  if (!['map', 'search', 'bell'].includes(tab)) $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
+  if (!['map', 'search', 'bell', 'us'].includes(tab)) $('.page', app)?.insertAdjacentHTML('afterbegin', spacePill());
   if (tab === 'us') showAppleCard();
   hydratePhotos(app);
-  document.title = `${tab === 'bell' ? 'Notifications' : TABS[tab] || 'Search'} · Heartmap`;
+  document.title = `${tab === 'bell' ? 'Notifications' : tab === 'us' ? 'Settings' : TABS[tab] || 'Search'} · Heartmap`;
 }
 
 function renderSheet() {
@@ -572,7 +576,7 @@ function apartCard() {
     ${call ? `<p class="small">${icon('clock', 16)} ${esc(call)}</p>` : ''}
     ${visit ? `<a class="small" href="#/moment/${esc(visit.id)}"><b>Next visit: ${esc(countdown(visit).toLowerCase() === 'today' ? 'today!' : `in ${countdown(visit).toLowerCase()}`)}</b> · ${esc(visit.title)}</a>`
       : '<button class="btn quiet" data-act="log" data-kind="trip" style="align-self:flex-start;min-height:36px">Plan a visit</button>'}
-    ${me.home_name && them.home_name ? '' : '<a class="small muted" href="#/us">Add both home cities in Us to see how far apart you are.</a>'}
+    ${me.home_name && them.home_name ? '' : '<a class="small muted" href="#/us">Add both home cities in Settings to see how far apart you are.</a>'}
   </div>`;
 }
 
@@ -1071,7 +1075,7 @@ async function privacyAct(act, el) {
         el.disabled = true;
         ui.recovery = await S.startPrivate();
         toast('This space is private now 🔒', 3500);
-        go('#/us');
+        go('#/us/private');
         setTimeout(() => $('[aria-label="Recovery key"]')?.scrollIntoView({ block: 'center' }), 300);
         break;
       }
@@ -1112,8 +1116,7 @@ const themeFor = () => {
 };
 const themeCard = () => `<div class="card"><h3>Theme</h3><p class="small muted">Just for this device.</p>${themeFor()}
       <div class="themes" role="group" aria-label="Theme">${Object.entries(THEMES).map(([k, [label, accent, bg, ink, head]]) =>
-    `<button class="theme-sw" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}" style="background:${bg};color:${ink}"><b style="font-family:${head}">${label}</b><i style="background:${accent}"></i></button>`).join('')}</div><div class="row" style="margin-top:6px"><span class="grow small"><b>Presentation mode</b><br><span class="muted">Showing someone your photos? Moments and photos marked “hide when presenting” stay out of view until you stop.</span></span>
-        ${S.presenting() ? '<button class="btn ghost" data-act="present-exit">Stop</button>' : `<button class="btn ghost" data-act="present">${icon('eye', 18)} Present</button>`}</div></div>`;
+    `<button class="theme-sw" data-act="theme" data-t="${k}" aria-pressed="${document.documentElement.dataset.theme === k}" style="background:${bg};color:${ink}"><b style="font-family:${head}">${label}</b><i style="background:${accent}"></i></button>`).join('')}</div></div>`;
 function notifyCard() {
   const pushOk = canPush();
   const ios = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
@@ -1121,7 +1124,7 @@ function notifyCard() {
       ${pushOk ? `<label class="switch"><span>Hearts, notes, posts, comments and morning-of reminders</span><input type="checkbox" data-act="push" ${S.state.push ? 'checked' : ''}></label>
         ${ios && !nativePush() ? '<p class="small muted">On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn this on there.</p>' : ''}`
         : `<p class="small muted">${nativePush() ? "iPhone notifications aren't ready yet." : ios ? 'On iPhone, add Heartmap to your Home Screen first (Share, then Add to Home Screen), then turn notifications on there.' : "This browser can't show notifications."} Hearts and notes you miss wait for you on Home.</p>`}
-      ${solo() ? '' : `<label class="switch"><span>Mute ${esc(S.spaceName() || 'this space')}<small class="d" style="display:block;font-weight:600">No notifications from this space, on any of your devices. Hearts still wait for you on Home.</small></span><input type="checkbox" data-act="quiet" ${S.state.quiet ? 'checked' : ''}></label>`}
+      ${solo() ? '' : '<p class="small muted">To quiet just one space, mute it in its own settings.</p>'}
     </div>`;
 }
 function inviteHtml(p) {
@@ -1130,7 +1133,7 @@ function inviteHtml(p) {
     : `<button class="btn primary" data-act="invite" data-id="${esc(p.id)}">Get an invite link</button>`;
 }
 
-/** Us, the pencil: the name everyone sees and your own one. Presenting, your own one stays out of sight. */
+/** Settings, the pencil: the name everyone sees and your own one. Presenting, your own one stays out of sight. */
 const nickField = (now = '') => `<label class="f">Your name for this space (optional)<input type="text" name="nick" maxlength="60" value="${esc(now)}" placeholder="What do you want to call it?" autocomplete="off"><small>Only you see this. Everyone else keeps seeing the shared name.</small></label>`;
 const namesForm = () => `<form class="card" data-form="space-names">
   <label class="f">Name everyone sees<input type="text" name="name" maxlength="60" value="${esc(S.state.space?.name || '')}" required autocomplete="off"></label>
@@ -1138,39 +1141,28 @@ const namesForm = () => `<form class="card" data-form="space-names">
   <p class="err" role="alert"></p>
   <div class="row"><button class="btn primary grow">Save</button><button type="button" class="btn ghost" data-act="rename-space">Cancel</button></div></form>`;
 
-function viewUs() {
-  const partner = S.partner(), helps = (p) => p.joined;
-  return `<section class="page">
-    <header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button><h2 class="grow">${esc(S.spaceName() || 'Us')}${S.nickOf() && !S.presenting() ? `<small class="in-space">${esc(S.state.space?.name)} to everyone else</small>` : ''}</h2><button class="icon-btn" data-act="rename-space" aria-label="Rename this space">${icon('edit', 18)}</button></header>
-    <div id="space-names"></div>
-    <div class="card"><h3>People</h3>${peopleList()}
+// ---------- Settings, behind your picture (settings.js puts these together) ----------
+
+const peopleCard = () => `<div class="card"><h3>People</h3>${peopleList()}
     <p class="small muted">Tap someone for their little things${S.others().length ? ' and your secret gift ideas' : ''}.</p>
     ${S.people().length < MAX_PEOPLE ? `<div id="add-person"></div><div class="chips"><button class="btn quiet" data-act="add-person" style="min-height:40px">${icon('plus', 18)} Add someone</button>
-      ${S.state.space?.family ? '' : `<button class="btn quiet" data-act="add-kid" style="min-height:40px">${icon('plus', 18)} Add a kid</button><button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button>`}</div>` : ''}
-    ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
-    ${spacesCard()}
-    ${tapsCard()}
-    ${themeCard()}
-    ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
+      ${S.state.space?.family ? '' : `<button class="btn quiet" data-act="add-kid" style="min-height:40px">${icon('plus', 18)} Add a kid</button><button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button>`}</div>` : ''}</div>`;
+const invites = () => `${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
-      ${inviteHtml(p)}</div>`).join('')}
-    ${S.others().some(helps) ? `<div class="card"><h3>Help someone sign back in</h3>
+      ${inviteHtml(p)}</div>`).join('')}`;
+const signinCard = () => `${S.others().some((p) => p.joined) ? `<div class="card"><h3>Help someone sign back in</h3>
       <p class="small muted">If someone signed out or has a new phone, send them a sign-in link. It signs them back in as themselves, works once, for a day.</p>
-      ${S.others().filter(helps).map((p) => ui.signin[p.id]
+      ${S.others().filter((p) => p.joined).map((p) => ui.signin[p.id]
         ? `<div class="row">${avatar(p)}<p class="code grow" style="font-size:20px" aria-label="Sign-in code for ${esc(p.display_name)}">${esc(fmtCode(ui.signin[p.id]))}</p><button class="btn primary" data-act="share-rejoin" data-id="${esc(p.id)}">Share</button></div>`
-        : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(p.id)}">${avatar(p)} Sign-in link for ${esc(p.display_name)}</button>`).join('')}</div>` : ''}
-    ${circleRulesCard()}
-    ${privacyCard()}
-    ${notifyCard()}
-    <div class="card"><h3>Your devices</h3>
+        : `<button class="btn ghost" data-act="rejoin-link" data-id="${esc(p.id)}">${avatar(p)} Sign-in link for ${esc(p.display_name)}</button>`).join('')}</div>` : ''}`;
+const devicesCard = () => `<div class="card"><h3>Your devices</h3>
       <p class="small muted">Heartmap has no password. To use it on another phone or computer, get a code here and type it there.</p>
       ${ui.link ? `<p class="code">${esc(fmtCode(ui.link))}</p><p class="small muted">Works once, for 10 minutes. On the other device: open Heartmap, then “I have a device code”.</p>`
         : '<button class="btn ghost" data-act="link">Use Heartmap on another device</button>'}
       <div id="devices"></div>
       <button class="btn quiet" data-act="devices" style="align-self:flex-start">Show signed-in devices</button>
-    </div>
-    ${appleCard()}
-    <div class="card"><h3>Import and export</h3>
+    </div>`;
+const dataCard = () => `<div class="card"><h3>Import and export</h3>
       <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first. To bring photos too, pick the file and the photos together, or a .zip of them all.</p>
       <div class="chips">
         <button class="btn ghost" data-act="template">Download template</button>
@@ -1178,26 +1170,26 @@ function viewUs() {
         <button class="btn ghost" data-act="export">${S.many() ? `Export ${esc(S.spaceName() || 'this space')}` : 'Export everything'}</button>
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
-    </div>
-    ${backupCard()}
-    ${widgetCard()}
-    ${bioName() || bioOn() ? `<div class="card"><h3>${bioName() || 'Face ID'} lock</h3>
+    </div>`;
+const lockCards = () => `${bioName() || bioOn() ? `<div class="card"><h3>${bioName() || 'Face ID'} lock</h3>
       <label class="switch"><span>Lock Heartmap with ${bioName() || 'Face ID'}<small class="d" style="display:block;font-weight:600">Asks when you open the app and after a minute away. If it doesn't recognise you, ${lockOn() ? 'your Heartmap passcode' : 'your iPhone passcode'} works.</small></span><input type="checkbox" data-act="lock-bio" ${bioOn() ? 'checked' : ''}></label></div>` : ''}
     <div class="card"><h3>App lock</h3>
       <p class="small muted">A passcode for Heartmap on this device. It asks when you open the app and after a minute away. It keeps out someone who picks up your phone; it doesn't encrypt your data. ${lockOn() ? 'It is on.' : ''}</p>
       <div id="lock-form"></div>
       <div class="chips">${lockOn() ? '<button class="btn ghost" data-act="lock-change">Change passcode</button><button class="btn ghost" data-act="lock-off">Turn off</button>'
-        : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>
-    <div class="card"><h3>About</h3>
+        : '<button class="btn ghost" data-act="lock-set">Set a passcode</button>'}</div></div>`;
+const lockName = () => (bioOn() ? `${bioName() || 'Face ID'} on` : lockOn() ? 'Passcode on' : 'Off');
+const aboutCard = () => `<div class="card"><h3>About</h3>
       <p class="small">Heartmap is free, with no ads and no tracking. Places are saved only for moments you log. <a href="https://heartmap.tonysapps.info/privacy/" target="_blank" rel="noopener">Privacy</a> · <a href="https://heartmap.tonysapps.info/support/" target="_blank" rel="noopener">Help</a>. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
-      ${globalThis.HeartmapNative ? '' : `<p class="small">Enjoying it? You can <a href="${KOFI_URL}" target="_blank" rel="noopener">support Heartmap on Ko-fi</a>.</p>`}
-      <button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
-      <button class="btn quiet" data-act="delete-me" style="align-self:flex-start;min-height:44px">Delete my data</button>
-      ${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:flex-start;min-height:44px">Leave ${esc(S.spaceName() || 'this space')}</button>`
-    : S.many() ? `<button class="btn quiet" data-act="leave" data-erase style="align-self:flex-start;min-height:44px">Delete ${esc(S.spaceName() || 'this space')}</button>` : ''}
-    </div>
-  </section>`;
-}
+      ${globalThis.HeartmapNative ? '' : `<p class="small">Enjoying it? You can <a href="${KOFI_URL}" target="_blank" rel="noopener">support Heartmap on Ko-fi</a>.</p>`}</div>`;
+const outButtons = () => `<div class="card"><button class="btn danger" data-act="signout" style="align-self:flex-start;min-height:44px">Sign out of this device</button>
+      <button class="btn quiet" data-act="delete-me" style="align-self:flex-start;min-height:44px">Delete my data</button></div>`;
+const leaveButton = () => `${S.others().some((p) => p.joined) ? `<button class="btn quiet" data-act="leave" style="align-self:center;min-height:44px">Leave ${esc(S.spaceName() || 'this space')}</button>`
+    : S.many() ? `<button class="btn quiet" data-act="leave" data-erase style="align-self:center;min-height:44px">Delete ${esc(S.spaceName() || 'this space')}</button>` : ''}`;
+
+useSettings({ avatar, spacePill, peopleCard, invites, signinCard, devicesCard, dataCard, lockCards, lockName, aboutCard, outButtons, leaveButton, privacyCard, notifyCard, spacesCard, appleCard, tapsNow, solo,
+  backupCard: () => backupCard(), backupName: () => backupName(), widgetCard: () => widgetCard(), themeCard: () => themeCard(), themeName: () => THEMES[document.documentElement.dataset.theme]?.[0],
+  rulesCard: circleRulesCard, ruleName: () => RULES[ruleNow()] });
 
 /** Automatic backups: only in the iPhone app, which can save into its own folder in Files. */
 /** The iPhone app's Home Screen widgets: how to add one, and what it may show. */
@@ -1207,6 +1199,10 @@ function widgetCard() {
     <p class="small muted">See what's next and what happened on this day without opening Heartmap. Touch and hold your Home Screen, tap Edit, then Add Widget, and search for Heartmap.${S.many() ? ' To choose which space one shows, touch and hold it and tap Edit Widget.' : ''}</p>
     <label class="switch"><span>Show titles and photos<small class="d" style="display:block;font-weight:600">${lockActive() ? 'Off unless you turn it on, because you lock Heartmap. ' : ''}When off, widgets show only the countdown and how long ago.</small></span><input type="checkbox" data-act="widget-words" ${W.wordsOn() ? 'checked' : ''}></label>
     <p class="small muted">Moments you hide when presenting, and ones only some people can see, never show on a widget.</p></div>`;
+}
+function backupName() {
+  const b = B.available() && B.settings();
+  return b?.last ? `Last one ${fmtDay(ymd(new Date(b.last)))}` : 'Not yet';
 }
 function backupCard() {
   if (!B.available()) return '';
@@ -2066,8 +2062,9 @@ document.addEventListener('click', async (e) => {
     case 'back': back(); break;
     case 'home-hide-seen': { S.setHidesSeen('home', !S.hidesSeen('home')); const y = scrollY; renderTab(); scrollTo(0, y); $('[data-act="home-hide-seen"]')?.focus({ preventScroll: true }); break; }
     case 'tap': sendTap(); break;
+    case 'settings-side': land(`#/${el.dataset.k}`); $(`[data-act="settings-side"][data-k="${el.dataset.k}"]`)?.focus({ preventScroll: true }); break;
     case 'missed-ok': localStorage.setItem(MISSED, JSON.stringify(missedTaps().filter((t) => !missedHere(t)))); renderTab(); break;
-    case 'push-later': localStorage.setItem(PUSH_ASKED, '1'); renderTab(); toast('You can turn them on any time in Us.'); break;
+    case 'push-later': localStorage.setItem(PUSH_ASKED, '1'); renderTab(); toast('You can turn them on any time in Settings, under You.'); break;
     case 'push-on':
       el.disabled = true;
       try { await setPush(true); toast('Notifications on'); renderTab(); }

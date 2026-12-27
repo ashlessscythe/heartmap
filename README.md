@@ -12,7 +12,7 @@ solo profiles can switch on later without a migration.
 - License: MIT (see `LICENSE`). Self-contained so it can move to its own repo.
 
 ## What works
-- **Circles**: "A circle" at setup (or adding a third person in Us) holds up to 25 people, a color each, with an
+- **Circles**: "A circle" at setup (or adding a third person in Settings) holds up to 25 people, a color each, with an
   invite per person. A moment can be "only who was there": others never get it in sync (it goes out as deleted if it
   was made private), nor its photos, comments, pushes or reminders, and it's left out of their export. Taps go to
   everyone or one person. People who haven't joined can be removed.
@@ -34,10 +34,10 @@ solo profiles can switch on later without a migration.
   type, cached a day, 600 uncached per account per hour), so the other site never sees the phone. The web CSP no
   longer allows outside images.
 - **Several spaces**: one person can be in up to 10 (a couple, a family, friends), each with its own people, moments and
-  photos. Switch at the top of every tab; start one or join with a code any time from there or from Us. The phone keeps
+  photos. Switch at the top of every tab; start one or join with a code any time from there or from Settings › You. The phone keeps
   each space's copy (`space:<id>` in IndexedDB) and a live socket per space; notifications name the space and open it.
   A sign-in link opens only the space of whoever approved it (`devices.scope`), never the person's other spaces.
-  Each person can give a space **their own name** (`people.nick`, sealed), when joining or with the pencil on Us: only
+  Each person can give a space **their own name** (`people.nick`, sealed), when joining or with the pencil in Settings: only
   they see it, in the switcher and their notifications; presenting shows the shared name.
 - **One moment in several spaces** (`public/js/share.js`): someone in two spaces can share a moment from one into the
   other, picking its photos and whether the note goes along. Each space keeps its own row, people, note, photos, comments
@@ -71,6 +71,9 @@ solo profiles can switch on later without a migration.
 - **Send a tap**: live over the space's WebSocket (the heart or the note's words, big, with a vibration) and as a notification:
   Web Push in browsers, Apple's push in the iPhone app (`src/apns.js`; the words are encrypted for that phone, so Apple
   can't read them). Taps that arrive while the app is closed wait in a "While you were away" card on Home.
+- **Settings** (`public/js/settings.js`): "This space" (`#/us`, "Our space" with only one) has the people, quick taps, theme,
+  long distance, private, mute, import and export, and leaving; "You" (`#/you`) has what is the same everywhere: your page, spaces,
+  notifications, devices, Apple, app lock, widgets, backups, signing out. Rows open pages of their own (`#/us/theme`).
 - **Quick taps** (`#/taps`, `public/js/taps.js`): the buttons under Send a tap. Each person has their own list per space
   (`people.taps`, sealed, up to 12; NULL is the usual four), only ever sent back to them. "Same taps in my other spaces"
   writes the list to each space. An unchanged usual one goes out as `say`, so every app version knows it; your own go out as
@@ -78,11 +81,11 @@ solo profiles can switch on later without a migration.
   a tap" and passes `words` along (`notices.extra`) for the app to open.
 - **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day, and
   "Happy anniversary" for yearly milestones (milestones repeat every year by default; Feb 29 falls on Feb 28).
-- **Long distance** (switch in Us): each person's home city and time zone; Home shows both clocks, the distance or hour
+- **Long distance** (switch in Settings): each person's home city and time zone; Home shows both clocks, the distance or hour
   gap, the next trip as "Next visit", and when you're both awake (8 am to 10 pm) to call.
 - **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
-- **Little things and gift ideas** (`#/person/<id>`, tap someone on Us): little things to remember about each person (coffee order, sizes, allergies, love language; a label plus text) that everyone in the space sees and edits, and a gift ideas jar per person that only its author ever sees. The worker never sends someone else's gift idea, not even as a deletion, pokes only the author's devices for it, leaves it out of other people's exports, and erases it when the author leaves or deletes their data.
+- **Little things and gift ideas** (`#/person/<id>`, tap someone in Settings): little things to remember about each person (coffee order, sizes, allergies, love language; a label plus text) that everyone in the space sees and edits, and a gift ideas jar per person that only its author ever sees. The worker never sends someone else's gift idea, not even as a deletion, pokes only the author's devices for it, leaves it out of other people's exports, and erases it when the author leaves or deletes their data.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push).
   Comments, on moments and on the wall (`public/js/comments.js`), take **replies and reactions**. `comments.parent_id` keeps
   what a reply answers however deep; the app draws three levels (`LEVELS`), and deeper replies line up on the third with
@@ -109,7 +112,7 @@ solo profiles can switch on later without a migration.
   /api/spaces/<id>/seen`, `seen` in sync when asked for with `&seen=<last now>`), so it follows you across devices. Only you
   are ever sent it, and it bumps no `rev`. `allNews` in `store.js` works out what's new.
 - **The bell** (`#/bell`, `public/js/bell.js`): the last 30 days' notifications (`GET /api/bell`; `PUT` says how far you've
-  read). Us isn't in the tab bar: it opens from your picture at the top of Home, Wall, Gallery and Notifications.
+  read). Settings isn't in the tab bar: it opens from your picture at the top of Home, Wall, Gallery and Notifications.
 - **Profile pictures** (`public/js/picture.js`): dragged and zoomed into a circle, then stored as a photo with a
   `person_id`, one per person and space. Only you set yours; for someone who doesn't use Heartmap, whoever added them does
   (`people.added_by`; for a kid the parents too; if unknown or gone, whoever keeps their page: `mayPicture`). In sync they
@@ -119,7 +122,7 @@ solo profiles can switch on later without a migration.
 - **Themes**: 13 looks, each with its own colours and fonts (Blush, Lavender, Mint, Night, Neon, Mainframe, Arcade, Princess, Rainbow, Field trip, Spellbook, Apothecary, Gala), chosen per device, for every space or just one (each space can wear its own). Fonts are bundled (SIL OFL, licences in `public/fonts`), so they work offline.
 - **Replay a year** (`#/replay/<year>`, from Gallery, Map, and Home in Dec/Jan): the map flies pin to pin through the
   year's moments with their photos, between the year in numbers and an end card that makes a 1080×1350 picture to share.
-- **Sign back in**: in Us, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).
+- **Sign back in**: in Settings, "Get a sign-in link" for a partner who signed out or got a new phone (once, 24 hours).
 - **Codes**: device codes 8 letters (typed), invites and sign-in links 12; 20 wrong codes per network per 15 minutes.
 - **Import and export**: `public/import-template.md` (LLM prompt, format, example). Import shows a preview (moments found,
   people matched, places to pin, rows with errors), skips duplicates (same day, place and people), and one tap undoes a

@@ -207,10 +207,10 @@ ok(true, 'Eli is removed and Eli\'s invite stops working');
 await eli.context().close();
 
 // 10. Dee signs out; Cy (not the one who started the circle) sends Dee a sign-in link
-await dee.goto(`${BASE}/app#/us`);
+await dee.goto(`${BASE}/app#/you`);
 await dee.click('[data-act="signout"]');
 await dee.waitForSelector("text=Who is this for?");
-await cy.goto(`${BASE}/app#/us`);
+await cy.goto(`${BASE}/app#/us/signin`);
 await cy.click('[data-act="rejoin-link"]:has-text("Dee")');
 const back = (await cy.locator('.code').first().textContent()).replace(/-/g, '');
 const dee2 = await newPhone('Dee (new phone)');
@@ -246,13 +246,15 @@ await ana.goto(`${BASE}/app#/us`);
 ok(await ana.locator('a.item[href^="#/person/"]:has-text("Dee")').count() === 0, 'Dee is gone from People, and the moments from before stay');
 
 // 12. The rule: only Ana, who started the circle, can change it
+await ana.goto(`${BASE}/app#/us/remove`);
 await ana.click('[data-act="remove-rule"][data-rule="all"]');
 await ana.waitForSelector('[data-act="remove-rule"][data-rule="all"][aria-pressed="true"]');
-await cy.goto(`${BASE}/app#/us`); await sync(cy);
+await cy.goto(`${BASE}/app#/us/remove`); await sync(cy);
 await sees(cy, 'everyone else agrees');
 ok(await cy.locator('[data-act="remove-rule"]').count() === 0, 'Ana sets "everyone else agrees"; Cy sees the rule but cannot change it');
 
 // 13. Cy leaves; the circle becomes two
+await cy.goto(`${BASE}/app#/us`);
 await cy.click('[data-act="leave"]');
 await cy.waitForSelector("text=Who is this for?");
 await home(ana); await sync(ana);
@@ -267,7 +269,7 @@ await ana.check('input[name=discreet]');
 await ana.click('text=Save to our story');
 await home(ana); await sees(ana, 'Secret spa day');
 await ana.evaluate(async () => { const L = await import('/js/lock.js'); await L.setLock('2468'); });
-await ana.goto(`${BASE}/app#/us`);
+await ana.goto(`${BASE}/app#/you`);
 await ana.click('[data-act="present"]');
 await home(ana);
 await sees(ana, 'Game night at Dee');

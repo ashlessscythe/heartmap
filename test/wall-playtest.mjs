@@ -266,7 +266,7 @@ await Y.waitForSelector('.bell-row');
 ok(await Y.locator('.bell-row.new').count() === 0, 'the next time they’re all seen');
 ok(await Y.locator('#tabs a').count() === 6 && await Y.locator('#tabs [data-tab="us"]').count() === 0, 'Us has left the bar');
 await Y.click('a.me');
-await Y.waitForSelector('text=Your devices');
+await Y.waitForSelector('h2:text-is("Settings")');
 await shot(Y, 'w14-us');
 await Y.click('.top [data-act="back"]');
 await Y.waitForSelector('.bell-row');
@@ -338,7 +338,7 @@ await Y.waitForFunction(() => [...document.querySelectorAll('.wrow .im img')].ev
 await store(Y, (S) => S.posts().length);
 
 // Dark theme, and a phone that skipped the wall in an older version.
-await tab(Y, 'us'); await Y.click('[data-t="night"]'); await tab(Y, 'wall');
+await tab(Y, 'us/theme'); await Y.click('[data-t="night"]'); await tab(Y, 'wall');
 await Y.waitForTimeout(400);
 await shot(Y, 'w6-night', true);
 await store(M, async (S) => { await new Promise((r) => setTimeout(r, 400)); const k = `space:${S.state.spaceId}`, o = await S.kvGet(k); for (const x of ['posts', 'reactions', 'hides', 'reports']) delete o[x]; o.format = 2; await S.kvSet(k, o); });

@@ -171,11 +171,11 @@ await A.dispatchEvent('input[name=day]', 'change');
 ok((await A.getAttribute('textarea[name=note]', 'placeholder')) === 'Anything to remember for the day?', 'future entries ask about the plan');
 await A.goto(`${BASE}/app#/home`);
 // Night theme
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/theme`);
 await A.click('[data-act="theme"][data-t="night"]');
 await A.click('a[data-tab=home]');
 await shot(A, '11-night');
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/theme`);
 await A.click('[data-act="theme"][data-t="blush"]');
 
 // Quick send from B: A sees what was sent
@@ -237,7 +237,7 @@ await shot(A, '13-search');
 const template = readFileSync(new URL('../public/import-template.md', import.meta.url), 'utf8');
 const example = /```json\n([\s\S]*?)```/.exec(template.split('## Example')[1])[1];
 writeFileSync('/tmp/hm-import.json', example);
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/data`);
 await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.json');
 await A.waitForSelector('text=would be added');
 await shot(A, '09-import-preview');
@@ -259,7 +259,7 @@ await A.waitForTimeout(300);
 with zipfile.ZipFile('/tmp/hm-import.zip','w',zipfile.ZIP_DEFLATED) as z:
     z.writestr('export/heartmap.json', sys.argv[1]); z.write(sys.argv[2], 'export/photos/IMG_0001.png')`, json, new URL('../public/icon-512.png', import.meta.url).pathname]);
 }
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/data`);
 await A.setInputFiles('input[data-act="import-file"]', '/tmp/hm-import.zip');
 await A.waitForSelector('text=1 photo to add from your files');
 await A.click('[data-act="confirm-import"]');
@@ -290,10 +290,10 @@ ok(true, 'replay closes back to the app');
 
 // Riley signs out; Yael sends a sign-in link and Riley is back in as themselves
 B.on('dialog', (d) => d.accept());
-await B.goto(`${BASE}/app#/us`);
+await B.goto(`${BASE}/app#/you`);
 await B.click('[data-act="signout"]');
 await B.waitForSelector("text=Who is this for?");
-await A.goto(`${BASE}/app#/us`);
+await A.goto(`${BASE}/app#/us/signin`);
 await A.click('[data-act="rejoin-link"]');
 const back = (await A.textContent('.code')).replace(/-/g, '');
 await B.goto(`${BASE}/app#/join/${back}`);
@@ -378,6 +378,7 @@ ok(true, 'a profile on this phone writes as themselves');
 await shot(F, '17-profile');
 await F.goto(`${BASE}/app#/us`);
 await F.waitForSelector('text=On this phone');
+await F.goto(`${BASE}/app#/you/lock`);
 await F.click('[data-act="lock-set"]');
 await F.fill('#lock-form input[name=code]', '2468');
 await F.fill('#lock-form input[name=again]', '2468');

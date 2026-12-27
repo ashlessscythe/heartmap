@@ -42,14 +42,8 @@ export function quickChips() {
   return `<div class="chips quick" role="group" aria-label="Quick taps">${(hide ? USUAL : list()).map((t, i) =>
     `<button class="chip" data-act="quick" data-i="${i}">${tapArt(t, 20)}${esc(t.label)}</button>`).join('')}${hide ? '' : `<a class="chip edit" href="#/taps">${icon('pencil', 14)}Edit</a>`}</div>`;
 }
-/** In Us. */
-export function tapsCard() {
-  if (!S.others().length || S.presenting()) return '';
-  return `<div class="card"><h3>Quick taps</h3>
-    <p class="small muted">The buttons under Send a tap${S.many() ? ` in ${esc(S.spaceName())}` : ''}. Only you see your list.</p>
-    <div class="tap-row" aria-hidden="true">${list().map((t) => `<span class="tap-pic">${tapArt(t, 26)}</span>`).join('')}</div>
-    <a class="btn ghost" href="#/taps">Change my quick taps</a></div>`;
-}
+/** In Settings: the pictures in a row. */
+export const tapsNow = () => list().map((t) => t.icon || '♥').join(' ');
 
 // ---------- the list ----------
 

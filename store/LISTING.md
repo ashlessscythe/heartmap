@@ -95,10 +95,10 @@ None: this is the first submission, so App Store Connect doesn't ask for it.
 
 - Sign-in required: **No**. Notes for the reviewer:
   > No account or password is needed. Open the app, choose "Just us two", enter any two names and tap "Start our
-  > story". To see it with data, choose "Just me" and use Us → Import with any JSON from
+  > story". To see it with data, choose "Just me" and use your picture → Import and export → Import with any JSON from
   > https://heartmap.tonysapps.info/import-template.md. Invites need a second device: open the invite link there and tap
   > "Let in" on the first device when the numbers match. Sign in with Apple is optional and only for getting back in: on
-  > first use it says the Apple Account isn't linked yet and links it once you start a space. "Us, Delete my data" deletes
+  > first use it says the Apple Account isn't linked yet and links it once you start a space. "Settings, You, Delete my data" deletes
   > the account and revokes the Apple token.
 - Contact: Tony's name, phone and email (fill in App Store Connect; not stored here).
 
@@ -151,6 +151,6 @@ above** (only Apple's operating system encryption). No documents to upload; no F
 
 ## Before submitting
 
-1. Done: **Delete my data** in Us (Guideline 5.1.1(v)).
+1. Done: **Delete my data** in Settings, under You (Guideline 5.1.1(v)).
 2. Done: iPhone-only (`TARGETED_DEVICE_FAMILY = 1`); it still runs on iPad in compatibility mode.
 3. Done: `native/ios/App/App/PrivacyInfo.xcprivacy`, matching the privacy label above.

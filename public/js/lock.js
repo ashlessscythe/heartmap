@@ -1,7 +1,7 @@
 // App lock: a passcode for this device. It keeps a person who picks up the phone out of Heartmap; it doesn't
 // encrypt anything (the data on the server is still guarded by the device's sign-in). Only a salted PBKDF2 hash
 // of the passcode is kept, in this browser's localStorage. Locks on open and after a minute in the background.
-// In the iPhone app, Face ID (or Touch ID) is its own switch under Us › Face ID lock: iOS's own LocalAuthentication
+// In the iPhone app, Face ID (or Touch ID) is its own switch under Settings › You › App lock: iOS's own LocalAuthentication
 // answers yes or no (HeartmapNative.biometric). With a Heartmap passcode set, that passcode is the fallback; without
 // one, the iPhone's own passcode is. Either one, or both, locks the app.
 // Up to 1.23 a phone could be handed to a kid, and only a passcode took it back. Heartmap is 13 and up now, so an app

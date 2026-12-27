@@ -144,7 +144,7 @@ await join(N, 'Nora', (await Y.locator('#sheet .code').textContent()).replace(/-
 await N.waitForSelector('text=Zoo lights');
 ok(!(await text(N)).includes('Dinner, just'), 'Nora doesn’t see what’s for parents');
 await N.goto(`${BASE}/app#/us`);
-ok(/Export/.test(await text(N)), 'Nora is a member like anyone else');
+ok(/Import and export/.test(await text(N)), 'Nora is a member like anyone else');
 await shot(N, 'k16-nora-us');
 await Y.goto(`${BASE}/app#/us`); await settle(Y); await Y.click('.item:has-text("Dan")');
 await Y.click('[data-act="person"]');

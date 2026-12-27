@@ -179,7 +179,7 @@ export function viewWall() {
   const head = (buttons = '') => `<header class="top"><h2 class="grow">Wall</h2><span id="status" class="status"></span>${buttons}${h.mePic()}</header>`;
   if (S.presenting()) return `<section class="page">${head()}<div class="card empty"><p>The wall stays out of view while you’re presenting.</p></div></section>`;
   if (!S.canRead()) return `<section class="page">${head()}<div class="card empty">${icon('lock', 34)}<p>This is a private space, and this device needs the key first. See Home.</p></div></section>`;
-  if (!S.hasCompany()) return `<section class="page">${head()}<div class="card empty"><p>The wall is for sharing with others. Add someone in Us and it opens up.</p><a class="btn primary" href="#/us">Go to Us</a></div></section>`;
+  if (!S.hasCompany()) return `<section class="page">${head()}<div class="card empty"><p>The wall is for sharing with others. Add someone in Settings and it opens up.</p><a class="btn primary" href="#/us">Go to Settings</a></div></section>`;
   S.markWallSeen();
   const [q, ...all] = entries(), hide = S.hidesSeen('wall'), fresh = all.filter((x) => S.newsOn(x.key)).length;
   const items = hide ? all.filter((x) => S.newsOn(x.key) || x.post?.pending) : all;
@@ -292,7 +292,7 @@ export async function wallAct(act, el) {
     case 'reported-keep': await S.keepReported(el.dataset.kind, id); toast('Kept'); break;
     case 'hide-person': {
       const on = !!el.dataset.on, name = h.nameOf(id);
-      if (on && !confirm(`Hide ${name}'s posts and comments from you, and stop notifications from them in this space? They aren't told. You can undo this on their page in Us.`)) break;
+      if (on && !confirm(`Hide ${name}'s posts and comments from you, and stop notifications from them in this space? They aren't told. You can undo this on their page, under People in Settings.`)) break;
       await S.hidePerson(id, on);
       h.redraw(); // their open post closes, back to the page it was opened from
       toast(on ? `You won't see ${name}'s posts` : `${name}'s posts are back`);

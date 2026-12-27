@@ -48,17 +48,20 @@ ok(space(k).next.big === '3' && space(k).memory.title === 'First snow' && space(
 ok(!/Secret party|Limited thing/.test(k.text), 'a hidden and a limited moment do not');
 ok(Buffer.from(Object.values(k.photos)[0], 'base64').subarray(0, 2).toString('hex') === 'ffd8', 'the photo is a readable JPEG');
 
-await p.goto(`${BASE}/app#/us`);
+await p.goto(`${BASE}/app#/you/widgets`);
 await p.locator('#widget-card').scrollIntoViewIfNeeded();
 await p.locator('#widget-card').screenshot({ path: `${OUT}/w1-card.png` });
 ok(await p.isChecked('[data-act="widget-words"]'), 'titles and photos are on without a lock');
+await p.goto(`${BASE}/app#/you/lock`);
 await p.click('[data-act="lock-set"]');
 await p.fill('input[name=code]', '2468'); await p.fill('input[name=again]', '2468');
 await p.click('text=Save passcode');
 k = await until((x) => x.data && !/Lake weekend|First snow|Us/.test(JSON.stringify(space(x))) && !Object.keys(x.photos).length && !x.text.includes('Lake'), 'setting a passcode takes titles and photos off');
+await p.goto(`${BASE}/app#/you/widgets`);
 ok(space(k).next.big === '3' && !(await p.isChecked('[data-act="widget-words"]')), 'the countdown stays, and the switch shows off');
 await p.locator('label.switch:has([data-act="widget-words"])').click();
 await until((x) => x.text.includes('Lake weekend') && Object.keys(x.photos).length === 1, 'switching it on brings them back');
+await p.goto(`${BASE}/app#/you/lock`);
 await p.click('[data-act="lock-off"]');
 await p.fill('input[name=old]', '2468');
 await p.click('#lock-form .btn.primary');

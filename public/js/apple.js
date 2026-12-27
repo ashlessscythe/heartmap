@@ -1,4 +1,4 @@
-// Sign in with Apple: the button, and the trip to Apple and back. Optional: link it once in Us, and on a new phone it
+// Sign in with Apple: the button, and the trip to Apple and back. Optional: link it once in Settings, and on a new phone it
 // brings every space back (src/apple.js has the server's side).
 //
 // In the iPhone app iOS asks (HeartmapNative.apple, native/ios/App/App/AppleSignInPlugin.swift). On the website the page
@@ -30,7 +30,7 @@ export async function fillApple(slot, act, words, before = '') {
   el.hidden = false;
 }
 
-/** Us: link it, or see that it's linked. */
+/** Settings: link it, or see that it's linked. */
 export function appleCard() {
   const a = S.state.apple;
   if (a) {
@@ -44,7 +44,12 @@ export function appleCard() {
 const CARD = () => `<h3>Get back in if you lose your phone</h3>
   <p class="small muted">Link your Apple Account once. On a new phone, one tap brings ${S.state.limited ? 'the spaces this device opens' : 'all your spaces'} back, with no code and nobody to approve it. Codes keep working too. Heartmap doesn’t get your name or email from Apple.</p>
   ${S.state.spaces.some((s) => s.e2e) ? '<p class="small muted">Private spaces 🔒 also need their recovery key, or another device that has it. Apple never holds that.</p>' : ''}`;
-export const showAppleCard = () => { if (!S.state.apple) fillApple('#apple-card', 'apple-link', 'Continue with Apple', CARD()); };
+export async function showAppleCard() {
+  if (S.state.apple || !$('#apple-card')) return;
+  await fillApple('#apple-card', 'apple-link', 'Continue with Apple', CARD());
+  const el = $('#apple-card');
+  if (el?.hidden) { el.innerHTML = '<p class="small muted">Sign in with Apple can’t be used here right now.</p>'; el.hidden = false; }
+}
 
 /** The welcome screen, for people who have been here before. */
 export function showAppleSetup() {
@@ -90,7 +95,7 @@ export async function resumeApple() {
   let trip = null;
   try { trip = JSON.parse(localStorage.getItem(TRIP)); } catch { /* none */ }
   localStorage.removeItem(TRIP);
-  history.replaceState(null, '', `${location.pathname}#/${trip?.why === 'link' ? 'us' : 'home'}`);
+  history.replaceState(null, '', `${location.pathname}#/${trip?.why === 'link' ? 'you/apple' : 'home'}`);
   if (q.get('error') === 'user_cancelled_authorize') return false;
   if (!trip || trip.state !== q.get('state') || Date.now() - trip.at > TRIP_MS || !q.get('code')) { toast('That didn’t come back from Apple as expected. Try again.', 4000); return false; }
   try { await finish(trip.why, { client: 'web', nonce: trip.nonce, code: q.get('code'), id_token: q.get('id_token') }); return true; }
