@@ -33,7 +33,7 @@ export const SEALED = {
   posts: ['body'],
   notes: ['body', 'label'],
   moment_edits: ['changes'],
-  notices: ['title', 'body'],
+  notices: ['title', 'body', 'extra'], // only ever add at the end
   people: ['home_name', 'home_lat', 'home_lng', 'relation', 'birth_year'], // only ever add at the end: older rows hold fewer
 };
 

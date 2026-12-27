@@ -43,7 +43,7 @@ const outboxDel = (seq) => tx('outbox', 'readwrite', (s) => s.delete(seq));
 // still going when the person switches ends up where it started.
 const blank = () => ({
   meId: null, rev: 0, space: null, people: {}, moments: {}, photos: {}, edits: {}, comments: {}, notes: {}, posts: {}, reactions: {}, hides: [], reports: [], links: [], postLinks: [], quiet: false,
-  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], hiddenPictures: [], view: '',
+  locked: false, hasKey: false, removals: [], requests: [], keyRequests: [], keyRequest: null, kids: [], pictures: [], hiddenPictures: [], view: '', taps: null,
   seen: {}, seenFrom: null, seenNow: 0, seenOut: {},
 });
 export const state = {
@@ -67,9 +67,9 @@ let saveTimer = null;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 150); }
 function persistNow() {
   clearTimeout(saveTimer);
-  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, bell, seen, seenFrom, seenNow, seenOut } = state;
+  const { token, account, spaces, limited, apple, spaceId, meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, taps, bell, seen, seenFrom, seenNow, seenOut } = state;
   const saved = [kvSet('state', { account, spaces, limited, apple, bell, spaceId })];
-  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, seen, seenFrom, seenNow, seenOut, format: FORMAT }));
+  if (spaceId) saved.push(kvSet(`space:${spaceId}`, { meId, rev, space, people, moments, photos, edits, comments, notes, posts, reactions, hides, reports, links, postLinks, quiet, locked, kids, pictures, hiddenPictures, view, taps, seen, seenFrom, seenNow, seenOut, format: FORMAT }));
   if (token) saved.push(kvSet('token', token));
   return Promise.all(saved).catch(() => {});
 }
@@ -232,6 +232,7 @@ export async function fetchBell() {
   if (!token) return;
   try {
     const r = await api('GET', '/api/bell');
+    r.list = await Promise.all(r.list.map(async (n) => { if (!n.words) return n; const t = await openTap({ ...n, text: n.title, space: n.space_id }); return t.words ? n : { ...n, words: null, title: `${t.text}${t.icon ? ` ${t.icon}` : ''}` }; }));
     if (token !== state.token) return;
     state.bell = { ...r, at: Math.max(r.at || 0, state.bell?.at || 0) };
     persist();
@@ -555,7 +556,7 @@ export function sync() {
     state.syncing = true; emit('net');
     if (startOver) { startOver = false; state.rev = 0; }
     try {
-      const outbox = await outboxAll();
+      const outbox = await outboxAll(), turn = tapsTurn;
       const pendingIds = new Set(outbox.map((o) => o.id));
       // A new photo order not sent yet stays on screen over what the server still has.
       const ordering = new Set(outbox.filter((o) => o.type === 'photoOrder').map((o) => o.body.moment_id));
@@ -572,6 +573,7 @@ export function sync() {
       // The key just arrived: what came before it was kept locked, so start over.
       if (key && state.locked && state.rev) { state.rev = 0; r = await api('GET', `/api/spaces/${space}/sync?journals=1&since=0&seen=0`); }
       const locked = await openIncoming(r, key);
+      const taps = await takeTaps(r, key, space);
       const keyRequests = await Promise.all((r.key_requests || []).map(async (k) => ({ ...k, check: await E.pubCheck(k.pub, 6) })));
       if (left()) return;
       state.locked = locked || (state.rev !== 0 && state.locked);
@@ -588,6 +590,7 @@ export function sync() {
       state.space = r.space;
       const listed = state.spaces.find((s) => s.id === space);
       if (listed) Object.assign(listed, { name: r.space.name, shape: r.space.shape, family: r.space.family, e2e: r.space.e2e, nick: r.nick ?? null });
+      if (turn === tapsTurn) state.taps = taps;
       state.removals = r.removals || [];
       state.requests = r.requests || [];
       state.kids = r.kids || []; state.pictures = r.pictures || []; state.hiddenPictures = r.pictures_hidden || []; state.view = r.view || '';
@@ -1135,7 +1138,7 @@ function connectOne(id) {
     let msg; try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.type === 'changed' || msg.type === 'tap') bellSoon();
     if (msg.type === 'changed') { if (!here()) newsSoon(); else { if (msg.rev > state.rev) sync(); if (many()) newsSoon(); } }
-    if (msg.type === 'tap') { if (here()) sawTap(id, msg.at); else newsSoon(); emit('tap', { ...msg, space: id }); }
+    if (msg.type === 'tap') { if (here()) sawTap(id, msg.at); else newsSoon(); openTap({ ...msg, space: id }).then((t) => emit('tap', t)); }
   };
   ws.onclose = () => {
     clearInterval(c.ping);
@@ -1160,9 +1163,68 @@ async function fetchTaps() {
     const since = tapsAt(space);
     const r = await api('GET', `/api/spaces/${space}/taps${since ? `?since=${since}` : ''}`);
     sawTap(space, since ? r.taps[0]?.at : r.now);
-    if (r.taps.length) emit('missed', r.taps.map((t) => ({ ...t, space })));
+    if (r.taps.length) emit('missed', await Promise.all(r.taps.map((t) => openTap({ ...t, space }))));
   } catch { /* next time */ } finally { fetchingTaps.delete(space); }
 }
+/** A tap in someone's own words, ready to show. In a private space the server only knows that there was one ("Yael
+ *  sent you a tap"): the words and the picture come encrypted beside it, and `words` stays if they can't be read here. */
+export async function openTap(t) {
+  if (t.words) {
+    const o = await E.openRow(await spaceKey(t.space), 'tap', { words: t.words });
+    return o?.words ? { ...t, words: null, icon: o.icon, text: t.text.replace(/ sent you a tap$/, () => ` ${o.words}`) } : t;
+  }
+  return t.icon && t.text.endsWith(` ${t.icon}`) ? { ...t, text: t.text.slice(0, -t.icon.length - 1) } : t;
+}
+
+/** Sends a tap to someone, or everyone: a plain heart, one the app comes with (`say`), or your own words. */
+export async function sendTap(quick, to) {
+  const space = state.spaceId, own = quick && !quick.say;
+  let what = quick?.say ? { say: quick.say } : {};
+  if (own && !isPrivate()) what = { icon: quick.icon, line: quick.line };
+  if (own && isPrivate()) {
+    const key = await spaceKey(space);
+    if (!key) throw new NoKeyYet();
+    what = await E.sealRow(key, 'tap', { words: quick.line, icon: quick.icon });
+  }
+  return api('POST', `/api/spaces/${space}/tap`, quick || to ? { ...what, to: to || undefined } : undefined);
+}
+
+// ---------- your own quick taps ----------
+// One list per space, yours alone. state.taps: { same, list } or null for the ones the app comes with. `same` keeps the
+// list alike in all your spaces: each still has its own copy, encrypted if that space is private.
+
+let tapsTurn = 0;
+async function tapsOut(space, taps, e2e = state.spaces.find((s) => s.id === space)?.e2e) {
+  if (!taps || !e2e) return taps;
+  const key = await spaceKey(space);
+  if (!key) throw new NoKeyYet();
+  return (await E.sealRow(key, 'taps', { taps })).taps;
+}
+/** Saves the list for the space on screen, and for the others if it's the same everywhere (now or until now).
+ *  Returns the names of the spaces it couldn't change. */
+export async function saveTaps(taps) {
+  const id = state.spaceId, all = !!(taps?.same || state.taps?.same);
+  if (!state.online) throw new Error('You’re offline. Quick taps can be changed once you’re back.');
+  tapsTurn++;
+  await api('PUT', `/api/spaces/${id}/quick`, { taps: await tapsOut(id, taps) });
+  tapsTurn++;
+  if (state.spaceId === id) state.taps = taps;
+  const missed = [];
+  // Turned off just now: the others keep their list, on its own from here on.
+  if (all) for (const s of state.spaces) if (s.id !== id) await tapsOut(s.id, taps).then((t) => api('PUT', `/api/spaces/${s.id}/quick`, { taps: t })).catch(() => missed.push(spaceName(s.id)));
+  persist();
+  emit('change');
+  return missed;
+}
+/** The list as the server has it, opened. One from before the space turned private (or stopped being) is saved again. */
+async function takeTaps(r, key, space) {
+  const o = E.isE2E(r.taps) ? await E.openRow(key, 'taps', { taps: r.taps }) : { taps: r.taps ?? null };
+  if (o?.taps && (key || !r.space.e2e) && E.isE2E(r.taps) !== !!r.space.e2e) {
+    tapsOut(space, o.taps, r.space.e2e).then((taps) => api('PUT', `/api/spaces/${space}/quick`, { taps })).catch(() => {});
+  }
+  return o?.taps ?? null;
+}
+
 const clearTaps = () => { for (const k of Object.keys(localStorage)) if (k === 'heartmap-missed' || k === 'heartmap-push-asked' || k.startsWith(TAPS_AT) || k.startsWith('heartmap-seen:') || k.startsWith('heartmap-wall:')) localStorage.removeItem(k); };
 
 let signingOut = false;

@@ -2494,3 +2494,50 @@ test('bell: the last 30 days of notifications, read on every device, without usi
   await m.post(`${b}/leave`);
   assert.equal((await m.get('/api/bell')).body.list.filter((n) => n.space_id === space).length, 0);
 });
+
+test('quick taps: your own list per space, sent in your own words, and only encrypted ones in a private space', async () => {
+  const E = await import('../public/js/e2e.js');
+  const { env, a, b, space, riley } = await couple();
+  const url = (p) => `/api/spaces/${space}${p}`, NEW = { 'x-heartmap-e2e': '1' };
+  const sync = async (cl) => (await cl.req('GET', url('/sync?since=0'), undefined, NEW)).body;
+  assert.equal((await sync(a)).taps, null, 'the usual four until you change them');
+  const tacos = { icon: '🌮', label: 'Tacos?', line: 'wants  tacos\n' };
+  const r = await a.put(url('/quick'), { taps: { same: 1, list: [tacos, { icon: '<b>', label: 'Hug', line: 'sends a big hug', say: 'hug' }, { label: 'x'.repeat(99), line: 'y'.repeat(99), say: 'toString' }] } });
+  assert.deepEqual(r.body.taps, { same: true, list: [{ icon: '🌮', label: 'Tacos?', line: 'wants tacos' }, { icon: null, label: 'Hug', line: 'sends a big hug', say: 'hug' }, { icon: null, label: 'x'.repeat(24), line: 'y'.repeat(60) }] });
+  assert.deepEqual((await sync(a)).taps, r.body.taps);
+  assert.equal((await sync(b)).taps, null, 'nobody else gets it');
+  assert.doesNotMatch(JSON.stringify([await sync(b), (await b.get(url('/export'))).body, (await a.get(url('/export'))).body]), /tacos/i);
+  if (!process.env.HEARTMAP_TEST_PLAIN) assert.doesNotMatch((await env.DB.prepare('SELECT taps FROM people WHERE taps IS NOT NULL').first()).taps, /tacos/);
+  assert.equal((await a.put(url('/quick'), { taps: { list: Array(13).fill(tacos) } })).status, 400);
+  assert.equal((await a.put(url('/quick'), { taps: { list: [{ label: 'No words' }] } })).status, 400);
+
+  const start = (await b.get(url('/taps'))).body.now;
+  await new Promise((done) => setTimeout(done, 3));
+  await a.post(url('/tap'), tacos);
+  const p = env.HUB.pokes.findLast((x) => x.type === 'tap');
+  assert.deepEqual([p.say, p.text, p.icon], ['tap', 'Yael wants tacos', '🌮'], 'an older app shows the words with a heart');
+  let n = (await b.get('/api/notices')).body.find((x) => x.kind === 'tap');
+  assert.deepEqual([n.title, n.icon, n.extra], ['Yael wants tacos 🌮', '🌮', undefined]);
+  const t = (await b.get(url(`/taps?since=${start}`))).body.taps[0];
+  assert.deepEqual([t.text, t.icon, t.say], ['Yael wants tacos 🌮', '🌮', 'tap']);
+  assert.equal((await a.post(url('/tap'), { words: 'e2e1:AAAA' })).status, 409, 'not in a space that isn’t private');
+
+  await a.post(url('/privacy'), { want: 'on' }); await b.post(url('/privacy'), { want: 'on' });
+  const key = await E.newSpaceKey();
+  assert.equal((await a.post(url('/privacy/start'), { key_check: await E.keyCheck(key) })).status, 200);
+  assert.equal((await a.put(url('/quick'), { taps: { list: [tacos] } })).status, 409, 'nor plain words in a private one');
+  assert.equal((await a.post(url('/tap'), tacos)).status, 409);
+  const sealed = (await E.sealRow(key, 'taps', { taps: { same: false, list: [tacos] } })).taps;
+  assert.equal((await a.put(url('/quick'), { taps: sealed })).status, 200);
+  assert.deepEqual((await E.openRow(key, 'taps', { taps: (await sync(a)).taps })).taps.list, [tacos]);
+  await a.post(url('/tap'), await E.sealRow(key, 'tap', { words: 'wants tacos', icon: '🌮' }));
+  n = (await b.get('/api/notices')).body.find((x) => x.kind === 'tap');
+  assert.deepEqual([n.title, n.body], ['Yael sent you a tap', 'Open Heartmap to see it.']);
+  assert.equal((await E.openRow(key, 'tap', n)).words, 'wants tacos');
+  assert.ok((await b.get('/api/bell')).body.list.some((x) => x.words === n.words));
+  await a.post(url('/tap'), { say: 'miss', to: riley });
+  assert.equal(env.HUB.pokes.findLast((x) => x.type === 'tap').text, 'Yael misses you', 'the usual ones work as before');
+
+  assert.equal((await a.post(url('/leave'))).status, 200);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE taps IS NOT NULL').first()).n, 0, 'gone with whoever leaves');
+});

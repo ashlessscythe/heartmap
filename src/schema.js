@@ -237,4 +237,8 @@ export const MIGRATIONS = [
   // The comment this one replies to, however deep; how many levels are drawn is up to the app (see comments.js).
   'ALTER TABLE comments ADD COLUMN parent_id TEXT',
   'CREATE INDEX IF NOT EXISTS comments_parent ON comments(parent_id) WHERE parent_id IS NOT NULL',
+  // This person's own quick taps in the space (sealed; NULL: the ones the app comes with), and what a tap's notice
+  // carries besides its title: a picture, or in a private space the encrypted words.
+  'ALTER TABLE people ADD COLUMN taps TEXT',
+  'ALTER TABLE notices ADD COLUMN extra TEXT',
 ];

@@ -1,10 +1,10 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v37';
+const VERSION = 'heartmap-v38';
 const SHELL = [
   '/app', '/', '/welcome/go.js', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
-  '/js/app.js', '/js/wall.js', '/js/bell.js', '/js/comments.js', '/js/kids.js', '/js/journal.js', '/js/rich.js', '/js/look.js', '/js/share.js', '/js/picture.js', '/js/questions.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/widget.js', '/js/zip.js', '/js/apple.js',
+  '/js/app.js', '/js/wall.js', '/js/bell.js', '/js/comments.js', '/js/taps.js', '/js/kids.js', '/js/journal.js', '/js/rich.js', '/js/look.js', '/js/share.js', '/js/picture.js', '/js/questions.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/widget.js', '/js/zip.js', '/js/apple.js',
   '/fonts/nunito-latin-400-normal.woff2', '/fonts/nunito-latin-600-normal.woff2', '/fonts/nunito-latin-700-normal.woff2',
   '/fonts/nunito-latin-800-normal.woff2', '/fonts/fredoka-latin-500-normal.woff2', '/fonts/fredoka-latin-600-normal.woff2',
   '/vendor/maplibre/maplibre-gl.js', '/vendor/maplibre/maplibre-gl.css', '/import-template.md',
@@ -63,7 +63,7 @@ self.addEventListener('push', (e) => {
     if (!Array.isArray(list) || !list.length) list = [{ id: 'hm', kind: 'note', title: 'Heartmap', body: 'Something new in your story.' }];
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const n of list.slice(0, 3)) {
-      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', at: n.created_at, text: n.title, space: n.space_id });
+      if (n.kind === 'tap') for (const c of open) c.postMessage({ type: 'tap', at: n.created_at, text: n.title, icon: n.icon, words: n.words, space: n.space_id });
       await self.registration.showNotification(n.title, {
         body: n.body || '', tag: n.id, // one each: a shared tag would swap the old one out without a sound
         icon: '/icon-192.png', badge: '/icon-192.png',

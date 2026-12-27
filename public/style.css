@@ -541,3 +541,25 @@ textarea.jtitle { min-height: 34px; margin-top: 4px; font-family: var(--font-hea
 .jpanel .box { width: 100%; max-width: 560px; max-height: 85dvh; overflow-y: auto; background: var(--cream); border-radius: 30px 30px 0 0; padding: 22px 20px calc(20px + var(--safe-b) + max(var(--kb, 0px), var(--vk, 0px))); display: flex; flex-direction: column; gap: 14px; }
 .jpanel h3 { font-size: 22px; }
 .jread { font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* quick taps: the buttons on Home, the list and the page for one */
+.chips.quick .tap-art { line-height: 1; }
+.chip.edit { border-style: dashed; background: none; color: var(--muted); text-decoration: none; }
+.tap-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.tap-pic { width: 44px; height: 44px; flex-shrink: 0; display: grid; place-items: center; border: 2px solid transparent; border-radius: 14px; padding: 0; background: var(--pink); color: var(--rose); font-size: 24px; line-height: 1; overflow: hidden; }
+.tap-pic.new { border: 2px dashed var(--line); background: none; }
+.card.tap-list { gap: 0; padding: 6px 14px; position: relative; }
+.tap-line { display: flex; align-items: center; background: var(--white); }
+.tap-line + .tap-line, .tap-line + .item.add { border-top: 1px solid var(--line); }
+.tap-line .item { flex: 1; min-width: 0; }
+.tap-line.lifted { position: relative; z-index: 1; box-shadow: var(--shadow); }
+.tap-list .item { border-radius: 0; }
+.item.add .t { color: var(--rose-ink); }
+.grip { width: 44px; min-height: 48px; display: grid; place-items: center; border: none; background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.tap-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.tap-picks .tap-pic { width: 100%; background: var(--white); border-color: var(--line); }
+.tap-picks .tap-pic[aria-pressed="true"] { border-color: var(--rose); background: var(--pink); }
+.tap-says { display: flex; align-items: center; gap: 10px; }
+.tap-says input { flex: 1; min-width: 0; }
+.tap-note { display: flex; align-items: center; gap: 12px; }
+.tap-note small { display: block; color: var(--muted); }

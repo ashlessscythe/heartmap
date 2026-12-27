@@ -127,7 +127,7 @@ await Y.click('[data-act="theme"][data-t="blush"]');
 await Y.goto(`${BASE}/app#/home`);
 await M.goto(`${BASE}/app#/home`);
 await Y.waitForTimeout(1500);
-await M.click('[data-act="tap"][data-say="hug"]');
+await M.click('[data-act="quick"]:has-text("Big hug")');
 await Y.waitForSelector('.tap-burst .from:has-text("Family")');
 await shot(Y, 's5-heart-from-family');
 await Y.waitForSelector('.space-pill .news');

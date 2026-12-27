@@ -14,6 +14,7 @@ import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLoc
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
 import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments, selecting } from './comments.js';
 import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
+import { useTaps, tapArt, quickChips, tapsCard, viewTaps, viewTap, tapsAct, resetTaps, startTap, sorting } from './taps.js';
 import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
 import { useJournal, journalForm, journalPage, journalAct, journalTitle, setKind, pickUpDraft, dropDraft, flushDraft, fit, written as writtenEntry, listen as listenJournal } from './journal.js';
@@ -85,12 +86,13 @@ async function route() {
     return startReplay(year, () => (history.length > 1 ? history.back() : go(`#/${tab}`)));
   }
   stopReplay();
-  if (['moment', 'log', 'person', 'post', 'question', 'write'].includes(r.name)) {
+  if (['moment', 'log', 'person', 'post', 'question', 'write', 'taps', 'tap'].includes(r.name)) {
     if (['post', 'question', 'write'].includes(r.name) && !app.querySelector('.page, .mapwrap')) tab = 'wall';
     if (!app.querySelector('.page, .mapwrap')) renderTab();
     // The app looks again once it has heard from the server: what's being typed by then stays.
     if (r.name === 'log' && sheetRoute?.name === 'log' && (sheetRoute.arg || '') === (r.arg || '') && ui.form && $('form[data-form="moment"]', sheet)) return;
     const same = sheetRoute?.name === r.name && sheetRoute.arg === r.arg;
+    if (r.name === 'tap' && !same) startTap(r.arg);
     sheetRoute = r;
     renderSheet();
     if (!same) sheet.scrollTop = 0;
@@ -143,9 +145,9 @@ function resetScreens() {
   closeSheet();
   $('.viewer')?.remove(); $('.space-menu')?.remove(); $('.writer-menu')?.remove();
   Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
-  resetWall();
+  resetWall(); resetTaps();
   importData = null; importPhotos = new Map(); places = {};
-  if (/^#\/(moment|post|question|write|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
+  if (/^#\/(moment|post|question|write|log|person|replay|search|taps?)/.test(location.hash)) history.replaceState(null, '', '#/home');
   app.innerHTML = '';
   scrollTo(0, 0);
 }
@@ -210,6 +212,9 @@ function renderSheet() {
       if (label && $('input[name=label]', f)) $('input[name=label]', f).value = label;
       if (body) $('textarea', f).value = body;
     }
+  } else if (r.name === 'taps' || r.name === 'tap') {
+    if (!S.others().length || S.presenting()) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
+    sheet.innerHTML = `<div class="inner">${r.name === 'taps' ? viewTaps() : viewTap()}</div>`;
   } else {
     if (r.arg && !S.isShown(S.state.moments[r.arg])) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (!ui.form || ui.form.forId !== (r.arg || null)) ui.form = newForm(r.arg ? S.state.moments[r.arg] : null);
@@ -239,7 +244,7 @@ const back = () => (history.length > 1 ? history.back() : go(`#/${tab === 'us' ?
   let x0 = 0, y0 = 0, dx = 0, on = false, dragging = false;
   const sideways = (el) => { for (let e = el; e && e !== sheet; e = e.parentElement) if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true; return false; };
   sheet.addEventListener('touchstart', (e) => {
-    on = ['moment', 'person', 'post', 'question'].includes(sheetRoute?.name) && e.touches.length === 1 && !e.target.closest('input, textarea, select, .maplibregl-map') && !sideways(e.target);
+    on = ['moment', 'person', 'post', 'question', 'taps'].includes(sheetRoute?.name) && e.touches.length === 1 && !e.target.closest('input, textarea, select, .grip, .maplibregl-map') && !sideways(e.target);
     if (!on) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; dragging = false;
   }, { passive: true });
@@ -312,8 +317,8 @@ S.on((type, data) => {
 function redrawChanged() {
   if (!S.state.spaceId) return;
   const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
-  const viewing = ['moment', 'person', 'post', 'question', 'write'].includes(sheetRoute?.name);
-  if (viewing && !typingInSheet && !selecting() && !$('#person-edit form', sheet)) renderSheet();
+  const viewing = ['moment', 'person', 'post', 'question', 'write', 'taps'].includes(sheetRoute?.name);
+  if (viewing && !typingInSheet && !selecting() && !sorting() && !$('#person-edit form', sheet)) renderSheet();
   if (!sheetRoute || viewing) {
     const y = scrollY;
     const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
@@ -369,6 +374,7 @@ useWall({
 });
 useComments({ avatar, nameOf, when: (ms) => when(ms), refresh: () => redrawChanged(), redraw: () => { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } });
 useBell({ ago: (ms) => ago(ms), mePic: () => mePic(), openSpace, go });
+useTaps({ sheet, go, back, land, sendTap, redraw: () => { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } });
 useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: () => rerenderForm(false), restart: () => { const { forId } = ui.form; ui.form = newForm(forId ? S.state.moments[forId] : null); if (!forId) setKind(ui.form, 'journal'); ui.form.kindTouched = true; rerenderForm(false); },
   placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });
 listenJournal(sheet);
@@ -504,7 +510,7 @@ function viewHome() {
     ${pendingCard()}${S.requests().map(requestCard).join('')}${missedCard()}${pushCard()}${privacyCards()}${votes}${invite}${S.state.space?.long_distance && partner ? apartCard() : ''}${nextCard}${dueCard()}${annivCard}${birthdayCard()}${replayCard()}${memoryCard}
     ${S.isCircle() ? `<label class="tap-to small">Send to <select id="tap-to"><option value="">everyone</option>${S.others().map((p) => `<option value="${esc(p.id)}" ${ui.tapTo === p.id ? 'selected' : ''}>${esc(p.display_name)}</option>`).join('')}</select></label>` : ''}
     ${!S.others().length ? '' : `<button class="btn dark" data-act="tap">${icon('heart', 20, 'style="color:var(--pink-2)"')} Send a tap</button>
-    <div class="chips quick" role="group" aria-label="Quick sends">${QUICK.map(([k, label]) => `<button class="chip" data-act="tap" data-say="${k}">${label}</button>`).join('')}</div>`}
+    ${quickChips()}`}
     <div class="card"><div class="row"><h3 class="grow">Recent moments</h3>${past.length && !solo() ? `<button class="btn quiet hide-seen" data-act="home-hide-seen" aria-pressed="${hide}">${icon(hide ? 'eyeoff' : 'eye', 18)} ${hide ? 'Show seen' : 'Hide seen'}</button>` : ''}</div>
       ${past.length ? recent.length ? `<div class="list">${recent.map((m) => momentRow(m, { fade: !solo() })).join('')}</div>` : '<p class="caught-up"><span>You’re all caught up</span></p>'
         : `<div class="empty"><p>Log your first date, trip or milestone and it shows up here, on the calendar and on your map.</p>
@@ -547,9 +553,6 @@ function writerMenu() {
     `<button role="menuitemradio" aria-checked="${p.id === S.actingId()}" data-act="as" data-id="${esc(p.id)}">${avatar(p)}<span class="grow">${esc(p.display_name)}</span>${p.id === S.state.meId ? '<small class="muted">you</small>' : ''}</button>`).join('')}${ui.form ? '' : `<a class="btn quiet" href="#/us">${icon('us', 18)} People and settings</a>`}</div>`;
 }
 
-const TAP_ART = { miss: '💌', hug: '🤗', morning: '☀️', night: '🌙' };
-const QUICK = [['miss', 'Miss you'], ['hug', 'Big hug'], ['morning', 'Good morning'], ['night', 'Goodnight']];
-
 /** Long-distance mode: both clocks, how far apart, the next visit and a good time to call. */
 function apartCard() {
   const me = S.state.people[S.state.meId], them = S.partner();
@@ -573,20 +576,20 @@ function apartCard() {
   </div>`;
 }
 
-async function sendTap(say) {
+/** Sends a heart, or one of your quick taps ({ icon, label, line, say? }). */
+async function sendTap(quick) {
   const to = S.isCircle() ? ($('#tap-to')?.value || null) : null;
   ui.tapTo = to;
   const p = to ? S.state.people[to] : S.partner();
   if (!S.state.online) return toast('You are offline. Taps need a connection.');
   buzz([20, 40, 20]);
   try {
-    const r = await S.api('POST', `/api/spaces/${S.state.spaceId}/tap`, say || to ? { say, to: to || undefined } : undefined);
+    const r = await S.sendTap(quick, to);
     const who = p?.display_name || (S.isCircle() ? 'everyone' : 'your person');
-    const note = QUICK.find(([k]) => k === say)?.[1];
+    const note = quick?.label;
     toast(r.to ? (note ? `“${note}” sent to ${who} ♥` : `Sent to ${who} ♥`) : p ? `${p.display_name} will feel it once they join.` : 'They will feel it once they join.');
   } catch (e) { toast(e.message); }
 }
-const tapArt = (say, size) => (TAP_ART[say] ? `<span class="tap-art" style="font-size:${Math.round(size * 0.8)}px" aria-hidden="true">${TAP_ART[say]}</span>` : icon('heart', size, 'fill="currentColor"'));
 const shownTaps = new Set(); // the live socket, the service worker and the catch-up fetch can each bring the same one
 function receiveTap(msg) {
   const other = msg.space && msg.space !== S.state.spaceId; // it also waits in that space until it's opened
@@ -596,7 +599,7 @@ function receiveTap(msg) {
   const el = document.createElement('div');
   el.className = 'tap-burst';
   el.setAttribute('role', 'status');
-  el.innerHTML = `${tapArt(msg.say, 160)}<p>${esc(msg.text || `${msg.name} is thinking of you`)}${other && S.spaceName(msg.space) ? `<small class="from">${esc(S.spaceName(msg.space))}</small>` : ''}</p>`;
+  el.innerHTML = `${tapArt(msg, 160)}<p>${esc(msg.text || `${msg.name} is thinking of you`)}${other && S.spaceName(msg.space) ? `<small class="from">${esc(S.spaceName(msg.space))}</small>` : ''}</p>`;
   document.body.append(el);
   setTimeout(() => el.remove(), 3400);
 }
@@ -610,7 +613,7 @@ function addMissed(taps) {
   const fresh = taps.filter((t) => !shownTaps.has(t.at));
   if (!fresh.length) return;
   for (const t of fresh) shownTaps.add(t.at);
-  const list = [...missedTaps(), ...fresh.map(({ at, text, say, space }) => ({ at, text, say, space }))].sort((a, b) => b.at - a.at).slice(0, 20);
+  const list = [...missedTaps(), ...fresh.map(({ at, text, say, icon: pic, space }) => ({ at, text, say, icon: pic, space }))].sort((a, b) => b.at - a.at).slice(0, 20);
   localStorage.setItem(MISSED, JSON.stringify(list));
   if (tab === 'home' && !sheetRoute && app.querySelector('.page') && !app.contains(document.activeElement)) renderTab();
 }
@@ -622,7 +625,7 @@ function missedCard() {
   const list = missedTaps().filter(missedHere);
   if (!list.length) return '';
   return `<div class="card pink missed"><p class="eyebrow">While you were away</p><div class="list">
-    ${list.slice(0, 5).map((t) => `<div class="item"><span class="miss-art">${tapArt(t.say, 26)}</span><span class="grow"><span class="t">${esc(t.text)}</span></span><span class="d">${esc(ago(t.at))}</span></div>`).join('')}
+    ${list.slice(0, 5).map((t) => `<div class="item"><span class="miss-art">${tapArt(t, 26)}</span><span class="grow"><span class="t">${esc(t.text)}</span></span><span class="d">${esc(ago(t.at))}</span></div>`).join('')}
     </div>${list.length > 5 ? `<p class="small muted">and ${plural(list.length - 5, 'more')}</p>` : ''}
     <button class="btn quiet" data-act="missed-ok" style="align-self:flex-start;min-height:40px">Got it</button></div>`;
 }
@@ -1146,6 +1149,7 @@ function viewUs() {
       ${S.state.space?.family ? '' : `<button class="btn quiet" data-act="add-kid" style="min-height:40px">${icon('plus', 18)} Add a kid</button><button class="btn quiet" data-act="add-profile" style="min-height:40px">${icon('plus', 18)} Add a profile on this phone</button>`}</div>` : ''}
     ${partner ? `<label class="switch"><span>Long distance<small class="d" style="display:block;font-weight:600">Both clocks, how far apart, next visit and a good time to call, on Home</small></span><input type="checkbox" data-act="long-distance" ${S.state.space?.long_distance ? 'checked' : ''}></label>` : ''}</div>
     ${spacesCard()}
+    ${tapsCard()}
     ${themeCard()}
     ${S.others().filter((p) => !p.joined).map((p) => `<div class="card pink"><h3>Invite ${esc(p.display_name)}</h3>
       <p class="small">Send them this link. When they open it, Heartmap sets them up and your space is shared${S.isCircle() ? ' with them' : ''}.</p>
@@ -2056,12 +2060,12 @@ document.addEventListener('click', async (e) => {
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
   if (journalAct(act, el, e)) return;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await commentAct(act, el) || await bellAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await commentAct(act, el) || await bellAct(act, el) || await tapsAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
     case 'home-hide-seen': { S.setHidesSeen('home', !S.hidesSeen('home')); const y = scrollY; renderTab(); scrollTo(0, y); $('[data-act="home-hide-seen"]')?.focus({ preventScroll: true }); break; }
-    case 'tap': sendTap(el.dataset.say); break;
+    case 'tap': sendTap(); break;
     case 'missed-ok': localStorage.setItem(MISSED, JSON.stringify(missedTaps().filter((t) => !missedHere(t)))); renderTab(); break;
     case 'push-later': localStorage.setItem(PUSH_ASKED, '1'); renderTab(); toast('You can turn them on any time in Us.'); break;
     case 'push-on':
@@ -2565,7 +2569,7 @@ document.addEventListener('submit', async (e) => {
   await initBio();
   // Updated while a kid had the phone (apps up to 1.23): only a parent's passcode opens it, once.
   if (withKid()) { await lockScreen({ ...forgot, handBack: true }); kidDone(); } else await lockScreen(forgot);
-  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') receiveTap(e.data); });
+  navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.type === 'tap') S.openTap(e.data).then(receiveTap); });
   await S.init();
   await resumeApple();
   W.start();

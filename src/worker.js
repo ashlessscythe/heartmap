@@ -56,6 +56,8 @@ export const SAYS = {
   morning: ['says good morning', 'Have a lovely day.'],
   night: ['says goodnight', 'Sleep well ♥'],
 };
+/** What the server says for a tap whose words it can't read. The app puts the words in its place (store.js). */
+const SENT_TAP = 'sent you a tap';
 
 export class HttpError extends Error {
   constructor(status, msg) { super(msg); this.status = status; }
@@ -103,7 +105,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '29';
+const SCHEMA_VERSION = '30';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -403,6 +405,35 @@ async function sealNick(env, space, personId, text) {
 }
 const openNick = (env, space, personId, v) => (v ? openText(env, nickAad(space, personId), v) : null);
 
+// A person's own quick taps in a space, theirs alone like their name for it (only their own sync has them). NULL means
+// the ones the app comes with. In a private space the list is text the phone encrypted.
+const TAPS_MAX = 12, TAP_ICON = 16, TAP_LABEL = 24, TAP_LINE = 60;
+const tapsAad = (space, personId) => `taps:${space}:${personId}`;
+const oneLine = (v, max) => cleanText(typeof v === 'string' ? v.replace(/\s+/g, ' ') : v, max);
+/** One emoji (or a few), never words: anything else is left out and the app shows a heart. */
+function cleanIcon(v) {
+  const t = oneLine(v, 40);
+  return t && t.length <= TAP_ICON && !/[\p{L}<>&]/u.test(t) && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(t) ? t : null;
+}
+async function sealTaps(env, space, personId, v, e2e) {
+  if (v == null) return null;
+  if (e2e || isE2E(v)) return sealText(env, tapsAad(space, personId), cleanOr(v, e2e, 0));
+  if (!Array.isArray(v.list) || v.list.length > TAPS_MAX) fail(400, `Up to ${TAPS_MAX} quick taps.`);
+  const list = v.list.map((t) => {
+    const label = oneLine(t?.label, TAP_LABEL), line = oneLine(t?.line, TAP_LINE);
+    if (!label || !line) fail(400, 'A quick tap needs a name and words.');
+    return { icon: cleanIcon(t.icon), label, line, ...(Object.hasOwn(SAYS, t.say) && { say: t.say }) };
+  });
+  return sealText(env, tapsAad(space, personId), JSON.stringify({ same: !!v.same, list }));
+}
+async function openTaps(env, space, personId, v) {
+  if (!v) return null;
+  const t = await openText(env, tapsAad(space, personId), v);
+  return isE2E(t) ? t : JSON.parse(t);
+}
+/** What a tap's notice carries besides its words: the picture, and in a private space the encrypted words. */
+const withExtra = ({ extra, ...n }) => ({ ...n, ...(extra && JSON.parse(extra)) });
+
 /** For someone in several spaces, a notice says which one it's from, by their own name for it if they gave it one
  *  (unless its title already does). */
 async function naming(env, notice) {
@@ -437,8 +468,8 @@ export async function notify(env, accountIds, notice, fetchImpl = fetch, ctx = n
     for (const a of accountIds) {
       const id = notice.id ? `${notice.id}:${a}` : uid();
       const t = await seal(env, 'notices', wordsFor(a), a, id);
-      const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, created_at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        id, a, notice.space_id ?? null, notice.kind, t.title, t.body, now, quiet.has(a) ? 1 : 0);
+      const r = await run(env, 'INSERT OR IGNORE INTO notices (id, account_id, space_id, kind, title, body, extra, created_at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, a, notice.space_id ?? null, notice.kind, t.title, t.body, t.extra, now, quiet.has(a) ? 1 : 0);
       if (r.meta.changes && !quiet.has(a)) fresh.push(a);
     }
     if (!fresh.length) return 0;
@@ -644,7 +675,7 @@ async function removePerson(env, ctx, space, p, how, by) {
   const rev = await bump(env, space);
   await erasePicture(env, p.id, rev);
   await env.DB.batch([
-    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, quiet = 0, nick = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
+    q(env, 'UPDATE people SET account_id = NULL, gone = 1, admin = 0, quiet = 0, nick = NULL, taps = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), p.id),
     q(env, 'DELETE FROM codes WHERE person_id = ?', p.id),
     q(env, 'DELETE FROM removal_votes WHERE space_id = ? AND (target = ? OR voter = ?)', space, p.id, p.id),
     q(env, 'DELETE FROM privacy_votes WHERE space_id = ? AND voter = ?', space, p.id),
@@ -1247,7 +1278,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     // An app that just learned about journal entries fetches again too: it may have been given some as happenings.
     view: (journals ? 'j' : '') + (kids.length || share.length ? JSON.stringify([0, kids, share.map((r) => r.person_id)]) : ''),
     // pictures: whose profile picture this person sets. The whole list each time.
-    kids, pictures: sets, pictures_hidden: hiddenPics.filter((id) => runs || sets.includes(id)), removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick),
+    kids, pictures: sets, pictures_hidden: hiddenPics.filter((id) => runs || sets.includes(id)), removals, hides, reports, quiet: !!me.quiet, nick: await openNick(env, space, pid, me.nick), taps: await openTaps(env, space, pid, me.taps),
     // Moments that are also in another space this device opens. The whole list each time, like hides.
     links: who ? await linkedTo(env, who, space, me) : [],
     post_links: who ? await linkedPosts(env, who, space, me) : [],
@@ -1986,10 +2017,10 @@ async function api(request, env, ctx, url) {
   if (path === '/api/handed' && method === 'POST') return json({ ok: true });
   if (path === '/api/notices' && method === 'GET') {
     const only = me.scope ? ` AND space_id IN (${me.scope.map(() => '?').join(',')})` : '', ids = me.scope || [];
-    const list = await openAll(env, 'notices', await all(env, `SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND seen = 0${only} ORDER BY created_at DESC LIMIT 10`, me.accountId, ...ids), me.accountId);
+    const list = await openAll(env, 'notices', await all(env, `SELECT id, space_id, kind, title, body, extra, created_at FROM notices WHERE account_id = ? AND seen = 0${only} ORDER BY created_at DESC LIMIT 10`, me.accountId, ...ids), me.accountId);
     await run(env, `UPDATE notices SET seen = 1 WHERE account_id = ? AND seen = 0${only}`, me.accountId, ...ids);
     await run(env, 'DELETE FROM notices WHERE account_id = ? AND created_at < ?', me.accountId, Date.now() - 30 * 86400e3);
-    return json(list);
+    return json(list.map(withExtra));
   }
   // The app's own list of notifications (the bell): the last 30 days, read or not. Unlike /api/notices, looking here
   // doesn't mark them as shown, so a push on its way still has its words.
@@ -1998,9 +2029,9 @@ async function api(request, env, ctx, url) {
     const now = Date.now();
     await run(env, 'UPDATE accounts SET bell_at = ? WHERE id = ? AND bell_at IS NULL', now, me.accountId);
     // Someone who has left a space, or muted it: gone from the list, and there without a dot.
-    const rows = await all(env, `SELECT n.id, n.space_id, n.kind, n.title, n.body, n.created_at, p.quiet FROM notices n LEFT JOIN people p ON p.space_id = n.space_id AND p.account_id = n.account_id AND p.deleted = 0
+    const rows = await all(env, `SELECT n.id, n.space_id, n.kind, n.title, n.body, n.extra, n.created_at, p.quiet FROM notices n LEFT JOIN people p ON p.space_id = n.space_id AND p.account_id = n.account_id AND p.deleted = 0
       WHERE n.account_id = ? AND n.created_at > ? AND (n.space_id IS NULL OR p.id IS NOT NULL)${only} ORDER BY n.created_at DESC LIMIT 60`, me.accountId, now - 30 * 86400e3, ...ids);
-    const list = (await openAll(env, 'notices', rows, me.accountId)).map(({ quiet, ...n }) => ({ ...n, quiet: !!quiet }));
+    const list = (await openAll(env, 'notices', rows, me.accountId)).map(({ quiet, ...n }) => ({ ...withExtra(n), quiet: !!quiet }));
     return json({ at: (await first(env, 'SELECT bell_at FROM accounts WHERE id = ?', me.accountId)).bell_at, list });
   }
   if (path === '/api/bell' && method === 'PUT') {
@@ -2103,6 +2134,12 @@ async function api(request, env, ctx, url) {
     const sealed = await sealNick(env, space, person.id, (await body(request)).nick);
     await run(env, 'UPDATE people SET nick = ? WHERE id = ?', sealed, person.id);
     return json({ nick: await openNick(env, space, person.id, sealed) });
+  }
+  // Your own quick taps here; null goes back to the usual ones. Nobody else is told, like your name for the space.
+  if (rest[0] === 'quick' && rest.length === 1 && method === 'PUT') {
+    const sealed = await sealTaps(env, space, person.id, (await body(request)).taps, e2e);
+    await run(env, 'UPDATE people SET taps = ? WHERE id = ?', sealed, person.id);
+    return json({ taps: await openTaps(env, space, person.id, sealed) });
   }
   if (rest[0] === 'people' && rest[1] && method === 'PUT') {
     const b = await body(request);
@@ -2516,21 +2553,31 @@ async function api(request, env, ctx, url) {
       if (!only || only.id === person.id) fail(404, 'No such person.');
       to = only.account_id ? [only.account_id] : [];
     }
-    const say = SAYS[b.say] ? b.say : 'tap';
-    const [line, sub] = SAYS[say];
+    const say = Object.hasOwn(SAYS, b.say) ? b.say : 'tap';
+    let [line, sub] = SAYS[say], extra = null;
+    // Your own words. In a private space only the phones can read them, so the notification can't say them.
+    if (b.words != null) {
+      if (!e2e) fail(409, NOT_PRIVATE);
+      extra = { words: cleanOr(b.words, true, 0, 1000) };
+      [line, sub] = [SENT_TAP, 'Open Heartmap to see it.'];
+    } else if (b.line != null) {
+      if (e2e) fail(409, PRIVATE_NOW);
+      line = oneLine(b.line, TAP_LINE) || line;
+      extra = { icon: cleanIcon(b.icon) };
+    }
     const text = `${person.display_name} ${line}`, at = Date.now();
-    poke(env, ctx, space, { type: 'tap', at, say, from: person.id, name: person.display_name, text, except: me.accountId, ...(only && { only: only.account_id || 'nobody' }) });
-    await notify(env, to, { id: `tap:${person.id}:${at}:${randomToken(6)}`, at, space_id: space, from: person.id, kind: 'tap', title: text, body: sub }, fetch, ctx);
+    poke(env, ctx, space, { type: 'tap', at, say, from: person.id, name: person.display_name, text, ...extra, except: me.accountId, ...(only && { only: only.account_id || 'nobody' }) });
+    await notify(env, to, { id: `tap:${person.id}:${at}:${randomToken(6)}`, at, space_id: space, from: person.id, kind: 'tap', title: extra?.icon ? `${text} ${extra.icon}` : text, body: sub, extra: extra && JSON.stringify(extra) }, fetch, ctx);
     return json({ to: to.length });
   }
   // Taps sent to you after `since` (this server's clock), so a phone that was asleep can show what it missed.
   // Each device keeps its own `since`; the service worker's "seen" marks are left alone.
   if (rest[0] === 'taps' && method === 'GET') {
     const now = Date.now(), since = Number(url.searchParams.get('since')) || now;
-    const rows = await all(env, "SELECT id, space_id, kind, title, body, created_at FROM notices WHERE account_id = ? AND space_id = ? AND kind = 'tap' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
+    const rows = await all(env, "SELECT id, space_id, kind, title, body, extra, created_at FROM notices WHERE account_id = ? AND space_id = ? AND kind = 'tap' AND created_at > ? ORDER BY created_at DESC LIMIT 20",
       me.accountId, space, Math.max(since, now - 3 * 86400e3));
-    const taps = (await openAll(env, 'notices', rows, me.accountId)).map((n) => ({
-      at: n.created_at, text: n.title, say: Object.keys(SAYS).find((k) => n.title.endsWith(` ${SAYS[k][0]}`)) || 'tap',
+    const taps = (await openAll(env, 'notices', rows, me.accountId)).map(withExtra).map((n) => ({
+      at: n.created_at, text: n.title, ...(n.words && { words: n.words }), ...(n.icon && { icon: n.icon }), say: (n.words || 'icon' in n) ? 'tap' : Object.keys(SAYS).find((k) => n.title.endsWith(` ${SAYS[k][0]}`)) || 'tap',
     }));
     return json({ now, taps });
   }

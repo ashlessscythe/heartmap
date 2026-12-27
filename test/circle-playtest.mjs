@@ -168,7 +168,7 @@ const leaked = await Promise.all([ben, dee].map((p) => p.locator('.tap-burst').c
 ok(leaked.every((n) => n === 0), 'a tap to Cy reaches Cy and nobody else');
 await ana.waitForTimeout(2000);
 await ana.selectOption('#tap-to', '');
-await ana.click('[data-act="tap"][data-say="hug"]');
+await ana.click('[data-act="quick"]:has-text("Big hug")');
 for (const p of [ben, cy, dee]) await p.waitForSelector('.tap-burst:has-text("Ana sends a big hug")', { timeout: 8000 });
 ok(true, 'a quick send to everyone reaches Ben, Cy and Dee');
 await shot(dee, 'c03-tap-everyone');

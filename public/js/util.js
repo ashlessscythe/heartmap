@@ -67,6 +67,7 @@ const PATHS = {
   pencil: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
   flag: '<path d="M6 21V4h11l-2 4 2 4H6"/>',
   bin: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  grip: '<path d="M5 8h14M5 12h14M5 16h14"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
 };
 export const icon = (name, size = 22, extra = '') =>

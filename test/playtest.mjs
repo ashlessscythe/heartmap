@@ -114,7 +114,7 @@ ok(true, 'tap arrived live');
 await A.waitForTimeout(400);
 await shot(A, '07-tap');
 await A.waitForSelector('.tap-burst', { state: 'detached' });
-await B.click('[data-say="morning"]');
+await B.click('[data-act="quick"]:has-text("Good morning")');
 await B.waitForSelector('text=“Good morning” sent to Yael');
 await A.waitForSelector('.tap-burst:has-text("Riley says good morning")', { timeout: 8000 });
 await A.waitForTimeout(600);
@@ -123,7 +123,7 @@ ok(true, 'a quick note arrives with its words');
 
 // A closes the app; what Riley sends meanwhile waits on Home, once
 await A.goto('about:blank');
-await B.click('[data-say="miss"]');
+await B.click('[data-act="quick"]:has-text("Miss you")');
 await B.waitForSelector('text=“Miss you” sent to Yael');
 await A.goto(`${BASE}/app#/home`);
 await A.waitForSelector('.missed:has-text("Riley misses you")', { timeout: 8000 });
@@ -180,7 +180,7 @@ await A.click('[data-act="theme"][data-t="blush"]');
 
 // Quick send from B: A sees what was sent
 await B.goto(`${BASE}/app#/home`);
-await B.click('[data-act="tap"][data-say="night"]');
+await B.click('[data-act="quick"]:has-text("Goodnight")');
 await A.waitForSelector('.tap-burst:has-text("Riley says goodnight")', { timeout: 8000 });
 ok(true, 'quick send arrived live with its words');
 

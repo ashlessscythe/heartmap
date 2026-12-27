@@ -5,7 +5,7 @@
 // AES-GCM), after the two people check that both screens show the same number, worked out from the public key.
 //
 // What is encrypted: a moment's title, place, pin and note (packed together into `title`), comments, posts on the
-// wall, little things and gift ideas (label and text packed into `body`), and photos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
+// wall, little things and gift ideas (label and text packed into `body`), quick taps in someone's own words, and photos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
 // encrypted photos are 'HME2' + iv + ciphertext. Anything else passes through, so a space can change over gradually.
 //
 // The AES-GCM additional data is only the kind ('moment', 'comment', 'post', 'note', 'photo'), not the row. Binding it to the
@@ -26,6 +26,8 @@ export const PACKED = {
   comment: ['body'],
   post: ['body'],
   note: ['body', 'label'],
+  tap: ['words', 'icon'], // a quick tap on its way
+  taps: ['taps'], // someone's own list of them
 };
 
 async function encrypt(key, bytes, aad) {

@@ -62,7 +62,7 @@ solo profiles can switch on later without a migration.
   without a pin), day and time (trips get an end day), who was there, a sticker, photos (shrunk on the phone to 1600px
   plus a 480px thumbnail) and a note. Future days default to "plan".
 - **Home**: countdown to the next time together, the next anniversary (within 60 days), "on this day" (or a past memory
-  with a photo), Send a tap with quick sends (Miss you, Big hug, Good morning, Goodnight), recent moments, and search
+  with a photo), Send a tap with your quick taps, recent moments, and search
   (`#/search`: title, place, note, people, comments, month).
 - **Calendar**: month grid with a dot per kind, the chosen day's moments, coming up.
 - **Map**: MapLibre with OpenFreeMap tiles, a pin per place (nearby moments share a pin), filters (all, favorites,
@@ -71,6 +71,11 @@ solo profiles can switch on later without a migration.
 - **Send a tap**: live over the space's WebSocket (the heart or the note's words, big, with a vibration) and as a notification:
   Web Push in browsers, Apple's push in the iPhone app (`src/apns.js`; the words are encrypted for that phone, so Apple
   can't read them). Taps that arrive while the app is closed wait in a "While you were away" card on Home.
+- **Quick taps** (`#/taps`, `public/js/taps.js`): the buttons under Send a tap. Each person has their own list per space
+  (`people.taps`, sealed, up to 12; NULL is the usual four), only ever sent back to them. "Same taps in my other spaces"
+  writes the list to each space. An unchanged usual one goes out as `say`, so every app version knows it; your own go out as
+  `icon` and `line`. In a private space the list and the words are encrypted on the phone: the server says "Yael sent you
+  a tap" and passes `words` along (`notices.extra`) for the app to open.
 - **Reminders**: hourly cron; at 8 am in each person's time zone, a push for anything (not milestones) on that day, and
   "Happy anniversary" for yearly milestones (milestones repeat every year by default; Feb 29 falls on Feb 28).
 - **Long distance** (switch in Us): each person's home city and time zone; Home shows both clocks, the distance or hour
@@ -146,6 +151,7 @@ node test/circle-playtest.mjs         # five-person circle: a browser per person
 node test/spaces-playtest.mjs         # two spaces: switching, offline changes, hearts and news across, joining a second one, leaving
 node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, against a stand-in for Apple (no wrangler dev needed)
 node test/picture-playtest.mjs        # profile pictures: cropping, who can set whose, two spaces, turning private
+node test/taps-playtest.mjs           # quick taps: two phones, your own words, two spaces, then private
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out; a wall post on two walls
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
