@@ -5,7 +5,7 @@
 // AES-GCM), after the two people check that both screens show the same number, worked out from the public key.
 //
 // What is encrypted: a moment's title, place, pin and note (packed together into `title`), comments, posts on the
-// wall, little things and gift ideas (label and text packed into `body`), quick taps in someone's own words, and photos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
+// wall, little things and gift ideas (label and text packed into `body`), quick taps in someone's own words, photos and videos. Encrypted text is 'e2e1:' + base64(iv + ciphertext);
 // encrypted photos are 'HME2' + iv + ciphertext. Anything else passes through, so a space can change over gradually.
 //
 // The AES-GCM additional data is only the kind ('moment', 'comment', 'post', 'note', 'photo'), not the row. Binding it to the
@@ -61,19 +61,20 @@ export async function openRow(key, kind, row) {
   } catch { return null; }
 }
 
-export async function sealBytes(key, buf) {
-  const ct = await encrypt(key, new Uint8Array(buf), 'photo');
+/** `aad` says what the bytes are; pieces of a video are bound to their video and place in it. */
+export async function sealBytes(key, buf, aad = 'photo') {
+  const ct = await encrypt(key, new Uint8Array(buf), aad);
   const out = new Uint8Array(4 + ct.length);
   out.set(MAGIC); out.set(ct, 4);
   return out;
 }
 export const isSealedBytes = (u8) => u8.length > 32 && MAGIC.every((b, i) => u8[i] === b);
 /** Photo bytes, opened if they were sealed. Throws without the key. */
-export async function openBytes(key, buf) {
+export async function openBytes(key, buf, aad = 'photo') {
   const u8 = new Uint8Array(buf);
   if (!isSealedBytes(u8)) return buf;
   if (!key) throw new Error('No key for this photo.');
-  return decrypt(key, u8.subarray(4), 'photo');
+  return decrypt(key, u8.subarray(4), aad);
 }
 
 // ---------- the space key ----------

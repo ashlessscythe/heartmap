@@ -67,6 +67,14 @@ solo profiles can switch on later without a migration.
 - **Calendar**: month grid with a dot per kind, the chosen day's moments, coming up.
 - **Map**: MapLibre with OpenFreeMap tiles, a pin per place (nearby moments share a pin), filters (all, favorites,
   trips, this year), counts, most visited, and "Find pins" for imported places without coordinates.
+- **Videos** (`public/js/video.js`): short clips wherever photos go, up to a minute (a longer one asks which minute). The
+  phone makes them ready with WebCodecs through vendored Mediabunny (MPL-2.0, loaded when first needed): 720p H.264/AAC
+  MP4, no metadata, copied as it is when small enough. A video is a `photos` row whose pictures are a still from it, plus
+  `video` (how many pieces) and `duration`; older apps show the still. Pieces of up to 4 MB go up first
+  (`PUT …/photos/<id>/video/<i>`), then the photo; `video_parts` holds unfinished ones, erased after two days. In a
+  private space each piece is encrypted on its own, bound to its video and place in it. The app fetches the pieces and
+  plays them from a blob, since a `<video>` can't send the token. To rebuild the vendored file, bundle the names
+  `video.js` uses from the `mediabunny` package with esbuild (`--bundle --minify --format=esm --legal-comments=inline`).
 - **Gallery**: every photo by month, and albums (one per moment with photos, trips first, plus Favorites).
 - **Send a tap**: live over the space's WebSocket (the heart or the note's words, big, with a vibration) and as a notification:
   Web Push in browsers, Apple's push in the iPhone app (`src/apns.js`; the words are encrypted for that phone, so Apple
@@ -135,7 +143,7 @@ solo profiles can switch on later without a migration.
 ## Bindings
 - `DB`: D1 `heartmap` (tables in `src/schema.js`; the worker creates them on first use and runs `MIGRATIONS`, which
   add later columns and ignore "duplicate column").
-- `PHOTOS`: R2 `heartmap-photos`, keys `s/<space>/<photo>.jpg` and `-t.jpg`.
+- `PHOTOS`: R2 `heartmap-photos`, keys `s/<space>/<photo>.jpg` and `-t.jpg`, and `-v0`, `-v1`… for a video's pieces.
 - `HUB`: Durable Object `SpaceHub` (one per space, WebSockets only, stores nothing).
 - Var `PUBLIC_ORIGIN`. Cron `0 * * * *` (reminders, and sealing data written before the key existed). The VAPID key pair is
   made on first use and kept in D1 `config`.
@@ -162,6 +170,7 @@ node test/widget-playtest.mjs         # Home Screen widgets: what the app hands 
 node test/inbox-playtest.mjs          # the iPhone share sheet: links, photos and words into a post or moment, spaces, presenting, locked
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out; a wall post on two walls
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
+node test/video-playtest.mjs          # short videos: trimming, watching, the wall, changing over to private (needs ffmpeg)
 node test/wall-playtest.mjs           # the wall: posts, photos, reactions, question, report, hide, offline, private
 node test/private-playtest.mjs        # private space: vote, setup, recovery key, key handed over, change-over, nothing plain left
 ```

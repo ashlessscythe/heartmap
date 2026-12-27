@@ -72,12 +72,12 @@ export function toPrune(names, keep) {
   return ours.filter((n) => old.has(run(n)));
 }
 
-/** The photos/<id>.jpg names the export lists (photos stored in Heartmap; links stay links). */
-export const photoFiles = (data) => [...new Set([...[...(data.moments || []), ...(data.wall || [])].flatMap((m) => m.photos || []), ...(data.people || []).map((p) => p.picture)].filter((p) => /^photos\/[\w-]+\.jpg$/.test(p)))];
+/** The photos/<id>.jpg (.mp4 for a video) names the export lists (photos stored in Heartmap; links stay links). */
+export const photoFiles = (data) => [...new Set([...[...(data.moments || []), ...(data.wall || [])].flatMap((m) => m.photos || []), ...(data.people || []).map((p) => p.picture)].filter((p) => /^photos\/[\w-]+\.(jpg|mp4)$/.test(p)))];
 
 /**
  * The backup zip as Blobs of about `chunk` bytes, so the app writes it a piece at a time instead of holding it all.
- * `photo(id)` fetches one photo; one that can't be fetched is left out and counted in `stats.missing`.
+ * `photo(id, video)` fetches one photo or video; one that can't be fetched is left out and counted in `stats.missing`.
  */
 export async function* zipParts(json, photo, stats = {}, chunk = 2e6) {
   const z = zipWriter();
@@ -87,12 +87,22 @@ export async function* zipParts(json, photo, stats = {}, chunk = 2e6) {
   take(await z.add('heartmap.json', json));
   stats.photos = 0; stats.missing = 0;
   for (const name of photoFiles(JSON.parse(json))) {
-    const blob = await photo(name.slice(7, -4)).catch(() => null);
+    const blob = await photo(name.slice(7, -4), name.endsWith('.mp4')).catch(() => null);
     if (blob) { take(await z.add(name, blob)); stats.photos++; } else stats.missing++;
     if (size >= chunk) yield flush();
   }
   take([z.finish()]);
   yield flush();
+}
+
+/** A video from its pieces, as the server has them. */
+async function wholeVideo(base, id) {
+  const pieces = [];
+  for (let i = 0; ; i++) {
+    const r = await S.api('GET', `${base}/photos/${id}/video/${i}`, undefined, { raw: true }).catch((e) => { if (e.status === 404 && i) return null; throw e; });
+    if (!r) return new Blob(pieces);
+    pieces.push(await r.blob());
+  }
 }
 
 let running = null;
@@ -122,7 +132,7 @@ export function backUp(onProgress = () => {}) {
         const r = { space: space.name || '', where: chosen };
         try {
           const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
-          const photo = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob();
+          const photo = async (id, video) => (video ? wholeVideo(base, id) : (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob());
           let stats = {};
           try { await n.write(name, zipParts(json, photo, stats), chosen); }
           catch (e) {

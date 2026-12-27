@@ -350,6 +350,38 @@ pre.import { background: var(--white); border-radius: 16px; padding: 12px; font-
 .selbar { position: sticky; bottom: calc(76px + var(--safe-b)); display: flex; gap: 8px; padding: 8px; border-radius: 22px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15); }
 .viewer .viewer-acts { position: absolute; top: calc(14px + var(--safe-t)); left: 14px; right: 14px; display: flex; flex-wrap: wrap; gap: 6px; }
 .viewer .viewer-acts .btn { color: var(--cream); min-height: 40px; }
+/* videos: a play mark on their still, and the player in the viewer */
+.vid { position: absolute; left: 6px; top: 6px; z-index: 1; display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 999px; background: rgba(30, 20, 28, 0.7); color: #fff; font-size: 11px; line-height: 1.2; font-weight: 800; pointer-events: none; }
+.hero button, .post-ph button { position: relative; }
+.hero .vid, .post-ph .vid { left: 10px; top: 10px; font-size: 13px; padding: 5px 10px; }
+.im .vid { left: 4px; top: auto; bottom: 4px; padding: 2px 5px; font-size: 10px; gap: 2px; }
+.hero:has(.tall) { align-items: flex-start; }
+.hero button.tall { flex-basis: min(62%, 260px); aspect-ratio: 9 / 16; }
+.post-ph.n1.tall { width: min(70%, 280px); }
+.post-ph.n1.tall button { aspect-ratio: 9 / 16; }
+.grid.upright button { aspect-ratio: 9 / 16; }
+.viewer.film { background: #000 !important; }
+.viewer video { width: 100vw; height: 100dvh; object-fit: contain; transform-origin: center; will-change: transform; }
+.viewer.film .viewer-acts, .viewer.film .cap { z-index: 2; }
+.viewer.film .viewer-acts { right: 74px; }
+.viewer.film .viewer-acts .btn { background: rgba(30, 20, 28, 0.55); }
+.viewer .cap { color: var(--cream) !important; }
+.viewer.film .cap { color: #fff !important; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7); }
+.viewer.film::after { content: ''; position: absolute; inset: auto 0 0; height: 190px; background: linear-gradient(transparent, rgba(0, 0, 0, 0.55)); pointer-events: none; }
+.viewer .play { position: absolute; z-index: 2; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 84px; height: 84px; border: none; border-radius: 50%; background: rgba(30, 20, 28, 0.6); color: #fff; display: grid; place-items: center; opacity: 0; pointer-events: none; }
+.viewer .play:focus-visible { opacity: 1; }
+.viewer.paused .play { opacity: 1; pointer-events: auto; }
+.viewer .mute { position: absolute; z-index: 2; top: calc(12px + var(--safe-t)); right: 14px; }
+.viewer .loading { position: absolute; z-index: 2; left: 24px; right: 24px; top: 50%; text-align: center; color: #fff; font-weight: 800; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); }
+.viewer .seek { position: absolute; z-index: 2; left: 20px; right: 20px; bottom: calc(114px + var(--safe-b)); width: auto; height: 32px; margin: 0; padding: 0; background: none; border: none; box-shadow: none; appearance: none; -webkit-appearance: none; touch-action: none; }
+.viewer .seek::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, #fff var(--at, 0%), rgba(255, 255, 255, 0.35) 0); }
+.viewer .seek::-moz-range-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, #fff var(--at, 0%), rgba(255, 255, 255, 0.35) 0); }
+.viewer .seek::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #fff; }
+.trim input { accent-color: var(--rose); }
+.trim video { display: block; width: 100%; max-height: 46dvh; border-radius: 20px; background: #000; object-fit: contain; }
+.toast.working { display: flex; flex-direction: column; gap: 8px; width: max-content; }
+.toast.working i { display: block; height: 4px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, currentColor 30%, transparent); }
+.toast.working b { display: block; width: 0; height: 100%; background: currentColor; transition: width 0.2s; }
 /* A person's little things and gift ideas */
 .note { padding: 6px 0; border-top: 1px solid var(--line); }
 .note .icon-btn { background: none; box-shadow: none; width: 40px; height: 40px; }

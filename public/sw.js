@@ -1,10 +1,10 @@
 // Heartmap service worker: keeps the app shell for offline use and shows notifications.
 // Pushes carry no content; on a push this asks /api/notices what happened, using the device token from IndexedDB.
 
-const VERSION = 'heartmap-v40';
+const VERSION = 'heartmap-v41';
 const SHELL = [
   '/app', '/', '/welcome/go.js', '/style.css', '/themes.css', '/manifest.json', '/icon.svg', '/icon-192.png',
-  '/js/app.js', '/js/wall.js', '/js/bell.js', '/js/comments.js', '/js/taps.js', '/js/settings.js', '/js/kids.js', '/js/journal.js', '/js/rich.js', '/js/look.js', '/js/share.js', '/js/inbox.js', '/js/picture.js', '/js/questions.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/widget.js', '/js/zip.js', '/js/apple.js',
+  '/js/app.js', '/js/wall.js', '/js/bell.js', '/js/comments.js', '/js/taps.js', '/js/settings.js', '/js/kids.js', '/js/journal.js', '/js/rich.js', '/js/look.js', '/js/share.js', '/js/inbox.js', '/js/picture.js', '/js/questions.js', '/js/store.js', '/js/util.js', '/js/map.js', '/js/replay.js', '/js/unzip.js', '/js/lock.js', '/js/e2e.js', '/js/backup.js', '/js/widget.js', '/js/zip.js', '/js/apple.js', '/js/video.js', '/vendor/mediabunny/mediabunny.js',
   '/fonts/nunito-latin-400-normal.woff2', '/fonts/nunito-latin-600-normal.woff2', '/fonts/nunito-latin-700-normal.woff2',
   '/fonts/nunito-latin-800-normal.woff2', '/fonts/fredoka-latin-500-normal.woff2', '/fonts/fredoka-latin-600-normal.woff2',
   '/vendor/maplibre/maplibre-gl.js', '/vendor/maplibre/maplibre-gl.css', '/import-template.md',
@@ -14,7 +14,7 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('heartmap-v') && k !== VERSION).map((k) => caches.delete(k))))
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('heartmap-v41') && k !== VERSION).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 

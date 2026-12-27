@@ -105,7 +105,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '30';
+const SCHEMA_VERSION = '31';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -258,6 +258,7 @@ export const QUOTA = {
   seenPerPerson: 50000,    // posts and moments someone has looked at, per space
   postsPerHour: 120,       // new posts and wall comments from one account
   photosPerHour: 1000,     // new photos from one account (high enough to restore a backup)
+  videoPartsPerHour: 1000, // pieces of videos (up to 4 MB each) from one account
   geoPerHour: 500,         // place searches that miss the cache, per account ("Find pins" goes about one a second)
   applePerHour: 60,        // Sign in with Apple tries from one network
   linksPerHour: 600,       // photo links fetched for an account that weren't cached
@@ -282,6 +283,9 @@ export function sniffImage(u8) {
   if (u8.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
   return null;
 }
+
+/** Whether a video's first piece looks like an MP4 (the app makes every clip one): a file type box comes first. */
+export const sniffMp4 = (u8) => u8.length >= 12 && String.fromCharCode(...u8.subarray(4, 8)) === 'ftyp';
 
 // ---------- photos given as links ----------
 
@@ -607,7 +611,7 @@ async function wipeSpace(env, space) {
   } while (cursor);
   await env.DB.batch([
     q(env, 'DELETE FROM moment_people WHERE moment_id IN (SELECT id FROM moments WHERE space_id = ?)', space),
-    ...['photos', 'posts', 'seen', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'join_requests', 'codes', 'people', 'notices']
+    ...['photos', 'video_parts', 'posts', 'seen', 'reactions', 'hides', 'reports', 'moment_edits', 'comments', 'notes', 'moments', 'import_batches', 'removal_votes', 'privacy_votes', 'key_requests', 'guardians', 'join_requests', 'codes', 'people', 'notices']
       .map((t) => q(env, `DELETE FROM ${t} WHERE space_id = ?`, space)),
     q(env, 'DELETE FROM spaces WHERE id = ?', space),
   ]);
@@ -909,7 +913,7 @@ async function erasePicture(env, personId, rev, keep = '') {
   const old = await all(env, 'SELECT r2_key FROM photos WHERE person_id = ? AND id != ? AND deleted = 0', personId, keep);
   if (!old.length) return;
   await run(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE person_id = ? AND id != ? AND deleted = 0', rev, Date.now(), personId, keep);
-  await env.PHOTOS.delete(old.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]));
+  await dropFiles(env, old);
 }
 
 // ---------- moments and photos ----------
@@ -1088,7 +1092,7 @@ async function deleteMoment(env, space, me, mid) {
   const m = await visibleMoment(env, space, me.id, mid);
   if (!m) return null;
   const rev = await bump(env, space);
-  const photos = await all(env, 'SELECT r2_key FROM photos WHERE moment_id = ? AND post_id IS NULL AND deleted = 0 AND r2_key IS NOT NULL', mid);
+  const photos = await all(env, 'SELECT r2_key, video FROM photos WHERE moment_id = ? AND post_id IS NULL AND deleted = 0 AND r2_key IS NOT NULL', mid);
   await env.DB.batch([
     // Photos that are also on the wall stay there.
     q(env, "UPDATE photos SET moment_id = '', pos = NULL, rev = ?, updated_at = ? WHERE moment_id = ? AND post_id IS NOT NULL AND deleted = 0", rev, Date.now(), mid),
@@ -1099,12 +1103,62 @@ async function deleteMoment(env, space, me, mid) {
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
     q(env, 'UPDATE comments SET deleted = 1, rev = ?, updated_at = ? WHERE moment_id = ? AND deleted = 0', rev, Date.now(), mid),
   ]);
-  const keys = photos.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
-  if (keys.length) await env.PHOTOS.delete(keys);
+  await dropFiles(env, photos);
   return rev;
 }
 
 const POST_PHOTOS = 6;
+const VIDEO = { part: 4e6, parts: 12, ms: 61e3 };
+const partKey = (space, id, i) => `s/${space}/${id}-v${i}`;
+/** Deletes the stored files of these photos: both sizes, and for a video its pieces. Rows need r2_key and video. */
+async function dropFiles(env, photos) {
+  const keys = photos.filter((p) => p.r2_key).flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg'),
+    ...Array.from({ length: p.video || 0 }, (_, i) => p.r2_key.replace(/\.jpg$/, `-v${i}`))]);
+  for (let i = 0; i < keys.length; i += 1000) await env.PHOTOS.delete(keys.slice(i, i + 1000)); // R2 takes 1000 at a time
+}
+/** Bytes a space stores, with the pieces of videos on their way. */
+const usedBytes = async (env, space) => (await first(env, `SELECT (SELECT COALESCE(SUM(bytes), 0) FROM photos WHERE space_id = ?1 AND deleted = 0 AND r2_key IS NOT NULL)
+  + (SELECT COALESCE(SUM(bytes), 0) FROM video_parts WHERE space_id = ?1) AS b`, space)).b;
+const FULL = () => `This space is out of storage (${Math.round(QUOTA.bytesPerSpace / 1e9)} GB). Delete some photos or videos to add more.`;
+/**
+ * One piece of a video, sent before its photo (savePhoto), which then says how many there are. Pieces keep every
+ * request small, so a dropped connection costs one piece and the worker never holds a whole clip.
+ */
+async function saveVideoPart(env, space, me, request, id, i, e2e) {
+  if (!ID.test(id) || !(Number.isInteger(i) && i >= 0 && i < VIDEO.parts)) fail(400, 'Bad id.');
+  if (e2e !== (request.headers.get('content-type') === 'application/octet-stream')) fail(409, e2e ? PRIVATE_NOW : NOT_PRIVATE);
+  const max = VIDEO.part + 64; // encrypted ones are a little longer
+  if (Number(request.headers.get('content-length') || 0) > max) fail(413, 'That piece is too big.');
+  const old = await first(env, 'SELECT space_id, moment_id, post_id, e2e, video, deleted FROM photos WHERE id = ?', id);
+  if (old && old.space_id !== space) fail(409, 'That id is taken.');
+  const live = old && !old.deleted;
+  if (live && !old.video) fail(409, 'That id is taken.');
+  if (live && !!old.e2e === e2e) return; // it's all here already: the answer to the last try got lost
+  // What's left is a new video, or one changing over for a private space.
+  if (live && !old.post_id && !(await visibleMoment(env, space, me.id, old.moment_id))) fail(404, 'That moment is gone.');
+  const other = await first(env, 'SELECT 1 FROM video_parts WHERE photo_id = ? AND space_id != ?', id, space);
+  if (other) fail(409, 'That id is taken.');
+  const buf = await request.arrayBuffer();
+  if (!buf.byteLength || buf.byteLength > max) fail(413, 'That piece is too big.');
+  if (!e2e && i === 0 && !sniffMp4(new Uint8Array(buf))) fail(400, 'Send an MP4 video.');
+  if (!live) {
+    if (await usedBytes(env, space) + buf.byteLength > QUOTA.bytesPerSpace) fail(413, FULL());
+    await rateLimit(env, `video:${me.account_id || me.id}`, QUOTA.videoPartsPerHour, 'That\u2019s a lot of videos at once. The rest will upload in a while.');
+  }
+  // The row first: if storing fails halfway, the clean-up still knows of the piece.
+  await run(env, `INSERT INTO video_parts (photo_id, i, space_id, bytes, e2e, at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(photo_id, i) DO UPDATE SET bytes = excluded.bytes, e2e = excluded.e2e, at = excluded.at`, id, i, space, buf.byteLength, e2e ? 1 : 0, Date.now());
+  const { data, meta } = await sealBytes(env, buf, space, `${id}-v${i}`);
+  await env.PHOTOS.put(partKey(space, id, i), data, { httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: meta });
+}
+/** Hourly: pieces of videos that were never finished go after two days. */
+export async function cleanVideoParts(env, now = Date.now()) {
+  const old = await all(env, `SELECT v.photo_id, v.i, v.space_id, EXISTS (SELECT 1 FROM photos p WHERE p.id = v.photo_id AND p.deleted = 0) AS live
+    FROM video_parts v WHERE v.at < ? LIMIT 500`, now - 2 * 86400e3);
+  const gone = old.filter((v) => !v.live).map((v) => partKey(v.space_id, v.photo_id, v.i));
+  if (gone.length) await env.PHOTOS.delete(gone);
+  for (let i = 0; i < old.length; i += 80) await env.DB.batch(old.slice(i, i + 80).map((v) => q(env, 'DELETE FROM video_parts WHERE photo_id = ? AND i = ?', v.photo_id, v.i)));
+}
 const PHOTO_TYPES = ['image/jpeg', 'image/webp', 'image/png'];
 async function savePhoto(env, space, me, request, actor = me, e2e = false, device = null) {
   // Photos are sniffed, never trusted by their label: what is stored (and served back) is the type the bytes are.
@@ -1121,7 +1175,7 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false, devic
     if (!f || typeof f === 'string' || !(e2e || PHOTO_TYPES.includes(f.type)) || f.size > max) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
   }
   if (moment && !(await visibleMoment(env, space, me.id, moment))) fail(404, 'That moment is gone.');
-  const existing = await first(env, 'SELECT space_id, e2e, deleted, moment_id, post_id, person_id FROM photos WHERE id = ?', id);
+  const existing = await first(env, 'SELECT space_id, e2e, deleted, moment_id, post_id, person_id, video FROM photos WHERE id = ?', id);
   if (existing && existing.space_id !== space) fail(409, 'That id is taken.');
   // A picture's id only ever holds that person's picture: nobody writes over it as a photo of something else.
   if (existing && (existing.person_id || '') !== whose) fail(403, 'That id is taken.');
@@ -1147,16 +1201,27 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false, devic
     const n = await first(env, 'SELECT COUNT(*) AS n FROM photos WHERE post_id = ? AND id != ? AND deleted = 0', post, id);
     if (n.n >= POST_PHOTOS) fail(400, `A post holds up to ${POST_PHOTOS} photos.`);
   }
-  if (form.get('reseal') && existing && !existing.deleted && !!existing.e2e === e2e) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
+  const live = existing && !existing.deleted;
+  if ((form.get('reseal') || existing?.video) && live && !!existing.e2e === e2e) return (await first(env, 'SELECT rev FROM spaces WHERE id = ?', space)).rev;
+  // A video: its pieces came first (saveVideoPart), and this makes them a photo.
+  const video = Number(form.get('video')) || null, ms = Math.round(Number(form.get('duration'))) || 0;
+  let clip = 0;
+  if (live && (existing.video || null) !== video) fail(400, existing.video ? 'Update Heartmap to change this video over.' : 'That id is taken.');
+  if (video) {
+    if (whose || !Number.isInteger(video) || video < 1 || video > VIDEO.parts || ms < 1 || ms > VIDEO.ms) fail(400, 'Videos can be up to a minute long.');
+    const got = await first(env, 'SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM video_parts WHERE photo_id = ? AND space_id = ? AND i < ? AND e2e = ?', id, space, video, e2e ? 1 : 0);
+    if (got.n !== video) fail(412, 'Part of the video is missing. Try again.');
+    clip = got.b;
+  }
   const fullBuf = await full.arrayBuffer(), thumbBuf = await thumb.arrayBuffer();
   const types = e2e ? ['application/octet-stream', 'application/octet-stream'] : [sniffImage(new Uint8Array(fullBuf)), sniffImage(new Uint8Array(thumbBuf))];
   if (!types[0] || !types[1]) fail(400, 'Send a JPEG, WebP or PNG photo, shrunk first.');
-  const bytes = full.size + thumb.size;
+  const bytes = full.size + thumb.size + clip;
   // A new photo (not one changing over for a private space) counts against the hourly limit and the space's storage.
   if (!existing || existing.deleted) {
-    const used = await first(env, 'SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM photos WHERE space_id = ? AND deleted = 0 AND r2_key IS NOT NULL', space);
+    const used = await first(env, 'SELECT COUNT(*) AS n FROM photos WHERE space_id = ? AND deleted = 0 AND r2_key IS NOT NULL', space);
     if (used.n >= QUOTA.photosPerSpace) fail(403, `This space holds up to ${n0(QUOTA.photosPerSpace)} photos. Delete some to add more.`);
-    if (used.b + bytes > QUOTA.bytesPerSpace) fail(413, `This space is out of photo storage (${Math.round(QUOTA.bytesPerSpace / 1e9)} GB). Delete some photos to add more.`);
+    if (await usedBytes(env, space) + full.size + thumb.size > QUOTA.bytesPerSpace) fail(413, FULL());
     await rateLimit(env, `photo:${me.account_id || me.id}`, QUOTA.photosPerHour, 'That\u2019s a lot of photos at once. The rest will upload in a while.');
   }
   const key = `s/${space}/${id}.jpg`;
@@ -1168,10 +1233,11 @@ async function savePhoto(env, space, me, request, actor = me, e2e = false, devic
   const taken = whose && !form.get('copy') ? new Date().toISOString() : String(form.get('taken_at') || '').slice(0, 25) || null; // a picture: when it was set
   const rev = await bump(env, space);
   await env.DB.batch([
-    q(env, `INSERT INTO photos (id, space_id, moment_id, post_id, person_id, r2_key, width, height, taken_at, link, sealed, e2e, bytes, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(id) DO UPDATE SET moment_id = CASE WHEN excluded.moment_id = '' THEN photos.moment_id ELSE excluded.moment_id END, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
-    id, space, moment, moment || whose ? null : post, whose || null, key, int('width'), int('height'), taken, link, f.meta ? 2 : 0, e2e ? 1 : 0, bytes, rev, Date.now()),
-    ...(existing || !moment ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', {}, Date.now(), rev)]),
+    q(env, `INSERT INTO photos (id, space_id, moment_id, post_id, person_id, r2_key, width, height, taken_at, link, sealed, e2e, bytes, video, duration, rev, updated_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(id) DO UPDATE SET moment_id = CASE WHEN excluded.moment_id = '' THEN photos.moment_id ELSE excluded.moment_id END, sealed = excluded.sealed, e2e = excluded.e2e, bytes = excluded.bytes, video = excluded.video, duration = excluded.duration, rev = excluded.rev, updated_at = excluded.updated_at, deleted = 0`,
+    id, space, moment, moment || whose ? null : post, whose || null, key, int('width'), int('height'), taken, link, f.meta ? 2 : 0, e2e ? 1 : 0, bytes, video, video ? ms : null, rev, Date.now()),
+    ...(video ? [q(env, 'DELETE FROM video_parts WHERE photo_id = ? AND i < ?', id, video)] : []),
+    ...(existing || !moment ? [] : [await logEdit(env, space, moment, actor.id, 'photo_added', video ? { video: true } : {}, Date.now(), rev)]),
     ...(whose ? [q(env, 'UPDATE people SET picture_own = COALESCE(?, picture_own), rev = ?, updated_at = ? WHERE id = ?', own, rev, Date.now(), whose)] : []),
   ]);
   if (whose) await erasePicture(env, whose, rev, id);
@@ -1233,7 +1299,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
       (SELECT id FROM photos WHERE person_id = people.id AND deleted = 0 ORDER BY rev DESC LIMIT 1) AS picture FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
     all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.mine, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
-    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.link, p.rev, p.deleted, ${VISIBLE} AS vis
+    all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.link, p.video, p.duration, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
     all(env, `SELECT e.id, e.moment_id, e.person_id, e.action, e.changes, e.at, e.rev FROM moment_edits e JOIN moments m ON m.id = e.moment_id
       WHERE e.space_id = ? AND e.rev > ? AND ${VISIBLE} ORDER BY e.at`, space, since, pid, pid),
@@ -1244,7 +1310,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
       WHERE space_id = ? AND rev > ? AND (kind = 'thing' OR ${GIFT})${live}`, space, since, pid, pid),
     all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
     // The wall's own photos and comments, apart from the moments' ones: older apps don't know them.
-    all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
+    all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, video, duration, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
     all(env, `SELECT id, moment_id, person_id, r2_key IS NOT NULL AS stored, width, height, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND person_id IS NOT NULL${live}`, space, since),
     all(env, `SELECT c.id, c.post_id, c.person_id, c.parent_id, c.body, c.created_at, c.edited, c.rev, c.deleted FROM comments c WHERE c.space_id = ? AND c.rev > ? AND c.post_id IS NOT NULL${liveComment('EXISTS (SELECT 1 FROM posts WHERE id = c.post_id AND deleted = 0)')}`, space, since),
     all(env, `SELECT r.target, r.kind, r.person_id AS person, r.emoji, r.deleted FROM reactions r LEFT JOIN comments c ON r.kind = 'comment' AND c.id = r.target
@@ -1364,8 +1430,8 @@ async function undoImport(env, space, batch) {
   if (b.undone) return null;
   const rev = await bump(env, space);
   const now = Date.now();
-  const stored = await all(env, 'SELECT r2_key FROM photos WHERE deleted = 0 AND r2_key IS NOT NULL AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', batch, space);
-  if (stored.length) await env.PHOTOS.delete(stored.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]));
+  const stored = await all(env, 'SELECT r2_key, video FROM photos WHERE deleted = 0 AND r2_key IS NOT NULL AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', batch, space);
+  await dropFiles(env, stored);
   await env.DB.batch([
     q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE deleted = 0 AND moment_id IN (SELECT id FROM moments WHERE import_batch = ? AND space_id = ?)', rev, now, batch, space),
     q(env, 'UPDATE moments SET deleted = 1, rev = ?, updated_at = ? WHERE import_batch = ? AND space_id = ? AND deleted = 0', rev, now, batch, space),
@@ -1695,7 +1761,7 @@ async function linkedPosts(env, { accountId, scope }, space, person) {
 /** Takes a post off the wall, with its comments and reactions. Its photos go too, except ones also in a moment. */
 async function erasePost(env, space, id, rev) {
   const now = Date.now();
-  const photos = await all(env, "SELECT r2_key FROM photos WHERE post_id = ? AND moment_id = '' AND deleted = 0 AND r2_key IS NOT NULL", id);
+  const photos = await all(env, "SELECT r2_key, video FROM photos WHERE post_id = ? AND moment_id = '' AND deleted = 0 AND r2_key IS NOT NULL", id);
   await env.DB.batch([
     q(env, 'UPDATE posts SET deleted = 1, body = NULL, rev = ?, updated_at = ? WHERE id = ?', rev, now, id),
     q(env, 'DELETE FROM reports WHERE target = ? OR target IN (SELECT id FROM comments WHERE post_id = ?)', id, id),
@@ -1706,8 +1772,7 @@ async function erasePost(env, space, id, rev) {
     // A photo kept in a moment leaves the wall: it goes out once more as the moment's own.
     q(env, 'UPDATE photos SET post_id = NULL, rev = ?, updated_at = ? WHERE post_id = ? AND deleted = 0', rev, now, id),
   ]);
-  const keys = photos.flatMap((p) => [p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
-  if (keys.length) await env.PHOTOS.delete(keys);
+  await dropFiles(env, photos);
 }
 /** On a moment only a kid's comment can be taken down by someone else, a parent; on the wall see mayTakeDown. */
 async function mayTakeDownComment(env, space, person, c) {
@@ -1795,12 +1860,12 @@ async function wallRoute(env, ctx, { request, method, rest, space, me, person, a
     await env.DB.batch([put, ...(from ? [q(env, 'UPDATE posts SET link = ? WHERE id = ? AND link IS NULL', link, from.id)] : [])]);
     // Answers don't notify anyone: they wait on the wall.
     if (!old && kind === 'post') {
-      const pics = Math.min(POST_PHOTOS, Math.max(0, Number(b.photos) || 0));
+      const pics = Math.min(POST_PHOTOS, Math.max(0, Number(b.photos) || 0)), vids = Number(b.videos) || 0; // videos count as photos too
       // Someone who has it on another wall already heard of it there, unless they muted that space or hid its writer.
       const heard = new Set(link ? (await all(env, `SELECT p.account_id AS a FROM posts o JOIN people p ON p.space_id = o.space_id AND p.deleted = 0 AND p.gone = 0 AND p.quiet = 0 AND p.account_id IS NOT NULL
         WHERE o.link = ? AND o.space_id != ? AND o.deleted = 0 AND NOT EXISTS (SELECT 1 FROM hides h WHERE h.space_id = o.space_id AND h.person_id = p.id AND h.kind = 'person' AND h.target = o.person_id)`, link, space)).map((r) => r.a) : []);
       await notify(env, (await otherAccounts(env, space, me.accountId)).filter((a) => !heard.has(a)), { id: `post:${id}`, space_id: space, from: actor.id, kind: 'wall', title: `${actor.display_name} posted on the wall`,
-        body: e2e ? null : text ? text.slice(0, 140) : pics === 1 ? 'A photo' : `${pics} photos` }, fetch, ctx);
+        body: e2e ? null : text ? text.slice(0, 140) : pics === 1 ? (vids ? 'A video' : 'A photo') : vids ? `${pics} photos and videos` : `${pics} photos` }, fetch, ctx);
     }
     return changed(rev);
   }
@@ -2489,6 +2554,20 @@ async function api(request, env, ctx, url) {
     return json({ rev });
   }
   if (rest[0] === 'photos' && !rest[1] && method === 'POST') return changed(await savePhoto(env, space, person, request, actor, e2e, me));
+  if (rest[0] === 'photos' && rest[1] && rest[2] === 'video' && method === 'PUT') {
+    await saveVideoPart(env, space, person, request, rest[1], Number(rest[3]), e2e);
+    return json({ ok: true });
+  }
+  if (rest[0] === 'photos' && rest[1] && rest[2] === 'video' && method === 'GET') {
+    const p = await first(env, 'SELECT moment_id, post_id, video FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const i = Number(rest[3]);
+    if (!p?.video || !Number.isInteger(i) || i < 0 || i >= p.video || !(p.post_id || await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such video.');
+    const obj = await env.PHOTOS.get(partKey(space, rest[1], i));
+    if (!obj) fail(404, 'No such video.');
+    // A piece is only bytes for the app, which puts them together and keeps its own copy.
+    return new Response(await openBytes(env, obj, space, `${rest[1]}-v${i}`), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox", 'content-disposition': 'attachment' } });
+  }
   if (rest[0] === 'photos' && rest[1] && rest[2] === 'link' && method === 'GET') {
     const p = await first(env, 'SELECT url, moment_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p?.url || !(await visibleMoment(env, space, person.id, p.moment_id))) fail(404, 'No such photo.');
@@ -2525,21 +2604,21 @@ async function api(request, env, ctx, url) {
     } });
   }
   if (rest[0] === 'photos' && rest[1] && method === 'DELETE') {
-    const p = await first(env, 'SELECT r2_key, moment_id, post_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
+    const p = await first(env, 'SELECT r2_key, video, moment_id, post_id FROM photos WHERE id = ? AND space_id = ? AND deleted = 0', rest[1], space);
     if (!p || !p.moment_id || !(await visibleMoment(env, space, person.id, p.moment_id))) return json({ rev: null });
     const rev = await bump(env, space);
     if (p.post_id) { // still on the wall: it only leaves the moment
       await env.DB.batch([
         q(env, "UPDATE photos SET moment_id = '', pos = NULL, rev = ?, updated_at = ? WHERE id = ?", rev, Date.now(), rest[1]),
-        await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', {}, Date.now(), rev),
+        await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', p.video ? { video: true } : {}, Date.now(), rev),
       ]);
       return changed(rev);
     }
     await env.DB.batch([
       q(env, 'UPDATE photos SET deleted = 1, rev = ?, updated_at = ? WHERE id = ?', rev, Date.now(), rest[1]),
-      await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', {}, Date.now(), rev),
+      await logEdit(env, space, p.moment_id, actor.id, 'photo_removed', p.video ? { video: true } : {}, Date.now(), rev),
     ]);
-    if (p.r2_key) await env.PHOTOS.delete([p.r2_key, p.r2_key.replace(/\.jpg$/, '-t.jpg')]);
+    await dropFiles(env, [p]);
     return changed(rev);
   }
   if (rest[0] === 'tap' && method === 'POST') {
@@ -2587,14 +2666,14 @@ async function api(request, env, ctx, url) {
       all(env, 'SELECT id, display_name, color, home_name, relation, birthday, birth_year FROM people WHERE space_id = ? AND deleted = 0 ORDER BY rev', space),
       all(env, `SELECT m.*, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m
         WHERE m.space_id = ? AND m.deleted = 0 AND ${VISIBLE} ORDER BY m.starts_at`, space, person.id, person.id),
-      all(env, 'SELECT id, moment_id, post_id, person_id, url, r2_key FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
+      all(env, 'SELECT id, moment_id, post_id, person_id, url, r2_key, video FROM photos WHERE space_id = ? AND deleted = 0 ORDER BY pos IS NULL, pos, rev', space),
     ]);
     const comments = await all(env, 'SELECT id, moment_id, post_id, person_id, parent_id, body, created_at FROM comments WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     const notes = await all(env, "SELECT id, about, kind, label, body, done FROM notes WHERE space_id = ? AND deleted = 0 AND (kind = 'thing' OR " + GIFT + ') ORDER BY created_at', space, person.id, person.id);
     await Promise.all([openAll(env, 'people', people, space), openAll(env, 'moments', moments, space), openAll(env, 'comments', comments, space), openAll(env, 'notes', notes, space)]);
     const posts = await all(env, 'SELECT id, person_id, kind, body, day, q, created_at FROM posts WHERE space_id = ? AND deleted = 0 ORDER BY created_at', space);
     await openAll(env, 'posts', posts, space);
-    // ?files=1 (automatic backups): photos stored in Heartmap are listed as photos/<id>.jpg; the app zips the files in.
+    // ?files=1 (automatic backups): photos stored in Heartmap are listed as photos/<id>.jpg (.mp4 for a video); the app zips the files in.
     const file = toExport({ space: s, people, moments, photos, comments, notes, posts }, { files: url.searchParams.get('files') === '1' });
     return json(file, 200, { 'content-disposition': `attachment; filename="heartmap-${new Date().toISOString().slice(0, 10)}.json"` });
   }
@@ -2679,6 +2758,7 @@ export default {
     ctx.waitUntil(sendReminders(env, event.scheduledTime || Date.now()));
     ctx.waitUntil(env.DB.prepare('DELETE FROM hits WHERE at < ?').bind(Date.now() - HOUR).run().catch(() => {}));
     ctx.waitUntil(sealOldData(env));
+    ctx.waitUntil(ensureSchema(env).then(() => cleanVideoParts(env)).catch((e) => console.error(`video cleanup: ${e?.message}`)));
     ctx.waitUntil(cleanApple(env).catch((e) => console.error(`apple cleanup: ${e?.message}`)));
   },
 };

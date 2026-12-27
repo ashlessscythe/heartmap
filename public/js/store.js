@@ -2,6 +2,7 @@
 // and the live socket that tells this phone when the other one changed something.
 
 import { shrinkPhoto, uid, timezone } from './util.js';
+import { PART, ready } from './video.js';
 import * as E from './e2e.js';
 
 const DB_NAME = 'heartmap';
@@ -162,7 +163,7 @@ export function markWallSeen() { const at = wallNewest(); if (at > wallSeen() &&
 // open on one device settles down on the others. Nobody else is ever told.
 const theirs = (pid) => pid !== state.meId && pid !== actingId();
 let newsNow = null;
-/** What's new to you, by post, moment or 'q:<day>': { on: 'post' | 'question' | 'moment', what: 'new' | 'comment' | 'photo', by, at }. */
+/** What's new to you, by post, moment or 'q:<day>': { on: 'post' | 'question' | 'moment', what: 'new' | 'comment' | 'photo' | 'video', by, at }. */
 export function allNews() {
   if (newsNow) return newsNow;
   const out = new Map(), seen = state.seen || {};
@@ -175,7 +176,7 @@ export function allNews() {
   };
   for (const p of Object.values(state.posts || {})) if (!p.pending && postShown(p)) add(p.kind === 'answer' ? `q:${p.day}` : p.id, p.kind === 'answer' ? 'question' : 'post', 'new', p.person_id, p.created_at);
   for (const e of Object.values(state.edits || {})) {
-    const what = e.action === 'created' || (e.changes?.mine && !e.changes.mine[1]) ? 'new' : e.action === 'photo_added' ? 'photo' : null;
+    const what = e.action === 'created' || (e.changes?.mine && !e.changes.mine[1]) ? 'new' : e.action === 'photo_added' ? (e.changes?.video ? 'video' : 'photo') : null;
     if (what && shown(state.moments[e.moment_id])) add(e.moment_id, 'moment', what, e.person_id, e.at);
   }
   for (const c of Object.values(state.comments || {})) {
@@ -266,13 +267,14 @@ const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol ==
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 /** A change to a private space this device has no key for yet: it waits, and other spaces' changes go ahead. */
 class NoKeyYet extends ApiError { constructor() { super(0, 'This device needs the key for that private space first. Open it to get the key.'); this.key = true; } }
-export async function api(method, path, body, { raw = false, as = null, headers: extra = {} } = {}) {
+export async function api(method, path, body, { raw = false, as = null, headers: extra = {}, type = null } = {}) {
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
   const headers = { 'x-heartmap-e2e': '1', ...extra };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
   if (as && as !== state.meId) headers['x-heartmap-as'] = as;
   let payload = body;
-  if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
+  if (type) headers['content-type'] = type; // bytes, sent as they are
+  else if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   let r;
   try { r = await fetch(API + path, { method, headers, body: payload }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
   if (raw && r.ok) return r;
@@ -713,7 +715,16 @@ async function send(op) {
     for (const k of ['id', 'moment_id', 'post_id', 'person_id', 'width', 'height', 'taken_at', 'link', 'only_here', 'copy']) if (op.body[k] != null) f.set(k, op.body[k]);
     f.set('full', op.full, 'photo.jpg');
     f.set('thumb', op.thumb, 'thumb.jpg');
-    const r = await api('POST', `${base}/photos`, f, o);
+    if (op.video) {
+      f.set('video', await sendVideo(op, o));
+      f.set('duration', op.body.duration);
+    }
+    const r = await api('POST', `${base}/photos`, f, o).catch((e) => {
+      if (e.status !== 412) throw e;
+      forgetParts(op); // the server let go of the pieces sent earlier: they go again
+      throw new ApiError(503, e.message);
+    });
+    forgetParts(op);
     const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
     if (cache) {
       await cache.put(API + photoKey(op.id, 'f', op.space), new Response(op.full)).catch(() => {});
@@ -721,6 +732,63 @@ async function send(op) {
     }
     return r;
   }
+}
+
+// A video goes up in pieces before its photo, so a dropped connection costs one piece. The ones that arrived are
+// remembered until the photo is in, and a try later picks up from there.
+const partsSent = new Set();
+const partOf = (op, i) => `${op.space}:${op.id}:${op.seal ? 1 : 0}:${i}`;
+const forgetParts = (op) => { for (const k of partsSent) if (k.startsWith(`${op.space}:${op.id}:`)) partsSent.delete(k); };
+const videoAad = (space, id, i, n) => `video:${space}:${id}:${i}/${n}`;
+const videoKey = (id, i, space) => `/api/spaces/${space}/photos/${id}/video/${i}`;
+/** Uploads op.video, encrypted with op.seal in a private space. Resolves how many pieces it is. */
+async function sendVideo(op, o = {}) {
+  const n = Math.ceil(op.video.size / PART);
+  for (let i = 0; i < n; i++) {
+    if (partsSent.has(partOf(op, i))) continue;
+    let piece = op.video.slice(i * PART, (i + 1) * PART);
+    if (op.seal) piece = new Blob([await E.sealBytes(op.seal, await piece.arrayBuffer(), videoAad(op.space, op.id, i, n))]);
+    await api('PUT', videoKey(op.id, i, op.space), piece, { ...o, type: op.seal ? 'application/octet-stream' : 'video/mp4' });
+    partsSent.add(partOf(op, i));
+    await keepPart(videoKey(op.id, i, op.space), piece);
+  }
+  return n;
+}
+/** Videos watched or added here are kept on this device, the newest 60 pieces (up to 240 MB). */
+async function keepPart(key, piece) {
+  const cache = await globalThis.caches?.open('heartmap-videos').catch(() => null);
+  if (!cache) return;
+  await cache.put(API + key, new Response(piece)).catch(() => {});
+  const all = await cache.keys().catch(() => []);
+  for (const old of all.slice(0, Math.max(0, all.length - 60))) await cache.delete(old).catch(() => {});
+}
+/** A video, readable: from this device's copy or the server, opened if its space is private. */
+async function videoBlob(p, space, onProgress = () => {}) {
+  const waiting = (await outboxAll()).find((o) => o.type === 'photo' && o.id === p.id && o.space === space);
+  if (waiting?.video) return waiting.video;
+  const cache = await globalThis.caches?.open('heartmap-videos').catch(() => null), key = await spaceKey(space), pieces = [];
+  for (let i = 0; i < p.video; i++) {
+    const at = videoKey(p.id, i, space);
+    let bytes = await (await cache?.match(API + at).catch(() => null))?.arrayBuffer();
+    if (!bytes) {
+      bytes = await (await api('GET', at, undefined, { raw: true })).arrayBuffer();
+      await keepPart(at, new Blob([bytes]));
+    }
+    pieces.push(await E.openBytes(key, bytes, videoAad(space, p.id, i, p.video)));
+    onProgress((i + 1) / p.video);
+  }
+  return new Blob(pieces, { type: 'video/mp4' });
+}
+const videoUrls = new Map(); // photo id -> promise of an object URL, the last few watched
+/** The URL of a video to play. onProgress gets 0 to 1 while it loads. */
+export function videoUrl(p, onProgress) {
+  const had = videoUrls.get(p.id);
+  if (had) return had;
+  const job = videoBlob(p, state.spaceId, onProgress).then((b) => URL.createObjectURL(b));
+  videoUrls.set(p.id, job);
+  job.catch(() => videoUrls.delete(p.id));
+  for (const id of [...videoUrls.keys()].slice(0, -5)) { videoUrls.get(id).then((u) => URL.revokeObjectURL(u), () => {}); videoUrls.delete(id); }
+  return job;
 }
 
 const momentBody = (m) => ({
@@ -777,9 +845,9 @@ export const shareInfo = async (id) => (await api('GET', `/api/spaces/${state.sp
 const sendTwice = (op) => send(op).catch(async (e) => { if (e.status !== 409) throw e; await refreshSpaces(); return send(op); });
 /** Copies one photo of a moment in `home` onto its copy `mid` in `to`. Resolves the new photo's id. */
 async function copyPhoto(p, home, to, mid) {
-  const made = p.url ? await shrinkPhoto(await photoBlob(p, 'link', home)) : { full: await photoBlob(p, 'f', home), thumb: await photoBlob(p, 't', home), width: p.width, height: p.height };
+  const made = p.url ? await shrinkPhoto(await photoBlob(p, 'link', home)) : { full: await photoBlob(p, 'f', home), thumb: await photoBlob(p, 't', home), width: p.width, height: p.height, ...(p.video && { video: await videoBlob(p, home), duration: p.duration }) };
   const id = uid();
-  await sendTwice({ type: 'photo', space: to, as: '', id, body: { id, moment_id: mid, width: made.width, height: made.height, taken_at: p.taken_at, link: p.link || p.id }, full: made.full, thumb: made.thumb });
+  await sendTwice({ type: 'photo', space: to, as: '', id, body: { id, moment_id: mid, width: made.width, height: made.height, taken_at: p.taken_at, link: p.link || p.id, duration: made.duration }, full: made.full, thumb: made.thumb, video: made.video });
   return id;
 }
 /** Picked while logging a moment: it goes into these spaces too, once it and its photos are sent. `photos` are the
@@ -887,15 +955,20 @@ const postLink = (op) => ({ id: op.body.from.post, space: op.space, post: op.id,
 export const linksOfPost = (id) => (state.postLinks || []).filter((l, i, a) => l.id === id && spaceName(l.space) && a.findIndex((x) => x.id === id && x.space === l.space) === i);
 /** Your other spaces that have a wall: someone else is there to read it. Only what you write as yourself can go there. */
 export const otherWalls = () => (actingId() !== state.meId || !canRead() || presenting() ? [] : state.spaces.filter((s) => s.id !== state.spaceId && s.shape !== 'solo'));
+/** What the server is told about a photo or video, besides its bytes. */
+const facts = (s) => ({ width: s.width, height: s.height, taken_at: s.taken_at, ...(s.video && { duration: s.duration }) });
+const counts = (shots) => ({ photos: shots.length, videos: shots.filter((s) => s.video).length });
+/** The row kept here until the server's own arrives. */
+const newShot = (id, s, on) => ({ id, ...on, ...facts(s), ...(s.video && { video: Math.ceil(s.video.size / PART) }), stored: true, pending: true });
 /** Puts copies of a post on other walls, through the outbox: its words, and its photos as { full, thumb, width, height, taken_at }. */
 async function copyPost(home, post, body, shots, spaces) {
   for (const space of spaces) {
-    const op = { type: 'post', space, as: '', id: uid(), body: { kind: 'post', body: body || null, photos: shots.length, from: { space: home, post } } };
+    const op = { type: 'post', space, as: '', id: uid(), body: { kind: 'post', body: body || null, ...counts(shots), from: { space: home, post } } };
     if (home === state.spaceId) state.postLinks = [...(state.postLinks || []), postLink(op)];
     await queue(op);
     for (const s of shots) {
       const id = uid();
-      await queue({ type: 'photo', space, as: '', id, body: { id, post_id: op.id, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+      await queue({ type: 'photo', space, as: '', id, body: { id, post_id: op.id, ...facts(s) }, full: s.full, thumb: s.thumb, video: s.video });
     }
   }
 }
@@ -904,24 +977,24 @@ export async function sharePost(id, spaces) {
   const home = state.spaceId, p = state.posts[id], shots = [];
   for (const x of photosOfPost(id)) {
     const [full, thumb] = await Promise.all(['f', 't'].map((size) => photoBlob(x, size, home)));
-    shots.push({ full, thumb, width: x.width, height: x.height, taken_at: x.taken_at });
+    shots.push({ full, thumb, width: x.width, height: x.height, taken_at: x.taken_at, ...(x.video && { video: await videoBlob(x, home), duration: x.duration }) });
   }
   await copyPost(home, id, p.body, shots, spaces);
 }
-/** Posts to the wall, with up to 6 photos, and to the walls of the spaces in `into`. Resolves how many photos couldn't be read. */
+/** Posts to the wall, with up to 6 photos and videos, and to the walls of the spaces in `into`. Resolves how many photos couldn't be read. */
 export async function savePost({ body, files = [], into = [] }) {
   const space = state.spaceId, as = actingId(), id = uid(), shots = [];
-  for (const f of files) { const s = await shrinkPhoto(f).catch(() => null); if (s) shots.push(s); }
-  if (!body && !shots.length) throw new Error(files.length ? 'Those photos could not be read.' : 'Write something first.');
+  for (const f of files) { const s = await ready(f).catch(() => null); if (s) shots.push(s); }
+  if (!body && !shots.length) throw new Error(files.length ? 'Those could not be read.' : 'Write something first.');
   if (space === state.spaceId) state.posts[id] = { id, person_id: as, kind: 'post', body: body || null, created_at: Date.now(), pending: true };
-  await queue({ type: 'post', space, as, id, body: { kind: 'post', body: body || null, photos: shots.length } });
+  await queue({ type: 'post', space, as, id, body: { kind: 'post', body: body || null, ...counts(shots) } });
   let at = Date.now();
   for (const s of shots) {
     const pid = uid();
-    if (space === state.spaceId) state.photos[pid] = { id: pid, moment_id: '', post_id: id, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true, at: at++ };
+    if (space === state.spaceId) state.photos[pid] = { ...newShot(pid, s, { moment_id: '', post_id: id }), at: at++ };
     localBlobs.set(pid + 't', URL.createObjectURL(s.thumb));
     localBlobs.set(pid + 'f', URL.createObjectURL(s.full));
-    await queue({ type: 'photo', space, as, id: pid, body: { id: pid, post_id: id, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
+    await queue({ type: 'photo', space, as, id: pid, body: { id: pid, post_id: id, ...facts(s) }, full: s.full, thumb: s.thumb, video: s.video });
   }
   await copyPost(space, id, body, shots, into);
   return files.length - shots.length;
@@ -968,14 +1041,15 @@ export async function hidePerson(pid, on) { await api('PUT', `/api/spaces/${stat
 export async function report(kind, id) { const r = await api('POST', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); return r.to; }
 export async function keepReported(kind, id) { await api('DELETE', `/api/spaces/${state.spaceId}/reports/${kind}/${id}`); await sync(); }
 export async function setQuiet(on) { const id = state.spaceId; await api('POST', `/api/spaces/${id}/quiet`, { on }); if (id === state.spaceId) { state.quiet = on; persist(); } }
-/** Adds a photo to a moment. Resolves what shareNew needs to know about it. */
+/** Adds a photo or a video to a moment. Resolves what shareNew needs to know about it. */
 export async function addPhoto(momentId, file, id = uid(), { space = state.spaceId, as = actingId() } = {}) {
-  const s = await shrinkPhoto(file);
-  if (space === state.spaceId) state.photos[id] = { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at, stored: true, pending: true };
+  const s = await ready(file);
+  const row = newShot(id, s, { moment_id: momentId });
+  if (space === state.spaceId) state.photos[id] = row;
   localBlobs.set(id + 't', URL.createObjectURL(s.thumb));
   localBlobs.set(id + 'f', URL.createObjectURL(s.full));
-  await queue({ type: 'photo', space, as, id, body: { id, moment_id: momentId, width: s.width, height: s.height, taken_at: s.taken_at }, full: s.full, thumb: s.thumb });
-  return { id, width: s.width, height: s.height, taken_at: s.taken_at };
+  await queue({ type: 'photo', space, as, id, body: { id, moment_id: momentId, ...facts(s) }, full: s.full, thumb: s.thumb, video: s.video });
+  return { id, ...facts(s), ...(row.video && { video: row.video }) };
 }
 /** Puts a moment's photos in this order (ids, first = cover), here at once and for everyone once it's sent. */
 export async function orderPhotos(momentId, ids, { space = state.spaceId, as = actingId() } = {}) {
@@ -1240,8 +1314,10 @@ async function forgetSpace(id) {
   await kvDelPrefix(`space:${id}#`).catch(() => {});
   await outboxDrop(id).catch(() => {});
   await countPending();
-  const cache = await globalThis.caches?.open('heartmap-photos').catch(() => null);
-  if (cache) for (const req of await cache.keys().catch(() => [])) if (req.url.includes(`/api/spaces/${id}/`)) await cache.delete(req).catch(() => {});
+  for (const name of ['heartmap-photos', 'heartmap-videos']) {
+    const cache = await globalThis.caches?.open(name).catch(() => null);
+    if (cache) for (const req of await cache.keys().catch(() => [])) if (req.url.includes(`/api/spaces/${id}/`)) await cache.delete(req).catch(() => {});
+  }
   persist();
 }
 /** Forgets a space and, if it was on screen, opens another one the person is in. */
@@ -1286,7 +1362,7 @@ export async function deleteMyData() {
   closeAll(); clearTimeout(saveTimer);
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
-  await globalThis.caches?.delete('heartmap-photos').catch(() => {});
+  for (const name of ['heartmap-photos', 'heartmap-videos']) await globalThis.caches?.delete(name).catch(() => {});
   localStorage.removeItem('heartmap-lock');
   clearTaps();
   location.replace(globalThis.HeartmapNative ? '/' : '/app');
@@ -1300,7 +1376,7 @@ export async function signOutHere() {
   closeAll(); clearTimeout(saveTimer);
   await tx('kv', 'readwrite', (s) => s.clear());
   await tx('outbox', 'readwrite', (s) => s.clear());
-  await globalThis.caches?.delete('heartmap-photos').catch(() => {});
+  for (const name of ['heartmap-photos', 'heartmap-videos']) await globalThis.caches?.delete(name).catch(() => {});
   localStorage.removeItem('heartmap-lock');
   clearTaps();
   location.replace(globalThis.HeartmapNative ? '/' : '/app');
@@ -1411,7 +1487,7 @@ async function sealOut(op) {
   if (!key) throw new NoKeyYet();
   if (op.type === 'photo') {
     const seal = async (b) => new Blob([await E.sealBytes(key, await b.arrayBuffer())], { type: 'application/octet-stream' });
-    return { ...op, full: await seal(op.full), thumb: await seal(op.thumb) };
+    return { ...op, full: await seal(op.full), thumb: await seal(op.thumb), ...(op.video && { seal: key }) }; // a video is sealed piece by piece (sendVideo)
   }
   return { ...op, body: await E.sealRow(key, op.type, op.body) };
 }
@@ -1536,6 +1612,12 @@ async function convert() {
       f.set('full', await blob(full), 'photo.jpg');
       f.set('thumb', await blob(thumb), 'thumb.jpg');
       f.set('reseal', '1');
+      if (p.video) {
+        // Pieces are read one way or the other each on its own, so a change over cut short leaves it playable.
+        const op = { space, id: p.id, video: await videoBlob(p, space), seal: on ? key : null };
+        f.set('video', await sendVideo(op));
+        f.set('duration', p.duration);
+      }
       await api('POST', `${base}/photos`, f);
       p.e2e = on;
     }

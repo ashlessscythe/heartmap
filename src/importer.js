@@ -20,7 +20,7 @@ export const normPlace = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p
 /** "photos/IMG_0012.JPG" or "IMG_0012.jpg" → "img_0012.jpg": how files in an import are matched (folders and case ignored). */
 export function fileName(s) {
   const base = String(s || '').split(/[\\/]/).pop().trim().toLowerCase();
-  return /^[^\u0000-\u001f]{1,120}\.(jpe?g|png|gif|webp|heic|heif|avif)$/.test(base) ? base : null;
+  return /^[^\u0000-\u001f]{1,120}\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|mov|m4v|webm)$/.test(base) ? base : null;
 }
 
 export function validDate(s) {
@@ -192,7 +192,7 @@ export function planImport(checked, spacePeople, existingKeys, existingNotes = n
 }
 
 /** The file name a stored photo has inside a backup zip. */
-export const photoFile = (id) => `photos/${id}.jpg`;
+export const photoFile = (id, video = false) => `photos/${id}.${video ? 'mp4' : 'jpg'}`;
 
 /**
  * Rows from D1 (moments with a `with_ids` comma list, people, photos) to the file format. Photos are their https links;
@@ -203,7 +203,7 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
   const photosOf = new Map(), pictureOf = new Map();
   for (const ph of photos) {
     if (ph.person_id) { if (files && ph.r2_key) pictureOf.set(ph.person_id, photoFile(ph.id)); continue; }
-    const ref = ph.url || (files && ph.r2_key && ph.id ? photoFile(ph.id) : null);
+    const ref = ph.url || (files && ph.r2_key && ph.id ? photoFile(ph.id, !!ph.video) : null);
     if (ref && ph.post_id) (photosOf.get(ph.post_id) || photosOf.set(ph.post_id, []).get(ph.post_id)).push(ref);
     if (ref && ph.moment_id) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ref);
   }

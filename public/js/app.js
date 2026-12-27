@@ -26,6 +26,7 @@ import * as W from './widget.js';
 import { appleCard, showAppleCard, showAppleSetup, resumeApple, appleAct } from './apple.js';
 import { ownLook, lookOf, setUsual, setOwn, lastLook, keepLook } from './look.js';
 import { startReplay, stopReplay, replayYears } from './replay.js';
+import { ACCEPT, countOf, isTall, isVideo, picked, playBadge, trimAll, unread } from './video.js';
 
 /** Tip jar, shown on the web only: the iPhone app leaves it out (App Store rule 3.1.1 on tips through outside links). */
 const KOFI_URL = 'https://ko-fi.com/tonyagua';
@@ -362,7 +363,7 @@ function withLine(m) {
   return others.length ? `with ${others.map(esc).join(', ')}` : '';
 }
 /** What's new about a moment, in a word or two. */
-const NEWS = { new: 'New', comment: 'New comment', photo: 'New photo' };
+const NEWS = { new: 'New', comment: 'New comment', photo: 'New photo', video: 'New video' };
 /** One moment in a list, bold with a tag when it's new to you; with fade, the others step back. With thumb, a moment that has photos shows its first one where the kind's dot would be. */
 function momentRow(m, { showDate = true, thumb = false, fade = false } = {}) {
   const k = KINDS[m.kind], n = S.newsOn(m.id);
@@ -785,25 +786,27 @@ function viewMap() { return '<div class="mapwrap" data-keep><div id="map" role="
 // ---------- Gallery ----------
 
 function viewGallery() {
-  const photos = S.allPhotos();
-  const seg = `<div class="seg" role="group" aria-label="Show">${[['month', 'By month'], ['albums', 'Albums']].map(([k, l]) =>
-    `<button data-act="gallery" data-g="${k}" aria-pressed="${ui.gallery === k}">${l}</button>`).join('')}</div>`;
+  const photos = S.allPhotos(), videos = photos.filter((p) => p.video), show = ui.gallery === 'videos' && !videos.length ? 'month' : ui.gallery;
+  const seg = `<div class="seg" role="group" aria-label="Show">${[['month', 'By month'], ['albums', 'Albums'], ...(videos.length ? [['videos', 'Videos']] : [])].map(([k, l]) =>
+    `<button data-act="gallery" data-g="${k}" aria-pressed="${show === k}">${l}</button>`).join('')}</div>`;
   if (!photos.length) {
     return `<section class="page"><header class="top"><h2 class="grow">Gallery</h2>${mePic()}</header>
-      <div class="card empty">${icon('gallery', 40)}<p>Photos you add to moments land here, sorted by month and gathered into albums.</p>
+      <div class="card empty">${icon('gallery', 40)}<p>Photos and videos you add to moments land here, sorted by month and gathered into albums.</p>
       <button class="btn primary" data-act="log">${icon('plus', 18)} Log a moment</button></div></section>`;
   }
   let body;
-  if (ui.gallery === 'month') {
+  const inOrder = (list) => list.map((p) => ({ p, m: S.state.moments[p.moment_id] })).sort((a, b) => byStart(b.m, a.m) || String(b.p.taken_at).localeCompare(String(a.p.taken_at)));
+  if (show === 'videos') body = `<div class="grid upright">${inOrder(videos).map(({ p, m }) => gridPhoto(p, m)).join('')}</div>`;
+  else if (show === 'month') {
     const months = new Map();
-    const sorted = photos.map((p) => ({ p, m: S.state.moments[p.moment_id] })).sort((a, b) => byStart(b.m, a.m) || String(b.p.taken_at).localeCompare(String(a.p.taken_at)));
+    const sorted = inOrder(photos);
     for (const x of sorted) {
       const k = dayOf(x.m).slice(0, 7);
       if (!months.has(k)) months.set(k, []);
       months.get(k).push(x);
     }
     body = [...months].map(([k, list]) => `<div style="display:flex;flex-direction:column;gap:8px">
-      <h3>${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)} <span class="small muted">· ${plural(list.length, 'photo')}</span></h3>
+      <h3>${MONTHS[+k.slice(5) - 1]} ${k.slice(0, 4)} <span class="small muted">· ${countOf(list)}</span></h3>
       <div class="grid">${list.map(({ p, m }) => gridPhoto(p, m)).join('')}</div></div>`).join('');
   } else {
     const groups = new Map();
@@ -812,15 +815,15 @@ function viewGallery() {
       (b.m.kind === 'trip') - (a.m.kind === 'trip') || byStart(b.m, a.m));
     const favs = photos.filter((p) => S.state.moments[p.moment_id].favorite);
     body = `<div class="list" style="gap:10px">
-      ${favs.length ? `<button class="album" data-act="favs"><span class="cover">${photoImg(favs[0])}</span><span class="grow"><b>Favorites</b><br><span class="small muted">${plural(favs.length, 'photo')}</span></span>${icon('star', 20)}</button>` : ''}
+      ${favs.length ? `<button class="album" data-act="favs"><span class="cover">${photoImg(favs[0])}</span><span class="grow"><b>Favorites</b><br><span class="small muted">${countOf(favs)}</span></span>${icon('star', 20)}</button>` : ''}
       ${albums.map(({ m, list }) => `<a class="album" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none"><span class="cover">${photoImg(list[0])}</span>
-        <span class="grow"><b>${esc(m.title)}</b><br><span class="small muted">${esc(fmtWhen(m))} · ${plural(list.length, 'photo')}</span></span>
+        <span class="grow"><b>${esc(m.title)}</b><br><span class="small muted">${esc(fmtWhen(m))} · ${countOf(list)}</span></span>
         <span class="dot" style="background:${KINDS[m.kind].color}"></span></a>`).join('')}</div>`;
   }
   const ry = replayYears()[0];
   if (ui.select) {
     const n = ui.select.size;
-    return `<section class="page"><header class="top"><h2>${n ? plural(n, 'photo') : 'Pick photos'}</h2><span class="grow"></span>
+    return `<section class="page"><header class="top"><h2>${n ? countOf([...ui.select].map((id) => S.state.photos[id]).filter(Boolean)) : 'Pick photos'}</h2><span class="grow"></span>
       <button class="btn quiet" data-act="select-done" style="min-height:36px">Done</button></header>
       <p class="small muted">Tap photos to pick them, then hide them when presenting or show them again.</p>${body}
       <div class="selbar"><button class="btn dark grow" data-act="select-hide" ${n ? '' : 'disabled'}>${icon('eyeoff', 18)} Hide when presenting</button>
@@ -830,13 +833,13 @@ function viewGallery() {
   return `<section class="page"><header class="top"><h2 class="grow">Gallery</h2>
     ${S.presenting() ? '' : `<button class="icon-btn" data-act="select-start" aria-label="Pick photos to hide when presenting">${icon('eyeoff', 20)}</button>
     ${mePic()}`}</header>
-    <div class="row sub-top"><span class="small muted grow">${plural(photos.length, 'photo')}</span>
+    <div class="row sub-top"><span class="small muted grow">${countOf(photos)}</span>
     ${S.presenting() ? '' : `<button class="btn quiet" data-act="present" style="min-height:32px">${icon('eye', 16)} Present</button>`}
     ${ry ? `<a class="btn quiet" href="#/replay/${ry}" style="min-height:32px">${icon('map', 16)} Replay ${ry}</a>` : ''}</div>${seg}${body}</section>`;
 }
 function gridPhoto(p, m) {
   const sel = ui.select?.has(p.id);
-  return `<button data-act="photo" data-id="${esc(p.id)}" aria-label="${esc(m.title)}" ${ui.select ? `aria-pressed="${!!sel}"` : ''} class="${sel ? 'sel' : ''}">${photoImg(p, 't', '')}
+  return `<button data-act="photo" data-id="${esc(p.id)}" aria-label="${p.video ? 'Video: ' : ''}${esc(m.title)}" ${ui.select ? `aria-pressed="${!!sel}"` : ''} class="${sel ? 'sel' : ''}">${photoImg(p, 't', '')}${playBadge(p)}
     ${(p.discreet || m.discreet) && !S.presenting() ? `<span class="badge" title="Hidden when presenting">${icon('eyeoff', 14)}</span>` : ''}</button>`;
 }
 
@@ -844,14 +847,31 @@ function gridPhoto(p, m) {
  * Full-screen photos. Swipe sideways for the next one, drag down to close, pinch or double-tap to zoom (then drag to
  * look around). Buttons act on click, not on pointerup: closing on pointerup let the same tap land on whatever was
  * under the X once the viewer was gone (the moment's Edit button).
+ * A video fills the screen and plays with sound, over and over: tap to pause, swipe up or sideways for the next one.
  */
+let muted = false; // kept from one video to the next
 function openViewer(list, i) {
   const v = document.createElement('div');
   v.className = 'viewer';
   v.setAttribute('role', 'dialog');
   v.setAttribute('aria-label', 'Photo');
+  // One player for every video in the list. iOS lets an element play with sound only once a tap has touched it, and by
+  // the time a video has loaded that tap is long gone: so the tap that opens the viewer (or swipes) touches it now.
+  const vid = document.createElement('video');
+  vid.playsInline = true; vid.loop = true; vid.className = 'shot'; vid.draggable = false;
+  const bless = () => { if (!vid.getAttribute('src')) vid.load(); };
+  const stop = () => { vid.pause(); if (vid.getAttribute('src')) { vid.removeAttribute('src'); vid.load(); } };
+  const mark = () => {
+    v.classList.toggle('paused', vid.paused && !!vid.getAttribute('src'));
+    $('[data-play]', v)?.setAttribute('aria-label', vid.paused ? 'Play' : 'Pause');
+    const m = $('[data-mute]', v);
+    if (m) { m.innerHTML = icon(vid.muted ? 'mute' : 'sound', 20); m.setAttribute('aria-label', vid.muted ? 'Turn sound on' : 'Turn sound off'); }
+  };
+  const play = () => vid.play().catch(() => { vid.muted = true; return vid.play().catch(() => {}); }).finally(mark); // no sound allowed yet: silent, with the button to turn it on
+  for (const e of ['play', 'pause', 'volumechange']) vid.addEventListener(e, mark);
+  vid.addEventListener('timeupdate', () => { const r = $('.seek', v); if (r && vid.duration && !r.matches(':active')) { r.value = vid.currentTime / vid.duration; r.style.setProperty('--at', `${r.value * 100}%`); } });
   let scale = 1, tx = 0, ty = 0;
-  const img = () => $('img', v);
+  const img = () => $('.shot', v);
   const apply = (animate) => {
     const im = img();
     if (!im) return;
@@ -862,16 +882,42 @@ function openViewer(list, i) {
   const reset = (animate) => { scale = 1; tx = ty = 0; fade(1); apply(animate); };
   const show = async () => {
     const p = list[i], m = S.state.moments[p.moment_id];
-    v.innerHTML = `<img alt="${esc(m?.title || '')}" draggable="false"><button class="icon-btn close" data-close aria-label="Close">${icon('close', 20)}</button>
+    stop();
+    v.classList.toggle('film', !!p.video);
+    v.classList.remove('paused');
+    v.innerHTML = `${p.video ? '' : `<img class="shot" alt="${esc(m?.title || '')}" draggable="false">`}<button class="icon-btn close" data-close aria-label="Close">${icon('close', 20)}</button>
       ${S.presenting() || !m ? '' : `<div class="viewer-acts"><button class="btn quiet" data-hide="${p.discreet ? 0 : 1}">${icon(p.discreet ? 'eye' : 'eyeoff', 18)} ${p.discreet ? 'Show when presenting' : 'Hide when presenting'}</button>
         ${isCover(p) ? '' : `<button class="btn quiet" data-cover>${icon('pin', 18)} Make cover</button>`}</div>`}
       ${m ? `<a class="cap" href="#/moment/${esc(m.id)}" style="color:inherit;text-decoration:none">${esc(m.title)} · ${esc(fmtDay(dayOf(m)))}</a>` : ''}`;
+    if (p.video) return film(p, m);
     reset(false);
     $('img', v).src = await S.photoUrl(p, 't');
     S.photoUrl(p, 'f').then((u) => { if (u && list[i] === p) $('img', v).src = u; });
   };
+  /** Shows a video: its still at once, then the clip as soon as it's here. */
+  const film = async (p, m) => {
+    vid.poster = S.photoNow(p, 'f') || S.photoNow(p, 't');
+    vid.setAttribute('aria-label', m?.title || 'Video');
+    v.prepend(vid);
+    v.insertAdjacentHTML('beforeend', `<button class="play" data-play aria-label="Play">${icon('play', 34, 'style="fill:currentColor"')}</button>
+      <button class="icon-btn mute" data-mute></button><input class="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Where in the video"><p class="loading" role="status">Loading…</p>`);
+    $('.seek', v).addEventListener('input', (e) => { if (vid.duration) vid.currentTime = Number(e.target.value) * vid.duration; e.target.style.setProperty('--at', `${e.target.value * 100}%`); });
+    vid.muted = muted;
+    bless();
+    reset(false);
+    mark();
+    const here = () => list[i] === p && v.isConnected;
+    S.photoUrl(p, 'f').then((u) => { if (u && here() && !vid.getAttribute('src')) vid.poster = u; });
+    try {
+      const url = await S.videoUrl(p, (f) => { if (here() && $('.loading', v)) $('.loading', v).textContent = `Loading ${Math.round(f * 100)}%`; });
+      if (!here()) return;
+      $('.loading', v)?.remove();
+      vid.src = url;
+      play();
+    } catch (e) { if (here() && $('.loading', v)) $('.loading', v).textContent = e.status === 0 ? 'This video needs a connection the first time.' : 'This video can’t be loaded right now.'; }
+  };
   const go = (step) => { const n = Math.max(0, Math.min(list.length - 1, i + step)); if (n !== i) { i = n; show(); } else reset(true); };
-  const close = () => { v.remove(); removeEventListener('keydown', key); };
+  const close = () => { stop(); v.remove(); removeEventListener('keydown', key); };
   const closeDown = () => {
     const im = img();
     if (im) { im.style.transition = 'transform 0.18s ease-in'; im.style.transform = `translate(${tx}px, ${innerHeight}px) scale(${scale})`; }
@@ -882,6 +928,7 @@ function openViewer(list, i) {
     if (e.key === 'Escape') close();
     if (e.key === 'ArrowRight') go(1);
     if (e.key === 'ArrowLeft') go(-1);
+    if (e.key === ' ' && list[i].video && !e.target.closest?.('button')) { e.preventDefault(); if (vid.paused) play(); else vid.pause(); }
   };
 
   // Gestures, with pointer events so the same code serves fingers and a mouse.
@@ -889,10 +936,10 @@ function openViewer(list, i) {
   let mode = null, start = null, pinch = null, gestured = false, lastTap = 0;
   const two = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   v.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button, a')) return;
+    if (e.target.closest('button:not(.play), a, input')) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 1) { mode = null; gestured = false; start = { x: e.clientX, y: e.clientY, tx, ty }; }
-    if (pts.size === 2) { mode = 'pinch'; gestured = true; const t = two(); pinch = { ...t, scale, tx, ty }; }
+    if (pts.size === 2 && !list[i].video) { mode = 'pinch'; gestured = true; const t = two(); pinch = { ...t, scale, tx, ty }; }
   });
   v.addEventListener('pointermove', (e) => {
     if (!pts.has(e.pointerId)) return;
@@ -912,11 +959,12 @@ function openViewer(list, i) {
     if (!mode) {
       if (Math.hypot(dx, dy) < 8) return;
       gestured = true;
-      mode = scale > 1 ? 'pan' : Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 'down' : 'none') : 'swipe';
+      mode = scale > 1 ? 'pan' : Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 'down' : list[i].video ? 'up' : 'none') : 'swipe';
     }
     if (mode === 'pan') { tx = start.tx + dx; ty = start.ty + dy; apply(false); }
     else if (mode === 'down') { ty = Math.max(0, dy); tx = dx * 0.3; fade(Math.max(0.15, 1 - ty / 400)); apply(false); }
     else if (mode === 'swipe') { tx = dx; apply(false); }
+    else if (mode === 'up') { ty = Math.min(0, dy); apply(false); }
   });
   const up = (e) => {
     if (!pts.delete(e.pointerId)) return;
@@ -928,6 +976,7 @@ function openViewer(list, i) {
     if (pts.size) return;
     if (mode === 'down') { if (ty > 110) closeDown(); else reset(true); }
     else if (mode === 'swipe') { if (Math.abs(tx) > 60) go(tx < 0 ? 1 : -1); else reset(true); }
+    else if (mode === 'up') { if (ty < -70) go(1); else reset(true); }
     mode = null; start = null;
   };
   v.addEventListener('pointerup', up);
@@ -943,11 +992,13 @@ function openViewer(list, i) {
     }
     if (b?.matches('[data-cover]')) {
       e.stopPropagation();
-      makeCover(list[i]).then(() => { toast('Cover photo set: it shows on the Calendar and in Gallery'); show(); }).catch((err) => toast(err.message));
+      makeCover(list[i]).then(() => { toast('Cover set: it shows on the Calendar and in Gallery'); show(); }).catch((err) => toast(err.message));
       return;
     }
     if (b?.matches('a')) { close(); return; }
-    if (gestured) return;
+    if (b?.matches('[data-mute]')) { muted = vid.muted = !vid.muted; if (!vid.muted && vid.paused && vid.getAttribute('src')) play(); return; }
+    if (e.target.closest('.seek') || gestured) return;
+    if (list[i].video && (b?.matches('[data-play]') || e.target === vid)) { if (!vid.getAttribute('src')) return; if (vid.paused) play(); else vid.pause(); return; }
     if (e.target === img()) {
       // Double-tap zooms in where you tapped, or back out.
       if (Date.now() - lastTap < 320) {
@@ -1192,7 +1243,7 @@ const dataCard = () => `<div class="card"><h3>Import and export</h3>
       <p class="small muted">Bring in years of history from old notes: download the template, give it and your notes to any AI chat, then import the file it returns. You'll see a preview first. To bring photos too, pick the file and the photos together, or a .zip of them all.</p>
       <div class="chips">
         <button class="btn ghost" data-act="template">Download template</button>
-        <label class="btn ghost">Import a file<input type="file" accept=".json,application/json,.zip,application/zip,image/*" multiple data-act="import-file" class="sr"></label>
+        <label class="btn ghost">Import a file<input type="file" accept=".json,application/json,.zip,application/zip,${ACCEPT}" multiple data-act="import-file" class="sr"></label>
         <button class="btn ghost" data-act="export">${S.many() ? `Export ${esc(S.spaceName() || 'this space')}` : 'Export everything'}</button>
       </div>
       <div id="import-result">${ui.importResult ? importResultHtml(ui.importResult) : ''}</div>
@@ -1411,7 +1462,7 @@ function importResultHtml(r) {
 }
 
 let importData = null, importPhotos = new Map();
-const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i;
+const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|mov|m4v|webm)$/i; // or a video
 const baseName = (n) => n.split(/[\\/]/).pop().trim().toLowerCase();
 /** The import file, and any photos picked with it or packed with it in a zip (matched by file name). */
 async function previewImport(files) {
@@ -1427,7 +1478,7 @@ async function previewImport(files) {
         for (const n of names) if (IMAGE.test(n)) importPhotos.set(baseName(n), entries.get(n));
       } else if (/\.json$/i.test(f.name) || f.type === 'application/json') {
         jsonText = await f.text();
-      } else if (IMAGE.test(f.name) || f.type.startsWith('image/')) {
+      } else if (IMAGE.test(f.name) || /^(image|video)\//.test(f.type)) {
         importPhotos.set(baseName(f.name), async () => f);
       }
     }
@@ -1447,7 +1498,7 @@ async function importPhotoFiles(added, where) {
   for (const j of jobs) {
     try {
       const blob = await photos.get(j.n)();
-      await S.addPhoto(j.id, new File([blob], j.n, { type: blob.type || (/png$/.test(j.n) ? 'image/png' : 'image/jpeg') }), undefined, where);
+      await S.addPhoto(j.id, new File([blob], j.n, { type: blob.type || (isVideo({ name: j.n }) ? 'video/mp4' : /png$/.test(j.n) ? 'image/png' : 'image/jpeg') }), undefined, where);
       done++;
     } catch { failed++; }
     if ((done + failed) % 5 === 0) toast(`Adding photos: ${done + failed} of ${jobs.length}`);
@@ -1472,7 +1523,7 @@ function viewMoment(m) {
   const k = KINDS[m.kind];
   const photos = S.photosOf(m.id);
   const ppl = (m.with || []).map((id) => S.state.people[id]).filter(Boolean);
-  const hero = photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment">${photoImg(p, 'f', m.title)}</button>`).join('')}</div>` : '';
+  const hero = photos.length ? `<div class="hero">${photos.map((p) => `<button data-act="photo" data-id="${esc(p.id)}" data-scope="moment" ${p.video ? `aria-label="Play the video" ${isTall(p) ? 'class="tall"' : ''}` : ''}>${photoImg(p, 'f', m.title)}${playBadge(p)}</button>`).join('')}</div>` : '';
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button>
       <div class="row"><button class="icon-btn" data-act="fav" data-id="${esc(m.id)}" aria-pressed="${!!m.favorite}" aria-label="${m.favorite ? 'Remove from favorites' : 'Add to favorites'}" style="color:${m.favorite ? '#E9A23B' : 'var(--muted)'}">${icon('star', 20, m.favorite ? 'fill="currentColor"' : '')}</button>
       <a class="icon-btn" href="#/log/${esc(m.id)}" aria-label="Edit">${icon('edit', 18)}</a></div></header>
@@ -1484,7 +1535,7 @@ function viewMoment(m) {
       ${m.postponed ? `<a class="btn ghost grow" href="#/log/${esc(m.id)}">Pick a new day</a>` : `<button class="btn ghost grow" data-act="plan-postpone" data-id="${esc(m.id)}">Postpone</button>`}</div>` : ''}
     ${m.mine ? '' : editedLine(m)}
     ${m.note && m.kind !== 'journal' ? `<div class="card"><p>${linked(m.note)}</p><p class="small muted">— ${esc(nameOf(m.written_by))}</p></div>` : ''}
-    <label class="btn ghost">${icon('camera', 20)} Add photos<input type="file" accept="image/*" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
+    <label class="btn ghost">${icon('camera', 20)} Add photos or videos<input type="file" accept="${ACCEPT}" multiple data-act="add-photos" data-id="${esc(m.id)}" class="sr"></label>
     ${shareButton(m)}
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
     ${solo() || m.mine ? '' : reactionsHtml('moment', m.id)}
@@ -1508,8 +1559,8 @@ const makeCover = (p) => S.orderPhotos(p.moment_id, [p.id, ...S.photosOf(p.momen
 const FIELD = { mine: 'who can see it', postponed: 'postponed', discreet: 'hide when presenting', private: 'who can see it', parents: 'who can see it', yearly: 'repeats every year', title: 'the title', note: 'the note', place_name: 'the place', pin: 'the pin', starts_at: 'the date', ends_at: 'the end date', kind: 'the kind', sticker: 'the sticker', favorite: 'favorite', with: 'who was there' };
 function describeEdit(e) {
   if (e.action === 'created') return 'logged it';
-  if (e.action === 'photo_added') return 'added a photo';
-  if (e.action === 'photo_removed') return 'removed a photo';
+  if (e.action === 'photo_added') return e.changes?.video ? 'added a video' : 'added a photo';
+  if (e.action === 'photo_removed') return e.changes?.video ? 'removed a video' : 'removed a photo';
   if (e.action === 'shared') return 'shared it into another space';
   if (e.action === 'photos_reordered') return 'reordered the photos';
   const c = e.changes || {};
@@ -1546,22 +1597,38 @@ function newForm(m) {
   return f;
 }
 const droppedFiles = (list) => {
-  const files = (list || []).map((file) => ({ id: uid(), file, preview: URL.createObjectURL(file) }));
+  const files = (list || []).map((file) => picked(uid(), file, formShot));
   return { files, order: files.map((x) => x.id) };
 };
 let pendingKind = null, pendingDay = null, pendingWords = null;
-/** Adds picked or dropped photo files to the moment form (after what's there). */
+/** A picked video's still is ready (or `gone`: it can't be read): shows it in the form, if that's still open. */
+function formShot(x, gone) {
+  const f = ui.form;
+  if (!f?.files.some((y) => y.id === (x ? x.id : gone))) return;
+  if (!x) { f.files = f.files.filter((y) => y.id !== gone); f.order = f.order.filter((y) => y !== gone); return rerenderForm(); }
+  const el = $(`#f-photos [data-ph="${CSS.escape(x.id)}"]`, sheet);
+  if (el) { $('img', el).src = x.preview; $('.vid', el)?.remove(); $('img', el).insertAdjacentHTML('afterend', playBadge(x)); }
+}
+/** Adds picked or dropped photos and videos to the moment form (after what's there). */
 function formAddFiles(files) {
   readForm();
-  for (const file of files) { const id = uid(); ui.form.files.push({ id, file, preview: URL.createObjectURL(file) }); ui.form.order.push(id); }
+  for (const file of files) { const x = picked(uid(), file, formShot); ui.form.files.push(x); ui.form.order.push(x.id); }
   rerenderForm();
+}
+
+/** Adds photos and videos to a moment that's there already. */
+async function addFiles(mid, files, to = '') {
+  const where = { space: S.state.spaceId, as: S.actingId() };
+  await trimAll(files);
+  toast(`Adding ${countOf(files)}${to}…`);
+  for (const file of files) await S.addPhoto(mid, file, undefined, where).catch((e) => toast(unread(file, e), 4000));
 }
 
 // Drop photos in from another app (on iPhone: hold one in Photos, switch to Heartmap with another finger, let go) or
 // from the desktop. They go to the moment you drop them on: the form or moment that's open, or the moment card or
 // photo under your finger (it lights up, and the banner names it). Dropped anywhere else they start a new moment.
 (() => {
-  const images = (dt) => [...(dt?.files || [])].filter((f) => /^image\//.test(f.type) || (!f.type && /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(f.name)));
+  const media = (dt) => [...(dt?.files || [])].filter((f) => isVideo(f) || /^image\//.test(f.type) || (!f.type && /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(f.name)));
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
   const ready = () => S.state.spaceId && !tabs.hidden && !S.presenting();
   /** What a drop at this spot does: { form } for the open form, { id, el } for a moment, {} for a new moment. */
@@ -1608,16 +1675,13 @@ function formAddFiles(files) {
     off();
     const t = ready() && target(e);
     if (!t || t.msg) return;
-    const files = images(e.dataTransfer);
-    if (!files.length) return toast('Only photos can go in a moment.');
+    const files = media(e.dataTransfer);
+    if (!files.length) return toast('Only photos and videos can go in a moment.');
     buzz(15);
     if (t.form) return formAddFiles(files);
     if (t.id) {
       const m = S.state.moments[t.id];
-      toast(`Adding ${plural(files.length, 'photo')} to “${m.title}”…`);
-      const where = { space: S.state.spaceId, as: S.actingId() };
-      for (const file of files) await S.addPhoto(t.id, file, undefined, where).catch(() => toast('One photo could not be read.'));
-      return;
+      return addFiles(t.id, files, ` to “${m.title}”`);
     }
     ui.form = null; pendingFiles = files; pendingDay = t.day || null;
     go('#/log');
@@ -1650,11 +1714,11 @@ function photosField(quiet = false) {
   const f = ui.form;
   // Every photo in the form, in the order picked (existing ones and new ones mixed): hold and drag to move one.
   const shots = f.order.map((id) => (f.files.find((x) => x.id === id) || S.state.photos[id])).filter(Boolean);
-  const rm = (act, id) => `<button type="button" class="icon-btn" data-act="${act}" data-id="${esc(id)}" aria-label="Remove photo" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button>`;
+  const rm = (act, id) => `<button type="button" class="icon-btn" data-act="${act}" data-id="${esc(id)}" aria-label="Remove" style="position:absolute;top:4px;right:4px;width:32px;height:32px">${icon('close', 14)}</button>`;
   if (quiet && !shots.length) return '';
-  return `<fieldset class="f"><legend>Photos</legend>${shots.length > 1 ? '<p class="small muted" style="margin:0 0 8px">Hold and drag a photo to move it. The first one is the cover, shown on the Calendar: tap the pin to make one the cover.</p>' : ''}<div class="photos" id="f-photos">
-      ${shots.map((p, i) => `<span class="ph" data-ph="${esc(p.id)}" tabindex="0" aria-label="Photo ${i + 1} of ${shots.length}${i ? '' : ', the cover'}. Arrow keys move it.">${p.preview ? `<img src="${p.preview}" alt="">` : photoImg(p)}${i === 0 && shots.length > 1 ? '<span class="cover-tag">Cover</span>' : i ? `<button type="button" class="icon-btn" data-act="form-cover" data-id="${esc(p.id)}" aria-label="Make this the cover" style="position:absolute;left:4px;bottom:4px;width:32px;height:32px">${icon('pin', 14)}</button>` : ''}${rm(p.preview ? 'rm-file' : 'rm-photo', p.id)}</span>`).join('')}
-      <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
+  return `<fieldset class="f"><legend>Photos and videos</legend>${shots.length > 1 ? '<p class="small muted" style="margin:0 0 8px">Hold and drag one to move it. The first one is the cover, shown on the Calendar: tap the pin to make one the cover.</p>' : ''}<div class="photos" id="f-photos">
+      ${shots.map((p, i) => `<span class="ph" data-ph="${esc(p.id)}" tabindex="0" aria-label="${p.video ? 'Video' : 'Photo'} ${i + 1} of ${shots.length}${i ? '' : ', the cover'}. Arrow keys move it.">${p.preview ? `<img src="${p.preview}" alt="">` : photoImg(p)}${playBadge(p)}${i === 0 && shots.length > 1 ? '<span class="cover-tag">Cover</span>' : i ? `<button type="button" class="icon-btn" data-act="form-cover" data-id="${esc(p.id)}" aria-label="Make this the cover" style="position:absolute;left:4px;bottom:4px;width:32px;height:32px">${icon('pin', 14)}</button>` : ''}${rm(p.preview ? 'rm-file' : 'rm-photo', p.id)}</span>`).join('')}
+      <label class="add">${icon('camera', 22)}<span>Add</span><input type="file" accept="${ACCEPT}" multiple data-act="pick-photos" class="sr"></label>
     </div></fieldset>`;
 }
 
@@ -1861,7 +1925,7 @@ async function saveForm() {
   const into = old || journal || (f.sees || 'all') !== 'all' ? [] : f.into || [];
   toast(old ? 'Saved' : f.sees === 'me' ? 'Saved, just for you' : into.length ? `Added, and on its way to ${spacesText(into.map((space) => ({ space })))} ♥` : 'Added to your story ♥');
   const added = [];
-  for (const file of files) { await S.addPhoto(id, file.file, file.id, where).then((p) => added.push(p), () => toast('One photo could not be read.')); URL.revokeObjectURL(file.preview); }
+  for (const file of files) { await S.addPhoto(id, file.file, file.id, where).then((p) => added.push(p), (e) => toast(unread(file.file, e), 4000)); URL.revokeObjectURL(file.preview); }
   if (order.join() !== asIs.join()) await S.orderPhotos(id, where.space === S.state.spaceId ? order.filter((pid) => S.state.photos[pid]) : order, where);
   if (into.length) await S.shareNew(id, into, { home: where.space, note: f.intoNote, photos: added });
 }
@@ -2428,9 +2492,8 @@ document.addEventListener('change', async (e) => {
     formAddFiles([...el.files]);
   } else if (act === 'add-photos') {
     const files = [...el.files];
-    toast(`Adding ${plural(files.length, 'photo')}…`);
-    const where = { space: S.state.spaceId, as: S.actingId() };
-    for (const file of files) await S.addPhoto(el.dataset.id, file, undefined, where).catch(() => toast('One photo could not be read.'));
+    el.value = '';
+    await addFiles(el.dataset.id, files);
   } else if (act === 'multi' || (el.name === 'sees' && ui.form && (!ui.form.forId || ui.form.kind === 'journal'))) {
     if (el.name === 'sees') ui.form.seesTouched = true;
     rerenderForm();

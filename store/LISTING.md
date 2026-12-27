@@ -57,6 +57,7 @@ EVERY PLACE YOU'VE BEEN
 COUNT DOWN TO THE NEXT ONE
 • Home shows the next time you're together, upcoming anniversaries and "on this day" memories.
 • Photos show right on the calendar days they belong to.
+• Add short videos, tall ones too: swipe up from one to the next.
 • Mark plans done or postponed. Gentle 8 am reminders for plans and anniversaries.
 • Send a tap: a heart, a "miss you" or a "goodnight", straight to their phone.
 
@@ -110,7 +111,7 @@ contests, medical, mature or suggestive themes): **None**.
 | Question | Answer | Why |
 | --- | --- | --- |
 | Unrestricted web access | No | Links open outside the app |
-| User-generated content | Yes | Moments, photos and comments, shared only inside a private, invite-only space |
+| User-generated content | Yes | Moments, photos, short videos and comments, shared only inside a private, invite-only space |
 | Messaging and chat | Yes | Comments and taps between people in the same space |
 | Advertising | No | |
 | Dating and relationships | No | No matching with strangers and no AI companion; spaces are invite-only for people who already know each other |
@@ -129,7 +130,7 @@ Data linked to you, all for **App Functionality** only:
 | --- | --- | --- |
 | Contact Info → Name | Yes | Display names for you and your people |
 | Location → Precise Location | Yes | Pins on moments you log (and home cities for long distance), only when you add them |
-| User Content → Photos or Videos | Yes | Photos added to moments |
+| User Content → Photos or Videos | Yes | Photos and short videos added to moments and the wall |
 | User Content → Other User Content | Yes | Moment titles, notes, comments, edit history, little things, gift ideas |
 | Identifiers → User ID | Yes | Random account ID per person; Apple's ID for them (hashed) if they link Sign in with Apple |
 

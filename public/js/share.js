@@ -4,6 +4,7 @@
 
 import * as S from './store.js';
 import { esc, icon, noteWords, toast, plural, buzz } from './util.js';
+import { countOf, playBadge } from './video.js';
 
 let h = null; // the pieces app.js shares: hydratePhotos, photoImg, openSpace, go, names
 export const useShare = (helpers) => { h = helpers; };
@@ -97,12 +98,12 @@ function body() {
   if (!st.infos.length) return '<p>This device doesn’t open any other space of yours.</p>';
   const i = info(), name = esc(nameOf(st.to)), photos = left(), to = S.state.spaces.find((s) => s.id === st.to);
   const spaces = st.infos.length > 1 || i.moment ? `<fieldset class="f"><legend>Into</legend>${st.infos.map((x) => `<label class="radio"><input type="radio" name="share-to" value="${esc(x.space)}" ${x.space === st.to ? 'checked' : ''} ${st.busy ? 'disabled' : ''}><span class="grow">${esc(nameOf(x.space))}${x.moment ? '<small>Already there</small>' : ''}</span></label>`).join('')}</fieldset>` : `<p>Into <b>${name}</b></p>`;
-  const grid = photos.length ? `<fieldset class="f"><legend>${i.moment ? 'Add photos' : 'Photos'}</legend><div class="photos">${photos.map((p, n) => `<button type="button" class="ph" data-act="share-photo" data-id="${esc(p.id)}" aria-pressed="${st.photos.has(p.id)}" aria-label="Photo ${n + 1} of ${photos.length}" ${st.busy ? 'disabled' : ''}>${h.photoImg(p)}<span class="tick">${icon('check', 16)}</span></button>`).join('')}</div>
+  const grid = photos.length ? `<fieldset class="f"><legend>${i.moment ? 'Add photos' : 'Photos'}</legend><div class="photos">${photos.map((p, n) => `<button type="button" class="ph" data-act="share-photo" data-id="${esc(p.id)}" aria-pressed="${st.photos.has(p.id)}" aria-label="${p.video ? 'Video' : 'Photo'} ${n + 1} of ${photos.length}" ${st.busy ? 'disabled' : ''}>${h.photoImg(p)}${playBadge(p)}<span class="tick">${icon('check', 16)}</span></button>`).join('')}</div>
     <button type="button" class="btn quiet" data-act="share-all" style="align-self:flex-start" ${st.busy ? 'disabled' : ''}>${st.photos.size ? 'Pick none' : 'Pick all'}</button></fieldset>` : '';
   const open = S.state.space?.e2e && !to?.e2e ? `<p class="small notice">${icon('eye', 16)} This space is Private and ${name} isn’t. What you share there is no longer end-to-end encrypted.</p>` : '';
   if (i.moment) {
     return `${spaces}${grid || `<p class="small muted">Every photo here is in ${name} too.</p>`}${photos.length ? open : ''}
-      ${photos.length ? `<button class="btn primary block" data-act="share-go" ${st.busy || !st.photos.size ? 'disabled' : ''}>${st.busy || (st.photos.size ? `Add ${plural(st.photos.size, 'photo')} to ${name}` : 'Pick photos to add')}</button>` : ''}
+      ${photos.length ? `<button class="btn primary block" data-act="share-go" ${st.busy || !st.photos.size ? 'disabled' : ''}>${st.busy || (st.photos.size ? `Add ${countOf(photos.filter((p) => st.photos.has(p.id)))} to ${name}` : 'Pick photos to add')}</button>` : ''}
       <button class="btn danger block" data-act="share-undo" ${st.busy ? 'disabled' : ''}>Take it out of ${name}</button>`;
   }
   const who = h.names(i.with.map((p) => S.state.people[p.here]).filter(Boolean));
@@ -119,11 +120,11 @@ async function goShare() {
   const busy = (t) => { mine.busy = t; if (st === mine) draw(); };
   busy('Sharing…');
   try {
-    const r = await S.shareMoment(mine.m.id, i, { note: mine.note, photos: ids, step: (n) => busy(`Photo ${n} of ${ids.length}…`) });
+    const r = await S.shareMoment(mine.m.id, i, { note: mine.note, photos: ids, step: (n) => busy(`${n} of ${ids.length}…`) });
     if (st === mine) closeShare();
     buzz(15);
-    if (r.missed) toast(`${i.moment ? '' : `It’s in ${name}, but `}${plural(r.missed, 'photo')} didn’t go over. ${r.error || 'Try sharing again.'}`, 6000);
-    else toast(i.moment ? `${plural(ids.length, 'photo')} added to ${name}` : `Shared into ${name} ♥`);
+    if (r.missed) toast(`${i.moment ? '' : `It’s in ${name}, but `}${r.missed} of ${ids.length} photos and videos didn’t go over. ${r.error || 'Try sharing again.'}`, 6000);
+    else toast(i.moment ? `${countOf(ids.map((id) => S.state.photos[id]).filter(Boolean))} added to ${name}` : `Shared into ${name} ♥`);
   } catch (e) {
     mine.busy = '';
     if (st === mine) draw();

@@ -48,7 +48,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a photo to add to a moment.</string>
+	<string>Take a photo or video to add to a moment.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record sound with a video you add to a moment.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save your year picture to Photos.</string>
 	<key>NSFaceIDUsageDescription</key>

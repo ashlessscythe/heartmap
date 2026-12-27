@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeD1 } from './fake-d1.mjs';
 import { readFileSync } from 'node:fs';
-import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath, safeLinkUrl, fetchLinkPhoto } from '../src/worker.js';
+import worker, { sendReminders, sealOldData, localNow, normCode, resetSchemaCache, QUOTA, sniffImage, notify, logPath, safeLinkUrl, fetchLinkPhoto, cleanVideoParts } from '../src/worker.js';
 import { generateVapid } from '../src/push.js';
 
 function fakeR2() {
@@ -1070,7 +1070,7 @@ test('limits: photos per space, storage per space and photos per hour; existing 
   await withQuota({ bytesPerSpace: 1000 }, async () => {
     const over = await a.req('POST', url('/photos'), photoForm('pppppppp-c004', 'mmmmmmmm-p001', jpg(600)));
     assert.equal(over.status, 413);
-    assert.match(over.body.error, /out of photo storage/);
+    assert.match(over.body.error, /out of storage/);
   });
   await withQuota({ photosPerHour: 3 }, async () => {
     // Two uploads already counted this hour, plus this one.
@@ -2540,4 +2540,93 @@ test('quick taps: your own list per space, sent in your own words, and only encr
 
   assert.equal((await a.post(url('/leave'))).status, 200);
   assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM people WHERE taps IS NOT NULL').first()).n, 0, 'gone with whoever leaves');
+});
+
+// ---------- short videos ----------
+
+/** Bytes that start like an MP4. */
+const mp4 = (n, fill = 1) => { const u = new Uint8Array(Math.max(n, 12)).fill(fill); u.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]); return u; };
+const piece = (c, base, id, i, bytes, type = 'video/mp4') => worker.fetch(new Request(`https://heartmap.test${base}/photos/${id}/video/${i}`, { method: 'PUT', body: bytes, headers: { authorization: `Bearer ${c.token}`, 'content-type': type } }), c.env, ctx);
+const still = (id, on, extra = {}, type = 'image/jpeg') => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries({ id, ...on, width: 720, height: 1280, ...extra })) f.set(k, String(v));
+  f.set('full', new Blob([jpg(100)], { type })); f.set('thumb', new Blob([jpg(50)], { type }));
+  return f;
+};
+const M = { kind: 'date', title: 'Beach', starts_at: '2026-12-01', with: [] };
+
+test('videos: pieces, then the photo; watching, limits, export, and everything goes with the moment', async () => {
+  const { a, b, space, env } = await couple();
+  a.env = b.env = env;
+  const base = `/api/spaces/${space}`, id = 'vid-aaaaaaaa', mid = 'mom-aaaaaaaa';
+  assert.equal((await a.put(`${base}/moments/${mid}`, M)).status, 200);
+  // Without its pieces, or with some missing, it isn't taken.
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { moment_id: mid }, { video: 2, duration: 9000 }))).status, 412);
+  assert.equal((await piece(a, base, id, 0, jpg(500))).status, 400, 'not an MP4');
+  const one = mp4(4e6), two = new Uint8Array(1234).fill(9);
+  assert.equal((await piece(a, base, id, 0, one)).status, 200);
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { moment_id: mid }, { video: 2, duration: 9000 }))).status, 412);
+  assert.equal((await b.get(`${base}/photos/${id}/video/0`)).status, 404, 'not there for anyone until it is whole');
+  assert.equal((await piece(a, base, id, 1, two)).status, 200);
+  assert.equal((await piece(a, base, id, 12, two)).status, 400);
+  assert.equal((await piece(a, base, id, 2, new Uint8Array(4e6 + 100))).status, 413);
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { moment_id: mid }, { video: 2, duration: 90000 }))).status, 400, 'over a minute');
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { moment_id: mid }, { video: 2, duration: 9000 }))).status, 200);
+  const row = (await b.get(`${base}/sync?since=0`)).body.photos.find((p) => p.id === id);
+  assert.deepEqual([row.video, row.duration, row.width, row.height], [2, 9000, 720, 1280]);
+  assert.equal(env.DB.raw.prepare('SELECT bytes FROM photos WHERE id = ?').get(id).bytes, 4e6 + 1234 + 150);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM video_parts').get().n, 0);
+  const got = await b.get(`${base}/photos/${id}/video/1`);
+  assert.deepEqual(new Uint8Array(got.body), two);
+  assert.equal(got.r.headers.get('content-type'), 'application/octet-stream');
+  assert.equal((await b.get(`${base}/photos/${id}/video/2`)).status, 404);
+  if (!process.env.HEARTMAP_TEST_PLAIN) assert.notDeepEqual([...env.PHOTOS.m.get(`s/${space}/${id}-v1`).bytes.slice(-20)], [...two.slice(-20)], 'sealed at rest');
+  // The answer got lost and the phone sends it all again: nothing changes. A photo can't take its place.
+  assert.equal((await piece(b, base, id, 0, mp4(20, 7))).status, 200);
+  assert.deepEqual(new Uint8Array((await a.get(`${base}/photos/${id}/video/0`)).body).slice(0, 40), one.slice(0, 40));
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { moment_id: mid }, { video: 2, duration: 9000 }))).status, 200);
+  // History says video; the backup lists it as one, and an import takes it back.
+  assert.ok((await b.get(`${base}/sync?since=0`)).body.edits.some((e) => e.action === 'photo_added' && e.changes.video));
+  const file = (await a.get(`${base}/export?files=1`)).body;
+  assert.deepEqual(file.moments[0].photos, [`photos/${id}.mp4`]);
+  file.moments[0].date = '2026-12-02'; // the same day, place and people would be skipped as there already
+  assert.deepEqual((await a.post(`${base}/import?dry=1`, file)).body.files, [`${id}.mp4`]);
+  // Someone who isn't in the space gets nowhere.
+  const c = client(env); c.env = env; await c.signUp();
+  assert.notEqual((await piece(c, base, 'vid-cccccccc', 0, mp4(20))).status, 200);
+  assert.notEqual((await c.get(`${base}/photos/${id}/video/0`)).status, 200);
+  assert.equal((await a.del(`${base}/moments/${mid}`)).status, 200);
+  assert.deepEqual([...env.PHOTOS.m.keys()], [], 'no file is left behind');
+});
+
+test('videos: storage counts pieces on their way, unfinished ones are cleaned up, a profile picture is never one', async () => {
+  const { a, space, env } = await couple();
+  a.env = env;
+  const base = `/api/spaces/${space}`, was = QUOTA.bytesPerSpace;
+  try {
+    QUOTA.bytesPerSpace = 1000;
+    assert.equal((await piece(a, base, 'vid-aaaaaaaa', 0, mp4(600))).status, 200);
+    assert.equal((await piece(a, base, 'vid-bbbbbbbb', 0, mp4(600))).status, 413);
+  } finally { QUOTA.bytesPerSpace = was; }
+  const me = (await a.get(`${base}/sync?since=0`)).body.people[0].id;
+  assert.equal((await a.req('POST', `${base}/photos`, still('vid-aaaaaaaa', { person_id: me }, { video: 1, duration: 900 }))).status, 400);
+  await cleanVideoParts(env);
+  assert.equal(env.PHOTOS.m.size, 1, 'recent ones stay');
+  await cleanVideoParts(env, Date.now() + 3 * 86400e3);
+  assert.equal(env.PHOTOS.m.size, 0);
+  assert.equal(env.DB.raw.prepare('SELECT COUNT(*) AS n FROM video_parts').get().n, 0);
+});
+
+test('videos on the wall: only its writer adds one, and it goes with the post', async () => {
+  const { a, b, space, env } = await couple();
+  a.env = b.env = env;
+  const base = `/api/spaces/${space}`, id = 'vid-aaaaaaaa';
+  assert.equal((await a.put(`${base}/posts/post-aaaaaaa`, { kind: 'post', body: null, photos: 1, videos: 1 })).status, 200);
+  assert.equal((await piece(a, base, id, 0, mp4(300))).status, 200);
+  assert.equal((await b.req('POST', `${base}/photos`, still(id, { post_id: 'post-aaaaaaa' }, { video: 1, duration: 900 }))).status, 403);
+  assert.equal((await a.req('POST', `${base}/photos`, still(id, { post_id: 'post-aaaaaaa' }, { video: 1, duration: 900 }))).status, 200);
+  assert.equal((await b.get(`${base}/sync?since=0`)).body.post_photos[0].video, 1);
+  assert.equal((await b.get(`${base}/photos/${id}/video/0`)).status, 200);
+  assert.equal((await a.del(`${base}/posts/post-aaaaaaa`)).status, 200);
+  assert.equal(env.PHOTOS.m.size, 0);
 });

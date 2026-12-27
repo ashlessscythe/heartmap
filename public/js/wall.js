@@ -8,6 +8,7 @@ import { $, esc, linked, icon, today, dayOf, fmtDay, parseDay, plural, toast, bu
 import { useComments, commentsCard } from './comments.js';
 import { openNotice, spacesText } from './share.js';
 import { questionFor, questionText } from './questions.js';
+import { ACCEPT, countOf, isTall, picked, playBadge } from './video.js';
 
 const PAGE = 30, PHOTOS = 6;
 export const REACTIONS = { '❤️': 'Love', '😂': 'Funny', '🥹': 'Touched', '😮': 'Wow', '👏': 'Well done', '🎉': 'Hooray' };
@@ -54,7 +55,7 @@ function postHead(p) {
 const also = (p) => { const l = S.linksOfPost(p.id); return l.length ? ` · also in ${esc(spacesText(l))}` : ''; };
 const photosHtml = (p, size = 't') => {
   const l = S.photosOfPost(p.id);
-  return l.length ? `<div class="post-ph n${Math.min(l.length, 4)}">${l.map((x) => `<button data-act="wall-photo" data-id="${esc(x.id)}" aria-label="Open the photo">${h.photoImg(x, l.length === 1 ? 'f' : size)}</button>`).join('')}</div>` : '';
+  return l.length ? `<div class="post-ph n${Math.min(l.length, 4)} ${l.length === 1 && isTall(l[0]) ? 'tall' : ''}">${l.map((x) => `<button data-act="wall-photo" data-id="${esc(x.id)}" aria-label="${x.video ? 'Play the video' : 'Open the photo'}">${h.photoImg(x, l.length === 1 ? 'f' : size)}${playBadge(x)}</button>`).join('')}</div>` : '';
 };
 const reportedCard = (kind, x) => (S.reportsOn(x.id) ? `<div class="reported"><p class="small"><b>Someone reported this.</b> Only people who run the space see this.</p>
     <div class="row"><button class="btn danger" data-act="reported-remove" data-kind="${kind}" data-id="${esc(x.id)}">Remove it</button><button class="btn ghost" data-act="reported-keep" data-kind="${kind}" data-id="${esc(x.id)}">Keep it</button></div></div>` : '');
@@ -93,10 +94,10 @@ function row(x) {
   }
   const p = x.post, photos = S.photosOfPost(p.id), comments = S.commentsOfPost(p.id), reported = S.reportsOn(p.id) || comments.some((c) => S.reportsOn(c.id));
   return `<a class="wrow ${look}" href="${hrefOf(x)}" data-post="${esc(p.id)}"><span class="grow"><span class="by">${n ? NEW : ''}${esc(who(p.person_id))}</span>
-      <span class="tx">${p.body ? esc(p.body) : photos.length === 1 ? 'A photo' : plural(photos.length, 'photo')}</span>
+      <span class="tx">${p.body ? esc(p.body) : photos.length === 1 ? (photos[0].video ? 'A video' : 'A photo') : countOf(photos)}</span>
       <span class="mt"><span>${icon('clock', 14)}${esc(p.pending ? 'sending' : h.ago(p.created_at))}</span>${news || (comments.length ? `<span aria-label="${plural(comments.length, 'comment')}">${icon('wall', 14)}${comments.length}</span>` : '')}
         ${p.moment_id && S.isShown(S.state.moments[p.moment_id]) ? `<span aria-label="In your story">${icon('heart', 14)}</span>` : ''}${reported ? '<b class="bad">Reported</b>' : ''}${also(p) ? `<span class="also">${also(p).slice(3)}</span>` : ''}</span></span>
-    ${photos.length ? `<span class="im">${h.photoImg(photos[0])}${photos.length > 1 ? `<u aria-label="${plural(photos.length, 'photo')}">${photos.length}</u>` : ''}</span>` : ''}</a>`;
+    ${photos.length ? `<span class="im">${h.photoImg(photos[0])}${photos.length > 1 ? `<u aria-label="${countOf(photos)}">${photos.length}</u>` : playBadge(photos[0])}</span>` : ''}</a>`;
 }
 const keptLink = (p) => (S.isShown(S.state.moments[p.moment_id]) ? `<a class="btn quiet" href="#/moment/${esc(p.moment_id)}">${icon('heart', 16)} In your story</a>` : '');
 const answerRow = (p) => `<div class="answer">${postHead(p)}${reportedCard('post', p)}<p class="body">${linked(p.body)}</p>${reactionsHtml('post', p.id)}
@@ -158,7 +159,7 @@ function otherWallsCard(p) {
   return links.map((l) => `<div class="row">${icon(l.pending ? 'cloud' : 'link', 20)}<span class="grow">${l.pending ? 'On its way to' : 'Also in'} ${esc(S.spaceName(l.space))}</span>${l.pending ? '' : `<button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-post="${esc(l.post)}" style="min-height:28px">Open</button>`}</div>`).join('')
     + (!ready ? '' : ui.sharing !== p.id ? `<button class="btn ghost" data-act="post-share" data-id="${esc(p.id)}">${icon('link', 20)} Post in another space too</button>`
       : `<div class="card"><fieldset class="f"><legend>Also post in</legend>${wallChips(walls, to, 'post-share-to')}</fieldset>
-        <p class="small muted">Everyone there will see your words${S.photosOfPost(p.id).length ? ' and photos' : ''}. Comments and reactions stay in each space.</p>${openNotice(to)}
+        <p class="small muted">Everyone there will see your words${S.photosOfPost(p.id).length ? ` and ${S.photosOfPost(p.id).some((x) => x.video) ? 'photos and videos' : 'photos'}` : ''}. Comments and reactions stay in each space.</p>${openNotice(to)}
         <div class="row"><button class="btn primary" data-act="post-share-go" data-id="${esc(p.id)}" ${to.length ? '' : 'disabled'}>Post</button><button class="btn quiet" data-act="post-share" data-id="${esc(p.id)}">Cancel</button></div></div>`);
 }
 
@@ -168,9 +169,9 @@ export function viewWrite() {
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Close">${icon('close', 20)}</button><h2 class="grow">New post</h2></header>
     <form data-form="post" class="card composer"><div class="row" style="align-items:flex-start">${h.avatar(w)}
       <textarea name="body" rows="4" maxlength="2000" data-wall="text" placeholder="Share something with ${esc(S.partner()?.display_name || 'everyone')}" aria-label="Write a post">${esc(ui.text)}</textarea></div>
-    ${ui.files.length ? `<div class="photos">${ui.files.map((f) => `<span class="ph"><img src="${f.preview}" alt=""><button type="button" class="icon-btn" data-act="wall-rm" data-id="${f.id}" aria-label="Remove photo">${icon('close', 14)}</button></span>`).join('')}</div>` : ''}
+    ${ui.files.length ? `<div class="photos">${ui.files.map((f) => `<span class="ph" data-file="${f.id}"><img src="${f.preview}" alt="">${playBadge(f)}<button type="button" class="icon-btn" data-act="wall-rm" data-id="${f.id}" aria-label="Remove">${icon('close', 14)}</button></span>`).join('')}</div>` : ''}
     ${intoWalls()}<p class="err" role="alert"></p>
-    <div class="row"><label class="btn quiet">${icon('camera', 20)} Photos<input type="file" accept="image/*" multiple data-act="wall-files" class="sr"></label><span class="grow"></span>
+    <div class="row"><label class="btn quiet">${icon('camera', 20)} Photos or videos<input type="file" accept="${ACCEPT}" multiple data-act="wall-files" class="sr"></label><span class="grow"></span>
       <button class="btn primary" style="min-height:44px">Post</button></div></form>`;
 }
 
@@ -187,7 +188,7 @@ export function viewWall() {
       <a class="icon-btn rose" href="#/write" aria-label="Write a post">${icon('plus', 22)}</a>`)}
     ${questionRow(q)}${onThisDay()}
     ${fresh > 2 ? '<button class="btn quiet all-seen" data-act="wall-all-seen">Mark all as seen</button>' : ''}
-    ${items.length ? `<div class="wlist">${items.slice(0, ui.limit).map(row).join('')}</div>` : all.length ? '' : '<div class="card empty"><p>Nothing here yet. Say hi, share a photo, or answer the question above.</p></div>'}
+    ${items.length ? `<div class="wlist">${items.slice(0, ui.limit).map(row).join('')}</div>` : all.length ? '' : '<div class="card empty"><p>Nothing here yet. Say hi, share a photo or video, or answer the question above.</p></div>'}
     ${more ? '<button class="btn ghost" data-act="wall-older" style="align-self:center">Show older posts</button>' : all.length ? `<p class="caught-up" role="status"><span>${!fresh ? 'You’re all caught up' : hide ? 'That’s everything new' : 'That’s everything'}</span></p>` : ''}
     ${hide && all.length > items.length ? '<p class="small muted hidden-seen">Seen posts are hidden. <button class="btn quiet" data-act="wall-hide-seen">Show them</button></p>' : ''}</section>`;
 }
@@ -301,6 +302,12 @@ export async function wallAct(act, el) {
   }
   return true;
 }
+/** A picked video's still is ready, or it can't be read (`gone`) and leaves. */
+function fileShot(x, gone) {
+  if (!x) { ui.files = ui.files.filter((f) => f.id !== gone); return h.redraw(); }
+  const el = document.querySelector(`.composer [data-file="${x.id}"]`);
+  if (el && ui.files.includes(x)) { el.querySelector('img').src = x.preview; el.querySelector('.vid')?.remove(); el.querySelector('img').insertAdjacentHTML('afterend', playBadge(x)); }
+}
 /** Puts something shared from another app into the post being written, after what's there. */
 export function addToPost({ files, text }) {
   const all = [ui.text.trim(), text].filter(Boolean).join('\n');
@@ -310,8 +317,8 @@ export function addToPost({ files, text }) {
 }
 export function wallFiles(files) {
   const room = PHOTOS - ui.files.length;
-  if (files.length > room) toast(`A post holds up to ${PHOTOS} photos.`);
-  for (const file of files.slice(0, room)) ui.files.push({ id: Math.random().toString(36).slice(2), file, preview: URL.createObjectURL(file) });
+  if (files.length > room) toast(`A post holds up to ${PHOTOS} photos and videos.`);
+  for (const file of files.slice(0, room)) ui.files.push(picked(Math.random().toString(36).slice(2), file, fileShot));
   h.redraw();
 }
 document.addEventListener('input', (e) => { const k = e.target.dataset?.wall; if (k) ui[k] = e.target.value; });
@@ -330,7 +337,7 @@ export async function wallSubmit(form, d) {
     else if (S.hidesSeen('wall')) toast('Posted ♥ Your own posts are with the seen ones, which are hidden.', 4000);
     ui.text = ''; ui.files = []; ui.into = [];
     h.land('#/wall');
-    if (bad) toast(`${plural(bad, 'photo')} couldn't be read.`, 4000);
+    if (bad) toast(`${bad} of them couldn't be read.`, 4000);
   } else if (kind === 'answer') {
     if (!text) return true;
     await S.saveAnswer({ body: text, day: form.dataset.day, q: form.dataset.q });

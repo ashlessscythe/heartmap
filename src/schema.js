@@ -241,4 +241,12 @@ export const MIGRATIONS = [
   // carries besides its title: a picture, or in a private space the encrypted words.
   'ALTER TABLE people ADD COLUMN taps TEXT',
   'ALTER TABLE notices ADD COLUMN extra TEXT',
+  // Short videos: a photo whose pictures are a still from it. The clip is stored in pieces next to them
+  // (s/<space>/<id>-v0, -v1…): video is how many (NULL: just a photo), duration its length in ms. video_parts holds the
+  // pieces of a clip still being uploaded, until its photo row is written; ones never finished are cleaned up.
+  'ALTER TABLE photos ADD COLUMN video INTEGER',
+  'ALTER TABLE photos ADD COLUMN duration INTEGER',
+  `CREATE TABLE IF NOT EXISTS video_parts (photo_id TEXT NOT NULL, i INTEGER NOT NULL, space_id TEXT NOT NULL, bytes INTEGER NOT NULL,
+    e2e INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (photo_id, i))`,
+  'CREATE INDEX IF NOT EXISTS video_parts_space ON video_parts(space_id)',
 ];

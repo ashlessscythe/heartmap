@@ -5,6 +5,7 @@
 
 import * as S from './store.js';
 import { $, esc, icon, sticker, STICKERS, KINDS, fmtDay, fmtTime, isAutoTitle, today } from './util.js';
+import { ACCEPT } from './video.js';
 import { autoTitle, fromDom, fromPlain, html, plain } from './rich.js';
 
 let h = null; // the pieces app.js shares: sheet, form, readForm, rerender, placeHtml, seesOptions, photosHtml, alsoFields, kindChips, writerButton
@@ -107,7 +108,7 @@ export function journalForm(f) {
     ${photos}
     ${h.alsoFields(f)}
     ${editing ? `<button type="button" class="btn danger block" data-act="delete" data-id="${esc(f.id)}">${icon('trash', 18)} Delete this entry</button>` : ''}
-    <div class="jbar">${formatRow()}<button type="button" data-act="j-aa" aria-label="Formatting" aria-expanded="${aa}" class="aa ${aa ? 'on' : ''}">Aa</button><label aria-label="Add photos">${icon('camera', 23)}<input type="file" accept="image/*" multiple data-act="pick-photos" class="sr"></label>
+    <div class="jbar">${formatRow()}<button type="button" data-act="j-aa" aria-label="Formatting" aria-expanded="${aa}" class="aa ${aa ? 'on' : ''}">Aa</button><label aria-label="Add photos or videos">${icon('camera', 23)}<input type="file" accept="${ACCEPT}" multiple data-act="pick-photos" class="sr"></label>
       ${tool('place', 'pin', 'Where', f.place)}${tool('sticker', 'smile', 'Sticker', f.sticker)}${S.people().length > 1 ? tool('with', 'us', 'Who was there', others.length) : ''}
       <span class="st" role="status">${empty ? 'Saves as you write' : editing && !f.restored ? '' : 'Draft saved'}</span></div>
     ${f.panel ? panelHtml(f) : ''}
