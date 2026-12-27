@@ -78,7 +78,10 @@ solo profiles can switch on later without a migration.
 - **Sync and offline**: every change goes to an IndexedDB outbox first, then to the worker; phones pull "changes since
   rev N" and a SpaceHub Durable Object pokes the other phone within a second. The app shell works offline.
 - **Little things and gift ideas** (`#/person/<id>`, tap someone on Us): little things to remember about each person (coffee order, sizes, allergies, love language; a label plus text) that everyone in the space sees and edits, and a gift ideas jar per person that only its author ever sees. The worker never sends someone else's gift idea, not even as a deletion, pokes only the author's devices for it, leaves it out of other people's exports, and erases it when the author leaves or deletes their data.
-- **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push). Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
+- **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push).
+  Comments, on moments and on the wall (`public/js/comments.js`), take **replies and reactions**. `comments.parent_id` keeps
+  what a reply answers however deep; the app draws three levels (`LEVELS`), and deeper replies line up on the third with
+  "to Mum". Whoever wrote the comment hears of a reply. A deleted comment with replies stays as "Comment deleted". Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
 - **13 and up** (`src/kids.js`, `public/js/kids.js`): `POST /api/account` needs `of_age: true`, which the app sends once
   someone ticks "I'm 13 or older". A kid is a person others write about (`people.kid`) with parents (`guardians`) who
   keep the page; they have no account, and a request made as one (`X-Heartmap-As`, apps up to 1.23) gets a 403. From 13,

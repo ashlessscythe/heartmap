@@ -12,6 +12,7 @@ import { readZip } from './unzip.js';
 import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
+import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments } from './comments.js';
 import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
@@ -49,7 +50,7 @@ for (const a of $$('a', tabs)) a.innerHTML = `${icon(a.dataset.tab, 22)}<span>${
 
 let tab = 'home';
 let sheetRoute = null;
-const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null, recovery: null };
+const ui = { select: null, shape: 'two', circleSize: 2, profileSize: 1, codes: {}, signin: {}, tapTo: null, search: '', cal: null, gallery: 'month', mapFilter: 'all', form: null, importResult: null, invite: null, link: null, editNote: null, recovery: null };
 
 // ---------- routing ----------
 
@@ -141,7 +142,7 @@ async function openSpace(id) {
 function resetScreens() {
   closeSheet();
   $('.viewer')?.remove(); $('.space-menu')?.remove(); $('.writer-menu')?.remove();
-  Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', editComment: null, cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
+  Object.assign(ui, { select: null, codes: {}, signin: {}, tapTo: null, search: '', cal: null, mapFilter: 'all', form: null, importResult: null, editNote: null, recovery: null });
   resetWall();
   importData = null; importPhotos = new Map(); places = {};
   if (/^#\/(moment|post|question|write|log|person|replay|search)/.test(location.hash)) history.replaceState(null, '', '#/home');
@@ -182,14 +183,16 @@ function renderSheet() {
     const m = S.state.moments[r.arg];
     if (!S.isShown(m)) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     S.markSeen([m.id]);
+    const drafts = commentDrafts(sheet);
     sheet.innerHTML = `<div class="inner">${viewMoment(m)}</div>`;
+    restoreDrafts(sheet, drafts);
   } else if (r.name === 'post') {
     const p = S.state.posts[r.arg];
     if (!S.isPostShown(p) || !S.canRead()) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     opened('post', p.id);
-    const draft = $('form[data-form="comment"] textarea', sheet)?.value;
+    const drafts = commentDrafts(sheet);
     sheet.innerHTML = `<div class="inner">${viewPost(p)}</div>`;
-    if (draft) { const t = $('form[data-form="comment"] textarea', sheet); if (t) t.value = draft; }
+    restoreDrafts(sheet, drafts);
   } else if (r.name === 'question' || r.name === 'write') {
     if (!S.hasCompany() || !S.canRead() || S.presenting() || (r.name === 'question' && !isQuestion(r.arg))) { closeSheet(); history.replaceState(null, '', `#/${tab}`); return; }
     if (r.name === 'question') opened('question', r.arg);
@@ -224,6 +227,7 @@ function closeSheet() {
   if (sheet.hidden) return;
   flushDraft();
   closed();
+  resetComments();
   sheet.hidden = true; sheet.innerHTML = ''; sheetRoute = null; ui.form = null; ui.editNote = null;
   document.body.style.overflow = '';
 }
@@ -363,6 +367,7 @@ useWall({
   avatar, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), ago: (ms) => ago(ms), byStart: (a, b) => byStart(a, b), go, land, back, openViewer, mePic: () => mePic(),
   redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
 });
+useComments({ avatar, nameOf, when: (ms) => when(ms), redraw: () => { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } });
 useBell({ ago: (ms) => ago(ms), mePic: () => mePic(), openSpace, go });
 useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: () => rerenderForm(false), restart: () => { const { forId } = ui.form; ui.form = newForm(forId ? S.state.moments[forId] : null); if (!forId) setKind(ui.form, 'journal'); ui.form.kindTouched = true; rerenderForm(false); },
   placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });
@@ -1457,7 +1462,7 @@ function viewMoment(m) {
     ${shareButton(m)}
     ${m.pending ? `<p class="status">${icon('cloud', 14)} Saving…</p>` : ''}
     ${solo() || m.mine ? '' : reactionsHtml('moment', m.id)}
-    ${m.mine && !S.commentsOf(m.id).length ? '' : commentsHtml(m)}
+    ${m.mine && !S.commentsOf(m.id).length ? '' : commentsCard({ moment: m.id }, { react: !solo() && !m.mine, placeholder: 'Say something about it' })}
     ${m.mine ? '' : historyHtml(m)}`;
 }
 
@@ -1495,25 +1500,6 @@ function historyHtml(m) {
       ${avatar(S.state.people[e.person_id])}<span class="grow"><b>${esc(e.person_id === S.state.meId ? 'You' : nameOf(e.person_id))}</b> ${describeEdit(e)}
       ${e.changes?.note && e.action === 'edited' ? `<span class="muted" style="display:block">Note was: “${esc(e.changes.note[0] || 'empty')}”</span>` : ''}
       <span class="muted" style="display:block">${esc(when(e.at))}</span></span></li>`).join('')}</ol></details>`;
-}
-function commentsHtml(m) {
-  const list = S.commentsOf(m.id);
-  const editing = ui.editComment;
-  return `<div class="card"><h3>Comments${list.length ? ` <span class="small muted">· ${list.length}</span>` : ''}</h3>
-    ${list.map((c) => {
-    const mine = c.person_id === S.actingId();
-    if (editing === c.id) {
-      return `<form data-form="comment" data-id="${esc(c.id)}" data-moment="${esc(m.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" aria-label="Edit comment">${esc(c.body)}</textarea>
-        <div class="row"><button class="btn primary" style="min-height:44px">Save</button><button type="button" class="btn quiet" data-act="comment-cancel">Cancel</button></div></form>`;
-    }
-    return `<div class="row comment" style="align-items:flex-start">${avatar(S.state.people[c.person_id])}
-      <div class="grow"><p class="small"><b>${esc(mine ? 'You' : nameOf(c.person_id))}</b> <span class="muted">· ${esc(when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p>
-      <p>${esc(c.body).replace(/\n/g, '<br>')}</p>
-      ${mine ? `<div class="row" style="gap:0"><button class="btn quiet" data-act="comment-edit" data-id="${esc(c.id)}" style="min-height:36px">Edit</button><button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button></div>` : S.decidesFor(c.person_id) ? `<button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button>` : ''}</div></div>`;
-  }).join('')}
-    <form data-form="comment" data-moment="${esc(m.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" placeholder="Say something about it" aria-label="Write a comment"></textarea>
-      <button class="btn primary" style="align-self:flex-end;min-height:44px">Comment</button></form>
-  </div>`;
 }
 
 // ---------- log a moment ----------
@@ -2070,7 +2056,7 @@ document.addEventListener('click', async (e) => {
   if (!el || el.matches('input, select')) return;
   const act = el.dataset.act, f = ui.form;
   if (journalAct(act, el, e)) return;
-  try { if (await kidAct(act, el) || await wallAct(act, el) || await bellAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
+  try { if (await kidAct(act, el) || await wallAct(act, el) || await commentAct(act, el) || await bellAct(act, el) || await shareAct(act, el) || await pictureAct(act, el) || await appleAct(act, el, route)) return; } catch (err) { el.disabled = false; toast(err.message); return; }
   switch (act) {
     case 'log': pendingKind = el.dataset.kind || null; pendingDay = el.dataset.day || null; go('#/log'); break;
     case 'back': back(); break;
@@ -2167,9 +2153,6 @@ document.addEventListener('click', async (e) => {
       try { await S.answerRequest(el.dataset.id, act === 'req-approve'); toast(act === 'req-approve' ? 'Let in ♥' : 'Turned away'); } catch (err) { toast(err.message); }
       break;
     case 'wait-cancel': S.dropPending(); clearTimeout(waitTimer); history.replaceState(null, '', '#/home'); route(); break;
-    case 'comment-edit': ui.editComment = el.dataset.id; renderSheet(); $('form[data-form="comment"][data-id] textarea', sheet)?.focus(); break;
-    case 'comment-cancel': ui.editComment = null; renderSheet(); break;
-    case 'comment-delete': if (confirm('Delete this comment?')) await S.deleteComment(el.dataset.id); break;
     case 'have-invite': setupScreen('invite'); break;
     case 'lock-set': case 'lock-change': case 'lock-off': {
       const off = act === 'lock-off', old = lockOn();
@@ -2503,8 +2486,8 @@ document.addEventListener('submit', async (e) => {
       checkWords(text);
       // Cleared first, so the redraw that saving causes doesn't carry the words over as a draft.
       form.reset();
-      ui.editComment = null;
-      await S.saveComment(form.dataset.moment, text, form.dataset.id || undefined, form.dataset.post);
+      resetComments();
+      await S.saveComment(form.dataset.moment, text, form.dataset.id || undefined, form.dataset.post, form.dataset.parent);
       document.activeElement?.blur();
       renderSheet();
     }

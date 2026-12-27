@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, p
   rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS posts_space ON posts(space_id, rev);
 CREATE INDEX IF NOT EXISTS posts_recent ON posts(space_id, created_at);
--- One reaction per person on a post or a moment (kind).
+-- One reaction per person on a post, a moment or a comment (kind).
 CREATE TABLE IF NOT EXISTS reactions (target TEXT NOT NULL, person_id TEXT NOT NULL, space_id TEXT NOT NULL, kind TEXT NOT NULL, emoji TEXT NOT NULL,
   rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (target, person_id));
 CREATE INDEX IF NOT EXISTS reactions_space ON reactions(space_id, rev);
@@ -234,4 +234,7 @@ export const MIGRATIONS = [
   'ALTER TABLE people ADD COLUMN seen_from INTEGER',
   // The newest notification this account has seen in the app's list of them.
   'ALTER TABLE accounts ADD COLUMN bell_at INTEGER',
+  // The comment this one replies to, however deep; how many levels are drawn is up to the app (see comments.js).
+  'ALTER TABLE comments ADD COLUMN parent_id TEXT',
+  'CREATE INDEX IF NOT EXISTS comments_parent ON comments(parent_id) WHERE parent_id IS NOT NULL',
 ];

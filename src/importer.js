@@ -207,6 +207,10 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
     if (ref && ph.post_id) (photosOf.get(ph.post_id) || photosOf.set(ph.post_id, []).get(ph.post_id)).push(ref);
     if (ref && ph.moment_id) (photosOf.get(ph.moment_id) || photosOf.set(ph.moment_id, []).get(ph.moment_id)).push(ref);
   }
+  const commentById = new Map(comments.map((c) => [c.id, c]));
+  const said = (c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString() });
+  // A reply says whose comment it answers, and when that was written.
+  const commentOut = (c) => ({ ...said(c), text: c.body, ...(commentById.has(c.parent_id) && { reply_to: said(commentById.get(c.parent_id)) }) });
   return {
     version: FORMAT_VERSION,
     app: 'heartmap',
@@ -237,13 +241,13 @@ export function toExport({ space, people, moments, photos, comments = [], notes 
       if (m.postponed) o.postponed = true;
       if (photosOf.get(m.id)) o.photos = photosOf.get(m.id);
       const cs = comments.filter((c) => c.moment_id === m.id);
-      if (cs.length) o.comments = cs.map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body }));
+      if (cs.length) o.comments = cs.map(commentOut);
       return o;
     }),
     // Not read back by import: the wall, oldest first.
     ...(posts.length && { wall: posts.map((p) => ({ by: nameOf.get(p.person_id) || 'Someone', at: new Date(p.created_at).toISOString(),
       ...(p.kind === 'answer' && { question: p.q, day: p.day }), ...(p.body && { text: p.body }), ...(photosOf.get(p.id) && { photos: photosOf.get(p.id) }),
-      ...(comments.some((c) => c.post_id === p.id) && { comments: comments.filter((c) => c.post_id === p.id).map((c) => ({ by: nameOf.get(c.person_id) || 'Someone', at: new Date(c.created_at).toISOString(), text: c.body })) }) })) }),
+      ...(comments.some((c) => c.post_id === p.id) && { comments: comments.filter((c) => c.post_id === p.id).map(commentOut) }) })) }),
     // Not read back by import: little things about each person, and your own gift ideas (nobody else's are in here).
     little_things: notes.filter((n) => n.kind === 'thing' && nameOf.has(n.about))
       .map((n) => ({ about: nameOf.get(n.about), ...(n.label && { label: n.label }), text: n.body })),

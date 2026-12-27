@@ -5,6 +5,7 @@
 
 import * as S from './store.js';
 import { $, esc, icon, today, dayOf, fmtDay, parseDay, plural, toast, buzz, ymd } from './util.js';
+import { useComments, commentsCard } from './comments.js';
 import { openNotice, spacesText } from './share.js';
 import { questionFor, questionText } from './questions.js';
 
@@ -29,10 +30,10 @@ const BLOCKED = new RegExp(`\\b(${['bmlnZ2Vycz8=', 'bmlnZ2Fz', 'ZmFnZ290cz8=', '
 /** Throws, kindly, if a post or comment has a blocked word. */
 export function checkWords(text) { if (BLOCKED.test(text)) throw new Error('That has words that aren’t allowed here. Please change them.'); }
 
-// ---------- reactions, on posts and moments ----------
+// ---------- reactions, on posts, moments and comments ----------
 
-/** Who reacted with what (names, not numbers), and a way to add yours. */
-export function reactionsHtml(kind, target) {
+/** Who reacted with what (names, not numbers), and a way to add yours. `more` goes on the same line. */
+export function reactionsHtml(kind, target, more = '') {
   const by = new Map();
   for (const r of S.reactionsOn(target)) by.set(r.emoji, [...(by.get(r.emoji) || []), r.person]);
   const mine = S.reactionsOn(target).find((r) => r.person === S.actingId())?.emoji;
@@ -40,7 +41,7 @@ export function reactionsHtml(kind, target) {
   const pick = ui.reactFor === target;
   return `<div class="reacts" data-kind="${kind}" data-target="${esc(target)}">
     ${[...by].map(([e, ids]) => `<button class="react" data-act="react" data-e="${e}" aria-pressed="${mine === e}" title="${esc(ids.map(who).join(', '))}" aria-label="${REACTIONS[e] || e}: ${esc(ids.map(who).join(', '))}"><span aria-hidden="true">${e}</span><small>${esc(names(ids))}</small></button>`).join('')}
-    <button class="react add" data-act="react-open" aria-expanded="${pick}" aria-label="React">${icon('smile', 18)}${by.size ? '' : '<small>React</small>'}</button>
+    <button class="react add" data-act="react-open" aria-expanded="${pick}" aria-label="React">${icon('smile', 18)}${by.size || more ? '' : '<small>React</small>'}</button>${more}
     ${pick ? `<div class="react-pick" role="group" aria-label="Pick a reaction">${Object.entries(REACTIONS).map(([e, l]) => `<button data-act="react" data-e="${e}" aria-label="${l}" aria-pressed="${mine === e}">${e}</button>`).join('')}</div>` : ''}</div>`;
 }
 
@@ -58,6 +59,8 @@ const photosHtml = (p, size = 't') => {
 };
 const reportedCard = (kind, x) => (S.reportsOn(x.id) ? `<div class="reported"><p class="small"><b>Someone reported this.</b> Only people who run the space see this.</p>
     <div class="row"><button class="btn danger" data-act="reported-remove" data-kind="${kind}" data-id="${esc(x.id)}">Remove it</button><button class="btn ghost" data-act="reported-keep" data-kind="${kind}" data-id="${esc(x.id)}">Keep it</button></div></div>` : '');
+
+useComments({ reactionsHtml, reportedCard });
 
 /** Today's question first, then posts and past questions, the ones something last happened on first. `key` is what
  *  store.js knows them by. */
@@ -209,7 +212,6 @@ function nextBar() {
 /** One post, with its comments and everything you can do with it. */
 export function viewPost(p) {
   const mine = p.person_id === S.actingId(), runs = S.isAdmin() || S.decidesFor(p.person_id), answer = p.kind === 'answer', name = h.nameOf(p.person_id);
-  const list = answer ? [] : S.commentsOfPost(p.id);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button></header>
     ${answer ? `<p class="eyebrow">${esc(questionText(p.q))}</p>` : ''}${postHead(p)}${reportedCard('post', p)}
     ${ui.editing === p.id ? `<form data-form="post-edit" data-id="${esc(p.id)}"><textarea name="body" rows="4" maxlength="2000" aria-label="Edit your post">${esc(p.body || '')}</textarea>
@@ -218,13 +220,7 @@ export function viewPost(p) {
     : p.body ? `<p class="body" style="font-size:18px">${lines(p.body)}</p>` : ''}
     ${photosHtml(p, 'f')}${reactionsHtml('post', p.id)}
     ${answer ? '' : `<div class="chips">${p.moment_id ? keptLink(p) : `<button class="btn ghost" data-act="post-keep" data-id="${esc(p.id)}">${icon('heart', 18)} Save as a moment</button>`}</div>${otherWallsCard(p)}
-    <div class="card"><h3>Comments</h3>
-      ${list.map((c) => { const own = c.person_id === S.actingId(); return `<div class="row comment" style="align-items:flex-start">${h.avatar(S.state.people[c.person_id])}
-        <div class="grow"><p class="small"><b>${esc(who(c.person_id))}</b> <span class="muted">· ${esc(h.when(c.created_at))}${c.edited ? ' · edited' : ''}${c.pending ? ' · sending' : ''}</span></p>
-        <p class="body">${lines(c.body)}</p>${reportedCard('comment', c)}
-        ${own || S.isAdmin() || S.decidesFor(c.person_id) ? `<button class="btn quiet" data-act="comment-delete" data-id="${esc(c.id)}" style="min-height:36px">Delete</button>` : ''}${own ? '' : `<button class="btn quiet" data-act="wall-report" data-kind="comment" data-id="${esc(c.id)}" style="min-height:36px">Report</button>`}</div></div>`; }).join('')}
-      <form data-form="comment" data-post="${esc(p.id)}" style="gap:8px"><textarea name="body" rows="2" maxlength="2000" placeholder="Say something" aria-label="Write a comment"></textarea>
-        <p class="err" role="alert"></p><button class="btn primary" style="align-self:flex-end;min-height:44px">Comment</button></form></div>`}
+    ${commentsCard({ post: p.id })}`}
     <div class="chips">${mine ? `<button class="btn quiet" data-act="post-edit" data-id="${esc(p.id)}">Edit</button>` : ''}
       ${mine || runs ? `<button class="btn quiet" data-act="post-delete" data-id="${esc(p.id)}">Delete</button>` : ''}
       ${mine ? '' : `<button class="btn quiet" data-act="wall-report" data-kind="post" data-id="${esc(p.id)}">Report</button>

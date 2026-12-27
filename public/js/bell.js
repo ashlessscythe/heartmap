@@ -30,8 +30,8 @@ export function viewBell() {
 function target(n) {
   const [what, id] = n.id.split(':');
   const post = (x) => S.isPostShown(S.state.posts[x]) && `#/post/${x}`, moment = (x) => S.isShown(S.state.moments[x]) && `#/moment/${x}`;
-  const c = what === 'comment' && S.state.comments[id];
-  const to = what === 'post' ? post(id) : what === 'react' || what === 'report' ? post(id) || moment(id) : c ? (c.post_id ? post(c.post_id) : moment(c.moment_id)) : '';
+  const c = ['comment', 'react', 'report'].includes(what) && S.state.comments[id];
+  const to = c ? (c.post_id ? post(c.post_id) : moment(c.moment_id)) : what === 'post' ? post(id) : what === 'react' || what === 'report' ? post(id) || moment(id) : '';
   return to || (n.kind === 'wall' ? '#/wall' : n.kind === 'reminder' ? '#/calendar' : ['joined', 'left', 'admin', 'removed'].includes(n.kind) ? '#/us' : '#/home');
 }
 export async function bellAct(act, el) {

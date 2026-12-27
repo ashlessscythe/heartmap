@@ -1745,6 +1745,58 @@ test('question of the day: one answer per person per day, and it notifies nobody
   assert.ok((await m.get('/api/me')).body.spaces[0].news_at > 0);
 });
 
+test('replies: they keep what they answer, whoever wrote it hears, and a deleted comment holds its replies up', async () => {
+  const { env, a, m, d, b } = await family3();
+  await a.put(`${b}/posts/post-0001`, { body: 'Snow day!' });
+  await a.put(`${b}/posts/post-0002`, { body: 'Thaw' });
+  await m.put(`${b}/comments/wcomment-1`, { post_id: 'post-0001', body: 'So pretty' });
+  assert.equal((await d.put(`${b}/comments/wcomment-2`, { post_id: 'post-0001', parent_id: 'wcomment-1', body: 'So cold' })).status, 200);
+  assert.ok((await titles(m)).includes('Dan replied to your comment'), JSON.stringify(await titles(m)));
+  assert.ok((await titles(a)).includes('Dan commented on your post'));
+  await a.put(`${b}/comments/wcomment-3`, { post_id: 'post-0001', parent_id: 'wcomment-2', body: 'Bring a hat' });
+  await a.put(`${b}/comments/wcomment-4`, { post_id: 'post-0002', parent_id: 'wcomment-1', body: 'Another post' });
+  assert.equal((await a.put(`${b}/comments/wcomment-5`, { post_id: 'post-0001', parent_id: 'no!', body: 'x' })).status, 400);
+  // An app that doesn't know replies edits one: it stays where it was.
+  await d.put(`${b}/comments/wcomment-2`, { post_id: 'post-0001', body: 'Very cold' });
+  const up = async (c) => Object.fromEntries((await c.get(`${b}/sync?since=0`)).body.post_comments.map((x) => [x.id, x.parent_id]));
+  assert.deepEqual(await up(m), { 'wcomment-1': null, 'wcomment-2': 'wcomment-1', 'wcomment-3': 'wcomment-2', 'wcomment-4': null }, 'only a comment on the same post can be answered');
+  const said = (await a.get(`${b}/export`)).body.wall[0].comments;
+  assert.equal(said[1].reply_to.by, 'Mum');
+  await m.del(`${b}/comments/wcomment-1`);
+  const gone = (await d.get(`${b}/sync?since=0`)).body.post_comments.find((x) => x.id === 'wcomment-1');
+  assert.deepEqual([gone.deleted, gone.body], [true, ''], 'it still comes along, without its words');
+  assert.equal(env.DB.raw.prepare("SELECT body FROM comments WHERE id = 'wcomment-1'").get().body, '');
+  await a.del(`${b}/comments/wcomment-4`);
+  assert.ok(!('wcomment-4' in await up(d)), 'one nobody answered just goes');
+  await a.del(`${b}/posts/post-0001`);
+  assert.deepEqual(await up(d), {}, 'and with the post, all of it');
+});
+
+test('reactions on a comment: its writer hears, only who can see it reacts, and they go with it', async () => {
+  const { a, m, d, b, yael, mum } = await family3();
+  const mo = { kind: 'date', title: 'Surprise', starts_at: '2026-02-02', with: [yael, mum] };
+  await a.put(`${b}/moments/moment-01`, { ...mo, private: true });
+  await m.put(`${b}/comments/mcomment-1`, { moment_id: 'moment-01', body: 'I knew it' });
+  await a.put(`${b}/comments/mcomment-2`, { moment_id: 'moment-01', parent_id: 'mcomment-1', body: 'You did not' });
+  assert.ok((await titles(m)).includes('Yael replied to your comment on Surprise'));
+  assert.equal((await d.put(`${b}/reactions/comment/mcomment-1`, { emoji: '👏' })).status, 404);
+  assert.equal((await a.put(`${b}/reactions/comment/mcomment-1`, { emoji: '😂' })).status, 200);
+  assert.ok((await titles(m)).includes('Yael reacted 😂'));
+  const seen = async (c) => (await c.get(`${b}/sync?since=0`)).body.reactions.map((r) => [r.kind, r.target, r.emoji]);
+  assert.deepEqual([await seen(m), await seen(d)], [[['comment', 'mcomment-1', '😂']], []]);
+  const { rev } = (await d.get(`${b}/sync?since=0`)).body;
+  await a.put(`${b}/moments/moment-01`, { ...mo, private: false });
+  assert.equal((await d.get(`${b}/sync?since=${rev}`)).body.reactions.length, 1, 'opening the moment up brings them along');
+  await a.put(`${b}/posts/post-0001`, { body: 'Snow day!' });
+  await m.put(`${b}/comments/wcomment-1`, { post_id: 'post-0001', body: 'So pretty' });
+  assert.equal((await d.put(`${b}/reactions/comment/wcomment-1`, { emoji: '❤️' })).status, 200);
+  assert.equal((await seen(a)).length, 2);
+  await m.del(`${b}/comments/mcomment-1`);
+  await a.del(`${b}/posts/post-0001`);
+  assert.deepEqual(await seen(d), []);
+  assert.equal((await a.put(`${b}/reactions/comment/mcomment-1`, { emoji: '❤️' })).status, 404);
+});
+
 test('reactions on a moment: only who can see it, and hidden again when it turns private', async () => {
   const { a, m, d, b, yael, mum } = await family3();
   const mo = { kind: 'date', title: 'Surprise', starts_at: '2026-02-02', with: [yael, mum] };

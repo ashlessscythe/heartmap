@@ -389,6 +389,14 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .react-pick { display: flex; flex-basis: 100%; justify-content: space-between; max-width: 340px; padding: 4px 6px; border-radius: 24px; background: var(--white); border: 2px solid var(--line); }
 .react-pick button { width: 44px; height: 44px; border: none; border-radius: 50%; background: none; font-size: 24px; padding: 0; }
 .react-pick button[aria-pressed="true"] { background: var(--pink); }
+.comment { display: flex; flex-direction: column; gap: 6px; }
+.comment .avatar.sm { width: 28px; height: 28px; font-size: 12px; border-width: 2px; }
+.comment .reacts { gap: 4px; }
+.comment .react { padding: 0 10px; }
+.comment .reacts .btn { min-height: 36px; padding: 0 6px; font-size: 14px; color: var(--muted); }
+.comment .reacts .btn[data-act="comment-reply"] { color: var(--rose-deep); }
+.comment .react-pick button { flex: 0 1 44px; min-width: 0; }
+.replies { display: flex; flex-direction: column; gap: 14px; margin-left: 6px; padding-left: 12px; border-left: 2px solid var(--line); }
 .answer { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); position: relative; }
 .question .avatar, .composer .avatar { flex-shrink: 0; }
 .answer .more { position: absolute; top: 6px; right: 0; min-height: 36px; font-size: 14px; }

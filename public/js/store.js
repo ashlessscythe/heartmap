@@ -854,9 +854,9 @@ export async function deleteMoment(id) {
   if (state.moments[id]) state.moments[id].deleted = true;
   await queue({ type: 'deleteMoment', space: state.spaceId, id });
 }
-/** A comment on a moment, or with `post`, on a post on the wall. */
-export async function saveComment(momentId, body, id = uid(), post = null) {
-  const on = post ? { post_id: post } : { moment_id: momentId };
+/** A comment on a moment, or with `post`, on a post on the wall. `parent` is the comment it replies to. */
+export async function saveComment(momentId, body, id = uid(), post = null, parent = null) {
+  const on = { ...(post ? { post_id: post } : { moment_id: momentId }), ...(parent && { parent_id: parent }) };
   const old = state.comments[id];
   state.comments[id] = { ...old, id, ...on, person_id: actingId(), body, created_at: old?.created_at || Date.now(), edited: !!old, deleted: false, pending: true };
   await queue({ type: 'comment', space: state.spaceId, id, body: { ...on, body } });
@@ -952,7 +952,7 @@ export async function keepPost(id, m) {
   await queue({ type: 'keepPost', space: state.spaceId, id, body: { moment_id: mid } });
   return mid;
 }
-/** Your one reaction on a post or a moment; the same one again takes it back. */
+/** Your one reaction on a post, a moment or a comment; the same one again takes it back. */
 export async function react(kind, target, emoji) {
   const person = actingId(), id = `${target}:${person}`, old = state.reactions[id];
   const next = old && !old.deleted && old.emoji === emoji ? null : emoji;
