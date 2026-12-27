@@ -81,7 +81,9 @@ solo profiles can switch on later without a migration.
 - **Comments and history**: anyone in the space comments on any moment (only the author edits or deletes; the other person gets a push).
   Comments, on moments and on the wall (`public/js/comments.js`), take **replies and reactions**. `comments.parent_id` keeps
   what a reply answers however deep; the app draws three levels (`LEVELS`), and deeper replies line up on the third with
-  "to Mum". Whoever wrote the comment hears of a reply. A deleted comment with replies stays as "Comment deleted". Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
+  "to Mum". Whoever wrote the comment hears of a reply. A deleted comment with replies stays as "Comment deleted".
+  Holding a comment, right-clicking it or its dots opens a menu: react, reply, copy, select text, edit, report, delete.
+  A comment's words can only be selected after **Select text**. Every save logs who changed what; a moment shows "Edited by …" and a History section that folds open.
 - **13 and up** (`src/kids.js`, `public/js/kids.js`): `POST /api/account` needs `of_age: true`, which the app sends once
   someone ticks "I'm 13 or older". A kid is a person others write about (`people.kid`) with parents (`guardians`) who
   keep the page; they have no account, and a request made as one (`X-Heartmap-As`, apps up to 1.23) gets a 403. From 13,

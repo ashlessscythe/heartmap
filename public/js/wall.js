@@ -60,7 +60,7 @@ const photosHtml = (p, size = 't') => {
 const reportedCard = (kind, x) => (S.reportsOn(x.id) ? `<div class="reported"><p class="small"><b>Someone reported this.</b> Only people who run the space see this.</p>
     <div class="row"><button class="btn danger" data-act="reported-remove" data-kind="${kind}" data-id="${esc(x.id)}">Remove it</button><button class="btn ghost" data-act="reported-keep" data-kind="${kind}" data-id="${esc(x.id)}">Keep it</button></div></div>` : '');
 
-useComments({ reactionsHtml, reportedCard });
+useComments({ reactionsHtml, reportedCard, REACTIONS });
 
 /** Today's question first, then posts and past questions, the ones something last happened on first. `key` is what
  *  store.js knows them by. */

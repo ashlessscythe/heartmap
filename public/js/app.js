@@ -12,7 +12,7 @@ import { readZip } from './unzip.js';
 import * as B from './backup.js';
 import { lockOn, lockActive, setLock, checkLock, clearLock, lockScreen, watchLock, initBio, bioName, bioOn, setBio, withKid, kidDone } from './lock.js';
 import { CHILD_LABELS, useKids, kidAct, kidCards, kidLine, makeKidCard, names } from './kids.js';
-import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments } from './comments.js';
+import { useComments, commentsCard, commentAct, commentDrafts, restoreDrafts, resetComments, selecting } from './comments.js';
 import { useWall, viewWall, viewWrite, viewPost, viewQuestion, isQuestion, opened, closed, wallAct, wallSubmit, wallFiles, resetWall, leaveWall, reactionsHtml, checkWords } from './wall.js';
 import { useBell, viewBell, leaveBell, bellAct } from './bell.js';
 import { useShare, shareAct, linkLines, shareButton, alsoFields, intoFields, spacesText } from './share.js';
@@ -313,7 +313,7 @@ function redrawChanged() {
   if (!S.state.spaceId) return;
   const typingInSheet = sheet.contains(document.activeElement) && document.activeElement.matches('textarea, input');
   const viewing = ['moment', 'person', 'post', 'question', 'write'].includes(sheetRoute?.name);
-  if (viewing && !typingInSheet && !$('#person-edit form', sheet)) renderSheet();
+  if (viewing && !typingInSheet && !selecting() && !$('#person-edit form', sheet)) renderSheet();
   if (!sheetRoute || viewing) {
     const y = scrollY;
     const typing = app.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
@@ -367,7 +367,7 @@ useWall({
   avatar, nameOf, photoImg, relTag: (p) => relTag(p), when: (ms) => when(ms), ago: (ms) => ago(ms), byStart: (a, b) => byStart(a, b), go, land, back, openViewer, mePic: () => mePic(),
   redraw: () => { if (sheetRoute) { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } else { const y = scrollY; renderTab(); scrollTo(0, y); } },
 });
-useComments({ avatar, nameOf, when: (ms) => when(ms), redraw: () => { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } });
+useComments({ avatar, nameOf, when: (ms) => when(ms), refresh: () => redrawChanged(), redraw: () => { const y = sheet.scrollTop; renderSheet(); sheet.scrollTop = y; } });
 useBell({ ago: (ms) => ago(ms), mePic: () => mePic(), openSpace, go });
 useJournal({ sheet, form: () => ui.form, readForm: () => readForm(), rerender: () => rerenderForm(false), restart: () => { const { forId } = ui.form; ui.form = newForm(forId ? S.state.moments[forId] : null); if (!forId) setKind(ui.form, 'journal'); ui.form.kindTouched = true; rerenderForm(false); },
   placeHtml: () => placeHtml(), seesOptions: (f) => whoSees(f), photosHtml: () => photosField(true), alsoFields, kindChips: (f) => kindChips(f), writerButton: () => writerButton(), everyone: () => everyone() });

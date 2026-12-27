@@ -396,6 +396,19 @@ body.dropping::after { content: attr(data-drop); position: fixed; left: 12px; ri
 .comment .reacts .btn { min-height: 36px; padding: 0 6px; font-size: 14px; color: var(--muted); }
 .comment .reacts .btn[data-act="comment-reply"] { color: var(--rose-deep); }
 .comment .react-pick button { flex: 0 1 44px; min-width: 0; }
+.comment .dots { letter-spacing: 1px; min-width: 44px; }
+/* Holding a comment opens its menu, so its words can't be selected until "Select text" lets them be. */
+.comment > .row, .comment > .body, .comment > .reacts { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.comment.selecting > .body { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+.comment.held { border-radius: 12px; background: var(--pink); box-shadow: 0 0 0 6px var(--pink); }
+.comment-menu { position: fixed; inset: 0; z-index: 60; background: rgba(30, 20, 28, 0.2); touch-action: none; }
+.comment-menu .box { position: absolute; width: min(300px, calc(100vw - 24px)); padding: 8px; border-radius: 22px; background: var(--white); box-shadow: 0 8px 32px rgba(30, 20, 28, 0.25); display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.comment-menu .react-pick { border: none; padding: 0; }
+.comment-menu .react-pick button { flex: 0 1 44px; min-width: 0; }
+.comment-menu .reacts { padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.comment-menu [role="menuitem"] { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 12px; border: none; border-radius: 12px; background: none; color: var(--ink); font-weight: 700; text-align: left; }
+.comment-menu [role="menuitem"]:hover, .comment-menu [role="menuitem"]:focus-visible { background: var(--pink); }
+.comment-menu .bad { color: var(--rose-deep); }
 .replies { display: flex; flex-direction: column; gap: 14px; margin-left: 6px; padding-left: 12px; border-left: 2px solid var(--line); }
 .answer { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); position: relative; }
 .question .avatar, .composer .avatar { flex-shrink: 0; }
