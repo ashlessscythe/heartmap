@@ -1,5 +1,5 @@
 // App Store screenshots for Heartmap, made from the real app against `npx wrangler dev`.
-// It sets up a fictional couple (Maya and Jordan) and a fictional circle, imports a year of demo moments with
+// It sets up a fictional couple (Maya and Jordan) and a fictional family, imports a year of demo moments with
 // illustrated "photos" (store/scenes.js, no real people or stock photos), then captures each screen and frames it
 // with a caption at the sizes App Store Connect asks for:
 //   iPhone 6.1"/6.3" ("iPhone with Dynamic Island, medium display")  1206 x 2622   (store/out/iphone-63/)
@@ -104,6 +104,21 @@ await A.fill('textarea[name=body]', 'Same time next week? I\'ll hold your hand t
 await A.click('button:has-text("Comment")');
 await A.waitForSelector('.comment >> nth=1');
 
+// A few posts on the wall: Jordan's is new to Maya, Maya's own is not
+const write = async (p) => { await p.goto(`${BASE}/app#/wall`); await p.waitForSelector('#sheet', { state: 'hidden' }); await p.locator('a[href="#/write"]').filter({ visible: true }).first().click({ force: true }); await p.waitForSelector('#sheet .composer'); };
+for (const [p, words, pics] of [
+  [A, 'Found the good blanket in the closet. Picnic season can’t come soon enough.', ['picnic.jpg']],
+  [B, 'Snow on the mountains this morning. Cabin weekend is going to be so cozy.', ['mountains.jpg', 'coffee.jpg']],
+]) {
+  await write(p);
+  await p.fill('[data-form="post"] textarea', words);
+  await p.setInputFiles('[data-act="wall-files"]', pics.map((f) => join(zipDir, f)));
+  await p.waitForSelector(`.composer .ph >> nth=${pics.length - 1}`);
+  await p.locator('[data-form="post"] button.primary').click({ force: true });
+  await p.waitForSelector(`.wrow:has-text("${words.slice(0, 12)}")`, { timeout: 20000 });
+  await p.waitForTimeout(1500);
+}
+
 // ---- Capture ----
 const settle = (p, ms = 900) => p.waitForTimeout(ms);
 const raw = async (p, name, size) => { await p.evaluate(() => { document.querySelectorAll('.toast').forEach((t) => t.remove()); scrollTo(0, 0); document.querySelectorAll('.sheet').forEach((el) => { el.scrollTop = 0; }); }); await settle(p, 300); const f = join(OUT, 'raw', `${size}-${name}.png`); await p.screenshot({ path: f }); return f; };
@@ -117,6 +132,9 @@ async function captureCouple(size) {
   shots[size].home = await raw(A, 'home', size);
   await A.click('a.item:has-text("Ice skating downtown")'); await A.waitForSelector('.hero img'); await settle(A, 1200);
   shots[size].moment = await raw(A, 'moment', size);
+  await A.goto(`${BASE}/app#/wall`); await A.waitForSelector('.wrow:has-text("Snow on the mountains")', { timeout: 20000 });
+  await A.waitForFunction(() => [...document.querySelectorAll('.wrow img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 }).catch(() => {}); await settle(A);
+  shots[size].wall = await raw(A, 'wall', size);
   await A.goto(`${BASE}/app#/map`); await settle(A, 5000);
   shots[size].map = await raw(A, 'map', size);
   await A.goto(`${BASE}/app#/gallery`); await A.waitForSelector('.grid img'); await settle(A, 1500);
@@ -159,6 +177,29 @@ await A.addStyleTag({ content: 'form[data-form="note"]:not([data-id]){display:no
 shots.iphone.person = await raw(A, 'person', 'iphone');
 await A.reload();
 
+// A journal entry, mid-writing (only Maya sees it until she shares it)
+await A.goto(`${BASE}/app#/home`); await A.waitForSelector('text=Next together');
+await A.locator('.fab').filter({ visible: true }).first().click({ force: true });
+await A.click('[data-k="journal"]');
+await A.fill('.jtitle', 'The quiet part of the lake');
+await A.click('.jnote');
+const line = async (text, key = 'Enter') => { await A.keyboard.type(text); if (key) await A.keyboard.press(key); };
+await A.click('.jbar .aa');
+await line('We drove out just before five and the whole lake turned ', null);
+await A.click('[data-f="b"]'); await line('orange', null); await A.click('[data-f="b"]'); await line('. I keep thinking about how ', null);
+await A.click('[data-f="i"]'); await line('still', null); await A.click('[data-f="i"]'); await line(' it got.');
+await line('');
+await A.click('[data-f="h"]'); await line('Things I want to remember');
+await A.click('[data-f="ul"]'); await line('Jordan humming the whole drive'); await line('Two herons, one very brave duck'); await line('Hot cider from the thermos'); await line('');
+await A.click('[data-f="q"]'); await line('“Five more minutes.” Said four times.', null);
+await A.evaluate(() => document.activeElement.blur());
+await A.waitForSelector('.jbar .st:has-text("Draft saved")', { timeout: 10000 }).catch(() => {});
+await settle(A, 600);
+await A.evaluate(() => { document.querySelectorAll('.toast').forEach((t) => t.remove()); });
+shots.iphone.journal = join(OUT, 'raw', 'iphone-journal.png');
+await A.screenshot({ path: shots.iphone.journal });
+await A.click('.journal [data-act="back"]').catch(() => {});
+
 // Long distance: Maya in Denver, Jordan in Lisbon (shown on Jordan's phone). Clicks are forced: on CI's slow
 // software rendering the Us list never counts as "stable".
 await A.setViewportSize(SIZES.iphone);
@@ -186,25 +227,28 @@ for (const size of ['iphone']) {
   shots[size].apart = await raw(B, 'apart', size);
 }
 
-// A circle of five
+// A family (only Rosa has Heartmap so far: everyone else gets their own invite)
 const ctxC = await browser.newContext({ ...phone, timezoneId: 'America/Denver' });
 const C = await ctxC.newPage();
 C.on('pageerror', (e) => errors.push(`C: ${e.message}`));
 await C.goto(`${BASE}/app`);
 await C.getByText("Who is this for?").waitFor();
-await C.click('[data-act="shape"][data-shape="circle"]');
-await C.click('[data-act="circle-more"]');
-await C.click('[data-act="circle-more"]');
-await C.fill('input[name=me]', 'Sam');
-const others = ['Alex', 'Priya', 'Noor', 'Kai'];
-for (let i = 0; i < others.length; i++) await C.locator('input[name=other]').nth(i).fill(others[i]);
+await C.click('[data-act="shape"][data-shape="family"]');
+const family = [['Mum', 'Mom'], ['Dad', 'Dad'], ['Leo', 'Brother'], ['Abuela Rosa', 'Grandma'], ['Tía Inés', 'Aunt']];
+while (await C.locator('input[name=other]').count() < family.length) await C.click('[data-act="circle-more"]');
+await C.fill('input[name=title]', 'The Ortiz family');
+await C.fill('input[name=me]', 'Camila');
+for (let i = 0; i < family.length; i++) {
+  await C.locator('input[name=other]').nth(i).fill(family[i][0]);
+  await C.locator('select[name=rel]').nth(i).selectOption(family[i][1]);
+}
 await C.check('input[name=of_age]');
 await C.click('text=Start our story');
 await C.waitForSelector('#tabs:not([hidden])');
 for (const size of ['iphone']) {
   await C.setViewportSize(SIZES[size]);
   await C.goto(`${BASE}/app#/us`); await settle(C);
-  shots[size].circle = await raw(C, 'circle', size);
+  shots[size].family = await raw(C, 'family', size);
 }
 C.on('dialog', (d) => d.accept());
 await C.goto(`${BASE}/app#/us/private`);
@@ -221,35 +265,21 @@ await settle(C, 400);
 shots.iphone.private = join(OUT, 'raw', 'iphone-private.png');
 await C.screenshot({ path: shots.iphone.private });
 
-// Replay the year (pauses on a moment with a photo). Last, because its map animation can tie up the browser's
-// GPU process on CI (software WebGL), which stalls screenshots in every tab.
-for (const size of ['iphone']) {
-  await A.setViewportSize(SIZES[size]);
-  await A.goto(`${BASE}/app#/replay/${today.getFullYear()}`);
-  // Stop on a moment that has a photo (Santa Fe, mid-year), with the map behind it
-  await A.waitForFunction(() => [...document.querySelectorAll('.replay h2, .replay h3, .replay b')].some((e) => /Santa Fe/.test(e.textContent)) && document.querySelector('.replay-photo img[src]'), null, { timeout: 90000 }).catch(() => {});
-  await settle(A, 1500);
-  const pause = A.locator('[data-r="pause"]'); if (await pause.count()) await pause.click({ force: true, timeout: 5000 }).catch(() => {});
-  try { shots[size].replay = await raw(A, 'replay', size); } catch (e) { console.error(`No ${size} replay screenshot: ${e.message.split('\n')[0]}`); }
-  // A fresh page for the next size, so a busy replay doesn't carry over
-  await A.close({ runBeforeUnload: false }); A = await ctxA.newPage(); await A.goto(`${BASE}/app`, { waitUntil: 'commit' }).catch(() => {});
-}
-
 await browser.close();
 
 // ---- Frame each capture with a caption ----
 const fontCss = ['fredoka-latin-600-normal', 'nunito-latin-700-normal'].map((f) => `data:font/woff2;base64,${readFileSync(join(HERE, '..', 'public', 'fonts', `${f}.woff2`)).toString('base64')}`);
 const FRAMES = [
   ['home', 'Your story, together', 'Dates, trips and milestones, shared'],
+  ['wall', 'A wall for your people', 'Posts, photos and videos, new ones in bold'],
+  ['moment', 'Photos, notes and little replies', 'Comment, reply and react to each other'],
   ['map', 'Every place you’ve been', 'A map of all your moments, pin by pin'],
-  ['moment', 'Photos, notes and little replies', 'Comment on each other’s moments'],
   ['calendar', 'Count down to the next date', 'Plans, anniversaries and your photos by day'],
+  ['journal', 'Write it down', 'Journal entries, just for you or to share'],
   ['person', 'Remember the little things', 'Coffee orders, favorite flowers, secret gift ideas'],
+  ['family', 'For relationships of any shape', 'Couples, families, friends, or just you'],
   ['private', 'Private, if you want it', 'End-to-end encrypted: not even Heartmap can see it'],
-  ['apart', 'Close, even when apart', 'Both clocks, the distance and a good time to call'],
-  ['circle', 'For relationships of any shape', 'A couple, a circle of up to 8, or just you'],
   ['themes', 'Make it yours', '13 themes, from cozy to neon'],
-  ['replay', 'Replay your year', 'Fly pin to pin through everything you did'],
 ];
 const OUTPUT = { iphone: { dir: 'iphone-63', w: 402, h: 874, scale: 3 }, ipad: { dir: 'ipad-13', w: 1032, h: 1376, scale: 2 } };
 const browser2 = await chromium.launch();
