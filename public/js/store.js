@@ -53,7 +53,7 @@ export const state = {
 };
 // What the copy on this device holds. A phone that updates the app may have skipped over things its older version
 // didn't know (it synced past them), so a copy saved in an older format is fetched again from the start.
-const FORMAT = 4;
+const FORMAT = 5;
 const listeners = new Set();
 export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const emit = (type, data) => { for (const fn of listeners) try { fn(type, data); } catch (e) { console.error(e); } };
@@ -953,6 +953,8 @@ export async function deleteNote(id) {
 const postLink = (op) => ({ id: op.body.from.post, space: op.space, post: op.id, pending: true });
 /** The other walls your post is also on: [{space, post, pending}], one per space. */
 export const linksOfPost = (id) => (state.postLinks || []).filter((l, i, a) => l.id === id && spaceName(l.space) && a.findIndex((x) => x.id === id && x.space === l.space) === i);
+/** Someone else put this post or moment here from a space you aren't in (which one isn't said). */
+export const crossed = (x) => !!x.crossed && (x.person_id || x.written_by) !== state.meId && !linksOf(x.id).length;
 /** Your other spaces that have a wall: someone else is there to read it. Only what you write as yourself can go there. */
 export const otherWalls = () => (actingId() !== state.meId || !canRead() || presenting() ? [] : state.spaces.filter((s) => s.id !== state.spaceId && s.shape !== 'solo'));
 /** What the server is told about a photo or video, besides its bytes. */

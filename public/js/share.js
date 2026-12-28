@@ -18,7 +18,8 @@ const photoKey = (p) => p.link || p.id;
 /** On an open moment: where else it is. Not while presenting: it names your other spaces. */
 export function linkLines(m) {
   if (S.presenting()) return '';
-  return S.goingTo(m.id).map((id) => `<div class="row">${icon('cloud', 20)}<span class="grow">On its way to ${esc(nameOf(id))}</span></div>`).join('') + S.linksOf(m.id).filter((l) => !S.goingTo(m.id).includes(l.space)).map((l) => `<div class="row">${icon('link', 20)}<span class="grow">Also in ${esc(nameOf(l.space))}</span><button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-id="${esc(l.moment)}" style="min-height:28px">Open</button></div>`).join('');
+  return S.goingTo(m.id).map((id) => `<div class="row">${icon('cloud', 20)}<span class="grow">On its way to ${esc(nameOf(id))}</span></div>`).join('') + S.linksOf(m.id).filter((l) => !S.goingTo(m.id).includes(l.space)).map((l) => `<div class="row">${icon('link', 20)}<span class="grow">Also in ${esc(nameOf(l.space))}</span><button class="btn quiet" data-act="share-open" data-space="${esc(l.space)}" data-id="${esc(l.moment)}" style="min-height:28px">Open</button></div>`).join('')
+    + (S.crossed(m) ? `<div class="row crossed">${icon('link', 20)}<span>${esc(h.names([S.state.people[m.written_by]].filter(Boolean)) || 'Someone')} shared this from another space</span></div>` : '');
 }
 export function shareButton(m) {
   if (!S.many() || S.presenting() || !S.canRead() || m.pending || S.goingTo(m.id).length) return '';

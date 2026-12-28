@@ -114,7 +114,9 @@ solo profiles can switch on later without a migration.
   and comments come as `post_photos` and `post_comments`, which older apps ignore. A post can go on **several walls**:
   picked under the post while writing, or later from the post by whoever wrote it. Each space gets its own row (same
   `posts.link`), photos, comments and reactions; edits go to the others if ticked, and deleting asks. Only the writer is
-  told where else it is (`post_links` in sync), and someone in both spaces is notified once.
+  told where else it is (`post_links` in sync); people who aren't in the
+  other space see "Crosspost" on the wall and "posted this from another space" on the post (`crossed`, on copied moments
+  too), never which one, and someone in both spaces is notified once.
 - **New and seen**: what others added stands out until you open it, on the wall, Home and Calendar, and a new comment
   brings it back; the eye button leaves seen things out (a choice per device). Kept per person in `seen` (`PUT
   /api/spaces/<id>/seen`, `seen` in sync when asked for with `&seen=<last now>`), so it follows you across devices. Only you

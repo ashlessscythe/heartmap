@@ -105,7 +105,7 @@ export function localNow(tz, now = Date.now()) {
 // ---------- database ----------
 
 // Bump when SCHEMA or MIGRATIONS change. A database already at this version skips the DDL: one read per isolate.
-const SCHEMA_VERSION = '31';
+const SCHEMA_VERSION = '32';
 let schemaReady = null;
 function ensureSchema(env) {
   schemaReady ??= (async () => {
@@ -1067,7 +1067,7 @@ async function saveMoment(env, space, me, mid, b, actor = me, e2e = false, from 
       q(env, `UPDATE reactions SET rev = ? WHERE ${ON_MOMENT}`, rev, mid, mid),
     ] : []),
     ...(from ? [
-      q(env, 'UPDATE moments SET link = ? WHERE id = ?', link, mid),
+      q(env, 'UPDATE moments SET link = ?, crossed = 1 WHERE id = ?', link, mid),
       q(env, 'UPDATE moments SET link = ? WHERE id = ? AND link IS NULL', link, from.m.id),
       await logEdit(env, from.m.space_id, from.m.id, from.person.id, 'shared', {}, now, fromRev),
     ] : []),
@@ -1297,7 +1297,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
   const [people, moments, photos, edits, comments, notes, posts, postPhotos, pictures, postComments, reactions, hides, reports] = await Promise.all([
     all(env, `SELECT id, display_name, color, account_id IS NOT NULL AS joined, local, gone, timezone, home_name, home_lat, home_lng, relation, birthday, birth_year, kid, rev, deleted,
       (SELECT id FROM photos WHERE person_id = people.id AND deleted = 0 ORDER BY rev DESC LIMIT 1) AS picture FROM people WHERE space_id = ? AND rev > ?${live}`, space, since),
-    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.mine, m.discreet, m.postponed, m.written_by, m.import_batch, m.rev, m.updated_at, m.deleted,
+    all(env, `SELECT m.id, m.kind, m.title, m.place_name, m.lat, m.lng, m.starts_at, m.ends_at, m.sticker, m.note, m.favorite, m.yearly, m.private, m.parents, m.mine, m.discreet, m.postponed, m.written_by, m.crossed, m.import_batch, m.rev, m.updated_at, m.deleted,
       ${VISIBLE} AS vis, (SELECT group_concat(person_id) FROM moment_people WHERE moment_id = m.id) AS with_ids FROM moments m WHERE m.space_id = ? AND m.rev > ?${live.replace('deleted', 'm.deleted')}`, pid, pid, space, since),
     all(env, `SELECT p.id, p.moment_id, p.r2_key IS NOT NULL AS stored, p.url, p.width, p.height, p.taken_at, p.pos, p.discreet, p.e2e, p.post_id, p.link, p.video, p.duration, p.rev, p.deleted, ${VISIBLE} AS vis
       FROM photos p JOIN moments m ON m.id = p.moment_id WHERE p.space_id = ? AND p.rev > ?${live.replace('deleted', 'p.deleted')}`, pid, pid, space, since),
@@ -1308,7 +1308,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     // Gift ideas go only to whoever wrote them, and for a kid to their parents (not even as deletions to anyone else).
     all(env, `SELECT id, about, author, kind, label, body, done, shared, created_at, rev, updated_at, deleted FROM notes
       WHERE space_id = ? AND rev > ? AND (kind = 'thing' OR ${GIFT})${live}`, space, since, pid, pid),
-    all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
+    all(env, `SELECT id, person_id, kind, body, day, q, moment_id, created_at, edited, crossed, rev, deleted FROM posts WHERE space_id = ? AND rev > ?${live}`, space, since),
     // The wall's own photos and comments, apart from the moments' ones: older apps don't know them.
     all(env, `SELECT id, moment_id, post_id, r2_key IS NOT NULL AS stored, width, height, taken_at, pos, discreet, e2e, video, duration, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND post_id IS NOT NULL${live}`, space, since),
     all(env, `SELECT id, moment_id, person_id, r2_key IS NOT NULL AS stored, width, height, e2e, rev, deleted FROM photos WHERE space_id = ? AND rev > ? AND person_id IS NOT NULL${live}`, space, since),
@@ -1335,6 +1335,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
   // A moment this person can't see goes out as deleted (it may have just been made private), with its photos and comments.
   const hidden = (rows) => rows.map((r) => (r.vis ? r : { id: r.id, moment_id: r.moment_id, rev: r.rev, deleted: 1, vis: 0 }))
     .filter((r) => r.vis || since > 0).map(({ vis, ...r }) => r);
+  const known = who && posts.some((p) => p.crossed) ? await postsOnMyWalls(env, who, space) : new Set();
   return {
     rev: s.rev, space: { id: s.id, name: s.name, shape: s.shape, family: !!s.family, long_distance: !!s.long_distance, remove_rule: s.remove_rule, creator: creator?.id || null, admins: admins.map((p) => p.id), created_at: s.created_at,
       e2e: !!s.e2e, key_check: s.key_check || null, e2e_ready: s.e2e_ready || null, votes, unconverted: left.n },
@@ -1349,7 +1350,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
     links: who ? await linkedTo(env, who, space, me) : [],
     post_links: who ? await linkedPosts(env, who, space, me) : [],
     ...(seen != null && { seen: await seenBy(env, me, seen) }),
-    posts: posts.map((p) => ({ ...p, edited: !!p.edited, deleted: !!p.deleted })),
+    posts: posts.map(({ crossed, ...p }) => ({ ...p, ...(crossed && !known.has(p.id) && { crossed: true }), edited: !!p.edited, deleted: !!p.deleted })),
     post_photos: postPhotos.map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     person_photos: pictures.filter((p) => since > 0 || !hiddenFrom(p.person_id)).map((p) => (hiddenFrom(p.person_id) ? { ...p, deleted: 1 } : p)).map((p) => ({ ...p, stored: !!p.stored, e2e: !!p.e2e, deleted: !!p.deleted })),
     post_comments: postComments.map((c) => ({ ...c, ...(c.deleted && { body: '' }), edited: !!c.edited, deleted: !!c.deleted })),
@@ -1359,7 +1360,7 @@ async function syncSince(env, space, since, me, { device = '', e2eClient = true,
       const theirs = parents.filter((g) => g.kid_id === p.id).map((g) => g.person_id);
       return { ...p, picture: hiddenFrom(p.id) ? null : p.picture, joined: !!p.joined, local: !!p.local, gone: !!p.gone, deleted: !!p.deleted, ...(kid && { kid: true }), ...((kid || theirs.length) && { parents: theirs }) };
     }),
-    moments: hidden(moments).map(({ with_ids, ...m }) => ({ ...m, private: !!m.private, parents: !!m.parents, mine: !!m.mine, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
+    moments: hidden(moments).map(({ with_ids, crossed, ...m }) => ({ ...m, ...(crossed && { crossed: true }), private: !!m.private, parents: !!m.parents, mine: !!m.mine, favorite: !!m.favorite, yearly: !!m.yearly, discreet: !!m.discreet, postponed: !!m.postponed, deleted: !!m.deleted, with: (with_ids || '').split(',').filter(Boolean) })),
     photos: hidden(photos).map((p) => ({ ...p, stored: !!p.stored, discreet: !!p.discreet, e2e: !!p.e2e, deleted: !!p.deleted })),
     requests: requests.filter((r) => !kidIds.has(r.person) || kids.includes(r.person)),
     edits: edits.map((e) => ({ ...e, changes: JSON.parse(e.changes || '{}') })),
@@ -1750,6 +1751,13 @@ async function postSource(env, me, space, from) {
   if (p.link && await first(env, 'SELECT 1 FROM posts WHERE link = ? AND space_id = ? AND deleted = 0', p.link, space)) fail(409, 'This post is already on that wall.');
   return p;
 }
+/** The posts here that this person can also see on another wall: to them, those didn't come from a space they aren't in. */
+async function postsOnMyWalls(env, { accountId, scope }, space) {
+  const rows = await all(env, `SELECT p.id, o.space_id AS space FROM posts p JOIN posts o ON o.link = p.link AND o.space_id != p.space_id AND o.deleted = 0
+    JOIN people w ON w.space_id = o.space_id AND w.account_id = ? AND w.deleted = 0 AND w.gone = 0
+    WHERE p.space_id = ? AND p.crossed = 1 AND p.deleted = 0`, accountId, space);
+  return new Set(rows.filter((r) => inScope(scope, r.space)).map((r) => r.id));
+}
 /** Where else this person's own posts are, for what they can open: [{id (here), space, post (there)}]. Nobody else is told. */
 async function linkedPosts(env, { accountId, scope }, space, person) {
   const rows = await all(env, `SELECT p.id, o.space_id AS space, o.id AS post FROM posts p
@@ -1857,7 +1865,7 @@ async function wallRoute(env, ctx, { request, method, rest, space, me, person, a
     const put = q(env, `INSERT INTO posts (id, space_id, person_id, kind, body, day, q, created_at, e2e, link, rev, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET body = excluded.body, edited = ${reseal ? 'edited' : 1}, e2e = excluded.e2e, rev = excluded.rev, updated_at = excluded.updated_at`,
     id, space, actor.id, kind, (await seal(env, 'posts', { body: text }, space, id)).body, day, ask, now, e2e ? 1 : 0, link, rev, now);
-    await env.DB.batch([put, ...(from ? [q(env, 'UPDATE posts SET link = ? WHERE id = ? AND link IS NULL', link, from.id)] : [])]);
+    await env.DB.batch([put, ...(from ? [q(env, 'UPDATE posts SET crossed = 1 WHERE id = ?', id), q(env, 'UPDATE posts SET link = ? WHERE id = ? AND link IS NULL', link, from.id)] : [])]);
     // Answers don't notify anyone: they wait on the wall.
     if (!old && kind === 'post') {
       const pics = Math.min(POST_PHOTOS, Math.max(0, Number(b.photos) || 0)), vids = Number(b.videos) || 0; // videos count as photos too

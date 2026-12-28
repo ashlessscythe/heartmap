@@ -93,7 +93,7 @@ function row(x) {
       <span class="mt"><span>${esc(names.length > 3 ? `${names.slice(0, 2).join(', ')} and others` : names.join(', '))} answered</span></span></span></a>`;
   }
   const p = x.post, photos = S.photosOfPost(p.id), comments = S.commentsOfPost(p.id), reported = S.reportsOn(p.id) || comments.some((c) => S.reportsOn(c.id));
-  return `<a class="wrow ${look}" href="${hrefOf(x)}" data-post="${esc(p.id)}"><span class="grow"><span class="by">${n ? NEW : ''}${esc(who(p.person_id))}</span>
+  return `<a class="wrow ${look}" href="${hrefOf(x)}" data-post="${esc(p.id)}"><span class="grow"><span class="by">${n ? NEW : ''}${esc(who(p.person_id))}${S.crossed(p) ? ` <span class="cross-tag">${icon('link', 13)}Crosspost</span>` : ''}</span>
       <span class="tx">${p.body ? esc(p.body) : photos.length === 1 ? (photos[0].video ? 'A video' : 'A photo') : countOf(photos)}</span>
       <span class="mt"><span>${icon('clock', 14)}${esc(p.pending ? 'sending' : h.ago(p.created_at))}</span>${news || (comments.length ? `<span aria-label="${plural(comments.length, 'comment')}">${icon('wall', 14)}${comments.length}</span>` : '')}
         ${p.moment_id && S.isShown(S.state.moments[p.moment_id]) ? `<span aria-label="In your story">${icon('heart', 14)}</span>` : ''}${reported ? '<b class="bad">Reported</b>' : ''}${also(p) ? `<span class="also">${also(p).slice(3)}</span>` : ''}</span></span>
@@ -213,7 +213,7 @@ function nextBar() {
 export function viewPost(p) {
   const mine = p.person_id === S.actingId(), runs = S.isAdmin() || S.decidesFor(p.person_id), answer = p.kind === 'answer', name = h.nameOf(p.person_id);
   return `<header class="top"><button class="icon-btn" data-act="back" aria-label="Back">${icon('back', 20)}</button></header>
-    ${answer ? `<p class="eyebrow">${esc(questionText(p.q))}</p>` : ''}${postHead(p)}${reportedCard('post', p)}
+    ${answer ? `<p class="eyebrow">${esc(questionText(p.q))}</p>` : ''}${postHead(p)}${S.crossed(p) ? `<p class="row crossed">${icon('link', 17)}<span>${esc(name)} posted this from another space</span></p>` : ''}${reportedCard('post', p)}
     ${ui.editing === p.id ? `<form data-form="post-edit" data-id="${esc(p.id)}"><textarea name="body" rows="4" maxlength="2000" aria-label="Edit your post">${esc(p.body || '')}</textarea>
       ${mine && S.linksOfPost(p.id).length ? `<fieldset class="f"><legend>Also change it in</legend>${S.linksOfPost(p.id).map((l) => `<label class="switch"><span>${esc(S.spaceName(l.space))}</span><input type="checkbox" name="also" value="${esc(l.space)}" checked></label>`).join('')}</fieldset>` : ''}<p class="err" role="alert"></p>
       <div class="row"><button class="btn primary">Save</button><button type="button" class="btn quiet" data-act="post-edit-cancel">Cancel</button></div></form>`

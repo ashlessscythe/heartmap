@@ -249,4 +249,10 @@ export const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS video_parts (photo_id TEXT NOT NULL, i INTEGER NOT NULL, space_id TEXT NOT NULL, bytes INTEGER NOT NULL,
     e2e INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (photo_id, i))`,
   'CREATE INDEX IF NOT EXISTS video_parts_space ON video_parts(space_id)',
+  // 1 on the copy of a moment or post that came from another space: people there are told so, never which one.
+  // Copies from before the column: every row of a link but the first.
+  'ALTER TABLE moments ADD COLUMN crossed INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE posts ADD COLUMN crossed INTEGER NOT NULL DEFAULT 0',
+  'UPDATE moments SET crossed = 1 WHERE crossed = 0 AND link IS NOT NULL AND rowid > (SELECT MIN(o.rowid) FROM moments o WHERE o.link = moments.link)',
+  'UPDATE posts SET crossed = 1 WHERE crossed = 0 AND link IS NOT NULL AND rowid > (SELECT MIN(o.rowid) FROM posts o WHERE o.link = posts.link)',
 ];

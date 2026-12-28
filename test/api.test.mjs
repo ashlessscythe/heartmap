@@ -2102,6 +2102,8 @@ test('sharing: a post goes on another wall as its own copy; only its writer can 
   assert.deepEqual((await seen(a, there)).post_links, [{ id: 'lcopy-0001', space, post: 'lpost-0001' }]);
   assert.deepEqual([(await seen(b, home)).post_links, (await seen(mum, there)).post_links], [[], []]);
   assert.ok(!JSON.stringify(await seen(mum, there)).includes('lpost-0001'));
+  // Mum hears that the copy came from another space (not which); on the first wall nothing is marked.
+  assert.deepEqual([(await seen(mum, there)).posts[0].crossed, (await seen(b, home)).posts[0].crossed], [true, undefined]);
   // Riley's own post can't be moved on by Yael.
   await b.put(`${home}/posts/lpost-0003`, { body: 'Riley says' });
   assert.equal((await a.put(`${there}/posts/lcopy-0003`, { body: 'Riley says', from: { space, post: 'lpost-0003' } })).status, 403);
@@ -2119,6 +2121,7 @@ test('sharing: someone on both walls hears of a post once, unless they muted the
   await a.put(`${one}/posts/lpost-0001`, { body: 'Hi' });
   await a.put(`${other}/posts/lcopy-0001`, { body: 'Hi', from: { space, post: 'lpost-0001' } });
   assert.equal(await count(), 1);
+  assert.equal((await seen(m, other)).posts[0].crossed, undefined, 'she is in both, so to her it is no crosspost');
   await m.post(`${one}/quiet`, { on: true });
   await a.put(`${one}/posts/lpost-0002`, { body: 'Hello' });
   const before = await count();
