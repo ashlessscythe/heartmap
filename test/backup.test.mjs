@@ -85,3 +85,42 @@ test('the plain export still lists only photo links', () => {
 test('profile pictures go into the backup too', () => {
   assert.deepEqual(B.photoFiles({ moments: [{ photos: ['photos/p1.jpg'] }], people: [{ name: 'Yael', picture: 'photos/pic.jpg' }, { name: 'Bo' }] }), ['photos/p1.jpg', 'photos/pic.jpg']);
 });
+
+test('a locked backup of a Private space keeps everything encrypted and opens with the recovery key', async () => {
+  const E = await import('../public/js/e2e.js');
+  const S = await import('../public/js/store.js');
+  const key = await E.newSpaceKey(), other = await E.newSpaceKey();
+  const space = 'sp1', enc = new TextEncoder();
+  const sealed = await E.sealRow(key, 'moment', { title: 'Our secret picnic', place_name: 'The lake', note: 'Bring the blue blanket', lat: 1, lng: 2 });
+  const comment = await E.sealRow(key, 'comment', { body: 'Best day' });
+  const data = {
+    version: 1, app: 'heartmap', space: { name: 'Us', shape: 'two' }, people: [],
+    moments: [{ date: '2026-12-01', kind: 'date', title: sealed.title, photos: ['photos/p1.jpg', 'photos/v1.mp4'], comments: [{ by: 'Yael', text: comment.body }] }],
+    locked: { version: 1, space },
+  };
+  const jpeg = enc.encode('\xff\xd8jpeg-bytes\xff\xd9');
+  const video = [enc.encode('first-piece-'), enc.encode('second-piece')];
+  const sealedPhoto = new Blob([await E.sealBytes(key, jpeg)]);
+  const sealedPieces = await Promise.all(video.map(async (b, i) => new Blob([await E.sealBytes(key, b, S.videoAad(space, 'v1', i, 2))])));
+  const json = JSON.stringify(data);
+  assert.ok(!json.includes('picnic') && !json.includes('blanket'), 'no words in the clear');
+
+  const parts = [];
+  for await (const b of B.zipParts(json, async (id, isVideo) => (isVideo ? { parts: sealedPieces } : sealedPhoto))) parts.push(b);
+  const files = await readZip(new Blob(parts));
+  assert.deepEqual([...files.keys()].sort(), ['heartmap.json', 'photos/p1.jpg', 'photos/v1.mp4.0', 'photos/v1.mp4.1']);
+  const back = JSON.parse(await (await files.get('heartmap.json')()).text());
+
+  assert.equal(await B.keyOpens(back, other), false);
+  await assert.rejects(B.keyFromRecovery(back, await E.recoveryCode(other)), /doesn.t open this backup/);
+  const k = await B.keyFromRecovery(back, (await E.recoveryCode(key)).toLowerCase());
+  const { data: open, files: media } = await B.unlock(back, files, k);
+  assert.equal(open.locked, undefined);
+  assert.equal(open.moments[0].title, 'Our secret picnic');
+  assert.equal(open.moments[0].place, 'The lake');
+  assert.equal(open.moments[0].note, 'Bring the blue blanket');
+  assert.equal(open.moments[0].comments[0].text, 'Best day');
+  assert.deepEqual(new Uint8Array(await (await media.get('photos/p1.jpg')()).arrayBuffer()), jpeg);
+  assert.equal(await (await media.get('photos/v1.mp4')()).text(), 'first-piece-second-piece');
+  assert.ok(![...media.keys()].some((n) => /\.mp4\.\d$/.test(n)), 'video pieces become one video');
+});

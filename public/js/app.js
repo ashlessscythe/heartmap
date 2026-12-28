@@ -1298,6 +1298,19 @@ function backupCard() {
     ${B.progress ? `<p class="small">Backing up… ${B.progress.done} of ${B.progress.total} ${B.progress.total === 1 ? 'space' : 'spaces'} done.</p>` : B.resultLine(b) ? `<p class="small muted">${esc(B.resultLine(b))}</p>` : ''}
     <p class="small ${b.error ? '' : 'muted'}">${b.error ? `The last backup failed: ${esc(b.error)}` : when ? `Last backup ${esc(when)}${b.photos != null ? `, with ${plural(b.photos, 'photo')}` : ''}.${b.missing ? ` ${plural(b.missing, 'photo')} couldn't be fetched and ${b.missing === 1 ? 'was' : 'were'} left out.` : ''}` : 'No backup yet.'}</p>
     <button class="btn ghost" data-act="backup-now" style="align-self:flex-start">Back up now</button>
+    ${privateBackupHtml(b)}
+  </div>`;
+}
+/** Private spaces: their backups stay locked, so keep the recovery key; a readable copy is a separate, deliberate tap. */
+function privateBackupHtml(b) {
+  const priv = B.privateSpaces();
+  if (!priv.length) return '';
+  const names = priv.map((s) => s.name || 'your Private space');
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `<div class="col" style="gap:8px;border-top:1px solid var(--line, rgba(0,0,0,.08));padding-top:12px">
+    <p class="small"><b>🔒 Backups of ${esc(list)} stay locked.</b> To restore one you'll need ${priv.length > 1 ? 'that space\u2019s' : 'its'} recovery key, so save it somewhere safe${b.every !== 'off' ? '' : ' before you turn backups on'}. Without it, nobody can open those backups, not even Heartmap.</p>
+    ${S.isPrivate() && S.state.hasKey ? '<button class="btn ghost" data-act="backup-show-key" style="align-self:flex-start">Show the recovery key</button>' : `<p class="small muted">Find it in ${priv.length > 1 ? 'each space\u2019s' : 'that space\u2019s'} settings under Private.</p>`}
+    <button class="btn quiet" data-act="backup-readable" style="align-self:flex-start">Save a readable copy…</button>
   </div>`;
 }
 /** Turning a lock on or off changes what widgets may show. */
@@ -1443,6 +1456,9 @@ function zoneOptions(current) {
 
 function importResultHtml(r) {
   if (r.error) return `<p class="err">${esc(r.error)}</p>`;
+  if (r.locked) return `<p class="small"><b>This is a locked backup of a Private space.</b> Type that space's recovery key to open it. It stays on this phone.</p>
+    <form data-form="import-unlock" class="col"><label class="f">Recovery key<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-…"></label>
+      <p class="err" role="alert"></p><button class="btn primary">Open the backup</button></form>`;
   const lines = [
     `<b>${plural(r.found, 'moment')}</b> found in the file. <b>${r.add}</b> ${r.batch ? 'added' : 'would be added'}${r.duplicates ? `, ${r.duplicates} already here (skipped)` : ''}.`,
     r.things || r.gifts ? `${[r.things && plural(r.things, 'little thing'), r.gifts && `${plural(r.gifts, 'gift idea')} (only you will see them)`].filter(Boolean).join(' and ')} ${r.batch ? 'added' : 'would be added'}${r.noteDuplicates ? `, ${r.noteDuplicates} already here` : ''}.` : '',
@@ -1465,17 +1481,19 @@ let importData = null, importPhotos = new Map();
 const IMAGE = /\.(jpe?g|png|gif|webp|heic|heif|avif|mp4|mov|m4v|webm)$/i; // or a video
 const baseName = (n) => n.split(/[\\/]/).pop().trim().toLowerCase();
 /** The import file, and any photos picked with it or packed with it in a zip (matched by file name). */
+let lockedImport = null; // a locked backup of a Private space, waiting for its recovery key: { data, files }
 async function previewImport(files) {
-  importPhotos = new Map();
+  importPhotos = new Map(); lockedImport = null;
   try {
     let jsonText = null;
+    const zipFiles = new Map();
     for (const f of files) {
       if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') {
         const entries = await readZip(f);
         const names = [...entries.keys()];
         const json = names.find((n) => /(^|\/)heartmap[^/]*\.json$/i.test(n)) || names.find((n) => /\.json$/i.test(n));
         if (json && jsonText == null) jsonText = await (await entries.get(json)()).text();
-        for (const n of names) if (IMAGE.test(n)) importPhotos.set(baseName(n), entries.get(n));
+        for (const n of names) { zipFiles.set(n, entries.get(n)); if (IMAGE.test(n)) importPhotos.set(baseName(n), entries.get(n)); }
       } else if (/\.json$/i.test(f.name) || f.type === 'application/json') {
         jsonText = await f.text();
       } else if (IMAGE.test(f.name) || /^(image|video)\//.test(f.type)) {
@@ -1484,10 +1502,28 @@ async function previewImport(files) {
     }
     if (jsonText == null) throw new Error('Pick the .json file the AI made (photos can come with it).');
     try { importData = JSON.parse(jsonText.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '')); } catch { throw new Error('That file is not valid JSON. Ask the AI to return only the JSON object.'); }
-    ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import?dry=1`, importData);
-    ui.importResult.missing = (ui.importResult.files || []).filter((n) => !importPhotos.has(n));
+    if (importData.locked) {
+      // A backup of a Private space: open it with a key this phone has, or ask for the recovery key.
+      const key = await B.keyHere(importData);
+      if (!key) { lockedImport = { data: importData, files: zipFiles }; importData = null; ui.importResult = { locked: true }; $('#import-result').innerHTML = importResultHtml(ui.importResult); return; }
+      await openLockedImport({ data: importData, files: zipFiles }, key);
+      return;
+    }
+    await dryImport();
   } catch (e) { ui.importResult = { error: e.message }; }
   $('#import-result').innerHTML = importResultHtml(ui.importResult);
+}
+/** Opens a locked backup with its key, then shows what importing it would add. */
+async function openLockedImport(locked, key) {
+  const { data, files } = await B.unlock(locked.data, locked.files, key);
+  importData = data; lockedImport = null;
+  importPhotos = new Map([...files].filter(([n]) => IMAGE.test(n)).map(([n, get]) => [baseName(n), get]));
+  try { await dryImport(); } catch (e) { ui.importResult = { error: e.message }; }
+  $('#import-result').innerHTML = importResultHtml(ui.importResult);
+}
+async function dryImport() {
+  ui.importResult = await S.api('POST', `/api/spaces/${S.state.spaceId}/import?dry=1`, importData);
+  ui.importResult.missing = (ui.importResult.files || []).filter((n) => !importPhotos.has(n));
 }
 /** After an import: upload the photo files for the moments that name them. */
 async function importPhotoFiles(added, where) {
@@ -2433,6 +2469,20 @@ document.addEventListener('click', async (e) => {
       break;
     }
     case 'backup-app-folder': await B.useAppFolder(); toast('Backups will go to On My iPhone › Heartmap'); refreshBackupCard(); break;
+    case 'backup-show-key': go('#/us/private'); setTimeout(async () => { ui.recovery = await S.recoveryKey(); renderTab(); $('[aria-label="Recovery key"]')?.scrollIntoView({ block: 'center' }); }, 150); break;
+    case 'backup-readable': {
+      const names = B.privateSpaces().map((s) => s.name || 'your Private space').join(', ');
+      if (!confirm(`Save a readable copy of ${names}?\n\nThis copy is NOT locked. Anyone who can open the folder it goes to (${B.folderLabel()}) can read your words and see your photos and videos. Your automatic backups stay locked.\n\nOnly do this if you're sure where the copy will live.`)) break;
+      el.disabled = true;
+      toast('Saving a readable copy…');
+      try {
+        const r = await B.readableCopy();
+        toast(r.failed.length ? `Couldn't save ${r.failed.map((f) => `${f.space} (${f.error})`).join(', ')}${r.saved.length ? `. Saved ${r.saved.join(', ')}.` : ''}`
+          : `Readable copy saved to ${r.where === 'picked' ? B.folderLabel() : 'On My iPhone › Heartmap › Backups'}. Keep it safe.`, 5000);
+      } catch (err) { toast(err.message || 'Could not save it.'); }
+      el.disabled = false;
+      break;
+    }
     case 'backup-now': {
       el.disabled = true;
       const b = await B.backUp(refreshBackupCard);
@@ -2547,6 +2597,11 @@ document.addEventListener('submit', async (e) => {
     if (await wallSubmit(form, d)) return;
     if (kind === 'moment') await saveForm();
     if (kind === 'recovery') { await S.useRecoveryKey(String(d.get('code') || '')); toast('Unlocked 🔓'); renderTab(); return; }
+    if (kind === 'import-unlock') {
+      if (!lockedImport) throw new Error('Pick the backup again.');
+      await openLockedImport(lockedImport, await B.keyFromRecovery(lockedImport.data, String(d.get('code') || '')));
+      return;
+    }
     if (kind === 'create') {
       const myName = String(d.get('me') || '').trim();
       const rels = d.getAll('rel');

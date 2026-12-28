@@ -5,7 +5,15 @@
 // iOS doesn't let a web view run on a timer while the app is closed, so a backup that is due is made the next time
 // the app opens or comes back to the front (and every hour while it stays open).
 // Settings live on this device only (localStorage), like the app lock.
+//
+// Private spaces stay locked in their backups: the words and photos are kept exactly as the server has them,
+// encrypted with the space key, and heartmap.json says so (`locked`). Restoring one (Import a file) needs that key:
+// a device still in the space has it, or the person types the space's recovery key (unlock() below). A readable
+// copy, opened on this phone, is a separate button (readableCopy), because anyone who can open that folder could
+// read it. A video in a Private space is sealed piece by piece (each bound to its place in the video), so a locked
+// backup keeps the pieces as photos/<id>.mp4.0, .1, … instead of one file.
 import * as S from './store.js';
+import * as E from './e2e.js';
 import { zipWriter } from './zip.js';
 
 const KEY = 'heartmap-backup';
@@ -14,6 +22,7 @@ export const EVERY = { daily: 'Every day', weekly: 'Every week', monthly: 'Every
 const GAP = { daily: 20 * 3600e3, weekly: 7 * 86400e3 - 4 * 3600e3, monthly: 30 * 86400e3 - 4 * 3600e3 };
 export const KEEP = [5, 10, 30];
 export const PREFIX = 'heartmap-backup-';
+export const READABLE = 'heartmap-readable-';
 
 const native = () => globalThis.HeartmapNative?.backup;
 export const available = () => !!native();
@@ -58,9 +67,9 @@ export function due(s = settings(), now = Date.now()) {
 const pad = (n) => String(n).padStart(2, '0');
 /** heartmap-backup-2026-12-18-0930.zip: names sort oldest to newest. In several spaces, each has its own file with
  *  the space's name (and a bit of its id, since two can share a name) at the end. */
-export function fileName(d = new Date(), space = null) {
+export function fileName(d = new Date(), space = null, prefix = PREFIX) {
   const words = space && `${space.name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)}-${space.id.replace(/[^A-Za-z0-9]/g, '').slice(0, 4)}`.replace(/^-/, '');
-  return `${PREFIX}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${words ? `-${words}` : ''}.zip`;
+  return `${prefix}${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${words ? `-${words}` : ''}.zip`;
 }
 /** The backups to delete so that only the newest `keep` remain, counting the files of one run (one per space) as one.
  *  Other files in the folder are never touched. */
@@ -87,23 +96,64 @@ export async function* zipParts(json, photo, stats = {}, chunk = 2e6) {
   take(await z.add('heartmap.json', json));
   stats.photos = 0; stats.missing = 0;
   for (const name of photoFiles(JSON.parse(json))) {
-    const blob = await photo(name.slice(7, -4), name.endsWith('.mp4')).catch(() => null);
-    if (blob) { take(await z.add(name, blob)); stats.photos++; } else stats.missing++;
+    const got = await photo(name.slice(7, -4), name.endsWith('.mp4')).catch(() => null);
+    if (got?.parts) { for (const [i, b] of got.parts.entries()) take(await z.add(`${name}.${i}`, b)); stats.photos++; }
+    else if (got) { take(await z.add(name, got)); stats.photos++; } else stats.missing++;
     if (size >= chunk) yield flush();
   }
   take([z.finish()]);
   yield flush();
 }
 
-/** A video from its pieces, as the server has them. */
-async function wholeVideo(base, id) {
+/** A video's pieces, as the server has them. */
+async function videoPieces(base, id) {
   const pieces = [];
   for (let i = 0; ; i++) {
-    const r = await S.api('GET', `${base}/photos/${id}/video/${i}`, undefined, { raw: true }).catch((e) => { if (e.status === 404 && i) return null; throw e; });
-    if (!r) return new Blob(pieces);
+    const r = await S.api('GET', `${base}/photos/${id}/video/${i}`, undefined, { raw: true, cache: 'no-store' }).catch((e) => { if (e.status === 404 && i) return null; throw e; });
+    if (!r) return pieces;
     pieces.push(await r.blob());
   }
 }
+const isPrivateSpace = (space) => (space.id === S.state.spaceId && S.state.space ? S.isPrivate() : !!space.e2e);
+
+/**
+ * What goes into one space's zip: { json, photo(id, video) }. A regular space: the export and the files as they are.
+ * A Private space: locked (`readable` false) keeps everything encrypted and marks the file; readable opens it all
+ * with this phone's key.
+ */
+export async function spaceContent(space, { readable = false } = {}) {
+  const base = `/api/spaces/${space.id}`;
+  // Straight from the server: the browser may hold a copy from before the space turned Private.
+  const raw = async (id) => (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true, cache: 'no-store' })).blob();
+  if (!isPrivateSpace(space)) {
+    const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
+    return { json, photo: async (id, video) => (video ? new Blob(await videoPieces(base, id), { type: 'video/mp4' }) : raw(id)) };
+  }
+  if (!readable) {
+    const data = await S.api('GET', `${base}/export?files=1`);
+    data.locked = { version: 1, space: space.id, how: LOCKED_NOTE };
+    return { json: JSON.stringify(data), photo: async (id, video) => (video ? { parts: await videoPieces(base, id) } : raw(id)) };
+  }
+  const key = await S.spaceKey(space.id);
+  if (!key) throw new Error("this phone doesn't have the key for it yet");
+  const data = await S.exportFile(space.id, { files: true });
+  return {
+    json: JSON.stringify(data),
+    photo: async (id, video) => {
+      if (!video) return new Blob([await E.openBytes(key, await (await raw(id)).arrayBuffer())], { type: 'image/jpeg' });
+      const pieces = await videoPieces(base, id);
+      const open = [];
+      for (const [i, b] of pieces.entries()) open.push(await E.openBytes(key, await b.arrayBuffer(), S.videoAad(space.id, id, i, pieces.length)));
+      return new Blob(open, { type: 'video/mp4' });
+    },
+  };
+}
+export const LOCKED_NOTE = 'A backup of a Private space. Its words, photos and videos are encrypted with the space key. To restore it, use Import a file in Heartmap and type the space\u2019s recovery key.';
+
+/** The spaces to back up. */
+const allSpaces = () => (S.many() ? S.state.spaces.slice() : [{ id: S.state.spaceId, name: S.spaceName?.() || '', e2e: S.isPrivate() }]);
+/** Names of this person's Private spaces. */
+export const privateSpaces = () => (S.state.spaceId ? allSpaces().filter(isPrivateSpace) : []);
 
 let running = null;
 /** While a backup runs: { done, total } spaces, for the card. */
@@ -123,16 +173,14 @@ export function backUp(onProgress = () => {}) {
       await n.holdOn?.().catch(() => {});
       const at = new Date(), total = { photos: 0, missing: 0 };
       const chosen = settings().folder && n.folder ? 'picked' : 'app';
-      const spaces = S.many() ? S.state.spaces.slice() : [{ id: S.state.spaceId, name: S.spaceName?.() || '' }];
+      const spaces = allSpaces();
       const results = [], used = new Set();
       progress = { done: 0, total: spaces.length }; onProgress(progress);
       for (const space of spaces) {
-        const base = `/api/spaces/${space.id}`;
         const name = fileName(at, spaces.length > 1 ? space : null);
         const r = { space: space.name || '', where: chosen };
         try {
-          const json = await (await S.api('GET', `${base}/export?files=1`, undefined, { raw: true })).text();
-          const photo = async (id, video) => (video ? wholeVideo(base, id) : (await S.api('GET', `${base}/photos/${id}`, undefined, { raw: true })).blob());
+          const { json, photo } = await spaceContent(space);
           let stats = {};
           try { await n.write(name, zipParts(json, photo, stats), chosen); }
           catch (e) {
@@ -162,6 +210,86 @@ export function backUp(onProgress = () => {}) {
     }
   })();
   return running;
+}
+
+/**
+ * A readable copy of each Private space (opened on this phone), saved next to the backups as heartmap-readable-….zip.
+ * Never pruned or made automatically. Resolves { saved: [names], failed: [{ space, error }], where }.
+ */
+export async function readableCopy(onProgress = () => {}) {
+  const n = native();
+  if (!n) throw new Error('Readable copies need the Heartmap app.');
+  const spaces = privateSpaces(), at = new Date(), out = { saved: [], failed: [], where: settings().folder && n.folder ? 'picked' : 'app' };
+  await n.holdOn?.().catch(() => {});
+  try {
+    for (const space of spaces) {
+      try {
+        const { json, photo } = await spaceContent(space, { readable: true });
+        const name = fileName(at, space, READABLE);
+        try { await n.write(name, zipParts(json, photo, {}), out.where); }
+        catch (e) { if (out.where !== 'picked') throw e; out.where = 'app'; await n.write(name, zipParts(json, photo, {}), 'app'); }
+        out.saved.push(space.name || 'a space');
+      } catch (e) { out.failed.push({ space: space.name || 'a space', error: e?.message || 'failed' }); }
+      onProgress(out);
+    }
+  } finally { await n.letGo?.().catch(() => {}); }
+  return out;
+}
+
+// ---------- restoring a locked backup ----------
+
+/** Encrypted words in a locked backup's file, to try a key on: [kind, value]. */
+function samples(data) {
+  const out = [];
+  for (const m of data.moments || []) { if (E.isE2E(m.title)) out.push(['moment', m.title]); for (const c of m.comments || []) if (E.isE2E(c.text)) out.push(['comment', c.text]); }
+  for (const p of data.wall || []) if (E.isE2E(p.text)) out.push(['post', p.text]);
+  for (const t of [...(data.little_things || []), ...(data.gift_ideas || [])]) if (E.isE2E(t.text)) out.push(['note', t.text]);
+  return out.slice(0, 3);
+}
+/** Whether `key` opens the backup (true when there's nothing encrypted to try). */
+export async function keyOpens(data, key) {
+  for (const [kind, v] of samples(data)) if (!(await E.openRow(key, kind, { [E.PACKED[kind][0]]: v }))) return false;
+  return true;
+}
+/** A key on this phone that opens the backup: its own space's, or any Private space's here. Or null. */
+export async function keyHere(data) {
+  const ids = [...new Set([data.locked?.space, ...allSpaces().map((s) => s.id)].filter(Boolean))];
+  for (const id of ids) {
+    const key = await S.spaceKey(id).catch(() => null);
+    if (key && samples(data).length && (await keyOpens(data, key))) return key;
+  }
+  return null;
+}
+/** The key from a recovery key the person typed, if it opens the backup. Throws a message to show if not. */
+export async function keyFromRecovery(data, code) {
+  const key = await E.fromRecoveryCode(code);
+  if (!(await keyOpens(data, key))) throw new Error('That recovery key doesn\u2019t open this backup. Is it the one for this space?');
+  return key;
+}
+/**
+ * Opens a locked backup with `key`: its words, and the zip's photos and videos. `files` is { name -> () => Blob }
+ * from the zip. Resolves { data, files }, ready to import like any other zip; `data.locked` is gone.
+ */
+export async function unlock(data, files, key) {
+  const space = data.locked?.space;
+  const opened = await S.openExport(data, key);
+  delete opened.locked;
+  const out = new Map(), videos = new Map();
+  for (const [name, get] of files) {
+    const v = /^(.*\.mp4)\.(\d+)$/i.exec(name);
+    if (v) { (videos.get(v[1]) || videos.set(v[1], []).get(v[1]))[Number(v[2])] = get; continue; }
+    if (/\.jpe?g$/i.test(name)) out.set(name, async () => new Blob([await E.openBytes(key, await (await get()).arrayBuffer())], { type: 'image/jpeg' }));
+    else out.set(name, get);
+  }
+  for (const [name, gets] of videos) {
+    const id = name.split('/').pop().slice(0, -4);
+    out.set(name, async () => {
+      const parts = [];
+      for (const [i, get] of gets.entries()) parts.push(await E.openBytes(key, await (await get()).arrayBuffer(), S.videoAad(space, id, i, gets.length)));
+      return new Blob(parts, { type: 'video/mp4' });
+    });
+  }
+  return { data: opened, files: out };
 }
 
 /** One line for the card about the last backup's spaces, or '' when there was just one and it went where expected. */

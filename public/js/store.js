@@ -267,7 +267,7 @@ const wsBase = () => (API ? API.replace(/^http/, 'ws') : `${location.protocol ==
 export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 /** A change to a private space this device has no key for yet: it waits, and other spaces' changes go ahead. */
 class NoKeyYet extends ApiError { constructor() { super(0, 'This device needs the key for that private space first. Open it to get the key.'); this.key = true; } }
-export async function api(method, path, body, { raw = false, as = null, headers: extra = {}, type = null } = {}) {
+export async function api(method, path, body, { raw = false, as = null, headers: extra = {}, type = null, cache = undefined } = {}) {
   // x-heartmap-e2e: this app can read private spaces (older ones are shown a placeholder instead of encrypted text).
   const headers = { 'x-heartmap-e2e': '1', ...extra };
   if (state.token) headers.authorization = `Bearer ${state.token}`;
@@ -276,7 +276,7 @@ export async function api(method, path, body, { raw = false, as = null, headers:
   if (type) headers['content-type'] = type; // bytes, sent as they are
   else if (body !== undefined && !(body instanceof FormData)) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   let r;
-  try { r = await fetch(API + path, { method, headers, body: payload }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
+  try { r = await fetch(API + path, { method, headers, body: payload, ...(cache && { cache }) }); } catch { throw new ApiError(0, 'You seem to be offline.'); }
   if (raw && r.ok) return r;
   const data = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
   if (!r.ok) {
@@ -739,7 +739,7 @@ async function send(op) {
 const partsSent = new Set();
 const partOf = (op, i) => `${op.space}:${op.id}:${op.seal ? 1 : 0}:${i}`;
 const forgetParts = (op) => { for (const k of partsSent) if (k.startsWith(`${op.space}:${op.id}:`)) partsSent.delete(k); };
-const videoAad = (space, id, i, n) => `video:${space}:${id}:${i}/${n}`;
+export const videoAad = (space, id, i, n) => `video:${space}:${id}:${i}/${n}`;
 const videoKey = (id, i, space) => `/api/spaces/${space}/photos/${id}/video/${i}`;
 /** Uploads op.video, encrypted with op.seal in a private space. Resolves how many pieces it is. */
 async function sendVideo(op, o = {}) {
@@ -1539,11 +1539,15 @@ export async function answerKeyRequest(id, approve) {
 }
 
 /** The export file, with a private space's text opened here first. */
-export async function exportFile() {
-  const space = state.spaceId;
-  const file = await api('GET', `/api/spaces/${space}/export`);
+export async function exportFile(space = state.spaceId, { files = false } = {}) {
+  const file = await api('GET', `/api/spaces/${space}/export${files ? '?files=1' : ''}`);
   const key = await spaceKey(space);
-  if (!key) return file;
+  return key ? openExport(file, key) : file;
+}
+
+/** The Private space's words in an export file (its own or a locked backup's), opened with `key`. Words the key
+ *  can't open stay as they are. Changes `file` and resolves it. */
+export async function openExport(file, key) {
   const open = async (kind, v) => (E.isE2E(v) ? E.openRow(key, kind, { [E.PACKED[kind][0]]: v }) : null);
   for (const m of file.moments || []) {
     const o = await open('moment', m.title);
