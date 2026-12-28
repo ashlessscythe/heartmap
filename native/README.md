@@ -20,12 +20,14 @@ website, the public mirror and the store apps: change `public/` and every one of
   App Group to set up). Never included: anything hidden when presenting, moments only some people can see, and with an
   app lock on, titles and photos (unless switched on in Us). A tap opens `heartmap://in/<space>/moment/<id>`. `tools/widget-preview` draws them all to one picture on a Mac; CI does it on every build
   (artifact `heartmap-widgets`).
-- The share sheet (`ios/App/ShareExtension`, `info.tonysapps.heartmap.share`) takes up to 10 photos, a web link or text. It
-  goes online for nothing: photos are made into 1600 px JPEGs without their location, everything is left in the shared
-  Keychain group (`App/ShareStore.swift`), and `heartmap://share` opens the app, which reads it through
+- The share sheet (`ios/App/ShareExtension`, `info.tonysapps.heartmap.share`) takes up to 10 photos, 5 videos, a web link or text. It
+  goes online for nothing: photos are made into 1600 px JPEGs without their location, everything but
+  videos is left in the shared Keychain group (`App/ShareStore.swift`), videos (up to 500 MB, as they are) in the App
+  Group `group.info.tonysapps.heartmap`, and `heartmap://share` opens the app, which reads it through
   `ShareInboxPlugin.swift` and asks where it goes (`public/js/inbox.js`). Forgotten after a day if nobody picks it up.
-  Video files aren't taken: they are too big for the Keychain and need an App Group, which has to be registered by hand
-  at developer.apple.com first (CI can't; see Deadrop's `docs/NATIVE.md`).
+  The App Group has to be registered by hand (CI can't): developer.apple.com, Identifiers, "+", App Groups; then App
+  Groups ticked, with that group, on `info.tonysapps.heartmap` and `info.tonysapps.heartmap.share`. Signed runs drop
+  provisioning profiles made before that (`workers/deadrop/native/tools/drop-stale-profiles.mjs`).
 - Sign in with Apple (`AppleSignInPlugin.swift`, `../public/js/apple.js`, `../src/apple.js`) is an optional way back in on a
   new phone. The buttons show where `APPLE_SIGNIN` in `../wrangler.jsonc` says so (step 5 below).
 - Not in the app yet: opening invite links straight in the app (universal links). Invites still work: "I have an invite code".

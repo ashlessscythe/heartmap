@@ -167,7 +167,7 @@ node test/apple-playtest.mjs [out]    # Sign in with Apple, app and website, aga
 node test/picture-playtest.mjs        # profile pictures: cropping, who can set whose, two spaces, turning private
 node test/taps-playtest.mjs           # quick taps: two phones, your own words, two spaces, then private
 node test/widget-playtest.mjs         # Home Screen widgets: what the app hands them, locks, two spaces, taps, signing out
-node test/inbox-playtest.mjs          # the iPhone share sheet: links, photos and words into a post or moment, spaces, presenting, locked
+node test/inbox-playtest.mjs          # the iPhone share sheet: links, photos, a video and words into a post or moment, spaces, presenting, locked
 node test/share-playtest.mjs          # one moment in several spaces: sharing, edits on both sides, a private space, taking it out; a wall post on two walls
 node test/kids-playtest.mjs           # kids: their page, parents only, joining at 13, a phone left in 1.23's kid mode
 node test/video-playtest.mjs          # short videos: trimming, watching, the wall, changing over to private (needs ffmpeg)

@@ -13,7 +13,7 @@
 //    NotifyExtension decrypts it with the key put in the Keychain here. Tapping one opens the page it names.
 //  - Home Screen widgets (ios/App/Widgets) show what public/js/widget.js hands them through WidgetPlugin.swift; tapping
 //    one opens the app at heartmap://in/<space>/moment/<id>, which becomes the route #/in/….
-//  - The share sheet (ios/App/ShareExtension) leaves photos, links and text for the app (ShareInboxPlugin.swift) and
+//  - The share sheet (ios/App/ShareExtension) leaves photos, videos, links and text for the app (ShareInboxPlugin.swift) and
 //    opens it at heartmap://share; public/js/inbox.js asks where they go.
 //  - Sign in with Apple (AppleSignInPlugin.swift) shows iOS's own sheet; the server checks what Apple answers.
 //  - Automatic backups (public/js/backup.js) go to a folder chosen in the Files picker (BackupFolderPlugin.swift),
@@ -133,20 +133,23 @@ const backup = {
   } : null,
 };
 
-// What other apps shared: batches of { id, title, items }, each item { kind: 'text', text } or { kind: 'photo', id, taken }.
+// What other apps shared: batches of { id, title, items }, each item { kind: 'text', text } { kind: 'photo', id, taken } or
+// { kind: 'video', id, taken }.
 const shared = {
   pending: async () => (await ShareInbox.pending()).batches,
-  /** The same batches with each photo's `file` in place (left out if it can't be read). */
+  /** The same batches with each photo's and video's `file` in place (left out if it can't be read). */
   open: async (batches) => {
     const out = [];
     for (const b of batches) {
       const items = [];
       for (const it of b.items) {
-        if (it.kind !== 'photo') { items.push(it); continue; }
+        if (!['photo', 'video'].includes(it.kind)) { items.push(it); continue; }
         try {
-          const { data } = await ShareInbox.photo({ id: it.id });
-          const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), at = it.taken ? new Date(it.taken).getTime() : NaN;
-          items.push({ ...it, file: new File([bytes], 'shared.jpg', { type: 'image/jpeg', ...(at > 0 && { lastModified: at }) }) });
+          const video = it.kind === 'video', parts = [], bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+          if (!video) parts.push(bytes((await ShareInbox.photo({ id: it.id })).data));
+          else for (let at = 0; ;) { const p = bytes((await ShareInbox.video({ id: it.id, at })).data); if (!p.length) break; parts.push(new Blob([p])); at += p.length; }
+          const at = it.taken ? new Date(it.taken).getTime() : NaN;
+          items.push({ ...it, file: new File(parts, video ? it.id.split('/')[1] : 'shared.jpg', { type: !video ? 'image/jpeg' : /mov$/.test(it.id) ? 'video/quicktime' : 'video/mp4', ...(at > 0 && { lastModified: at }) }) });
         } catch { /* gone, or unreadable */ }
       }
       out.push({ ...b, items });

@@ -1,9 +1,10 @@
-// What was shared to Heartmap from another app's share sheet on the iPhone (native/ios/App/ShareExtension): photos, a
+// What was shared to Heartmap from another app's share sheet on the iPhone (native/ios/App/ShareExtension): photos, videos, a
 // link, some words. The extension leaves it on the phone and opens the app; this asks where it goes (which space, the
 // wall or a moment) and puts it in that form, so nothing is posted until the person taps Post or Save.
 
 import * as S from './store.js';
-import { esc, icon, toast, plural, ymd } from './util.js';
+import { esc, icon, toast, ymd } from './util.js';
+import { countOf, isVideo, peek, playBadge } from './video.js';
 
 let h = null; // the pieces app.js shares: openSpace, writing, toWall, toMoment, toForm
 export const useInbox = (helpers) => { h = helpers; };
@@ -17,7 +18,7 @@ export function gather(batches) {
   let title = '', day = null;
   for (const b of batches) {
     for (const it of b.items) {
-      if (it.kind === 'photo') { photos.push(it.file); if (it.taken) day ??= it.taken.slice(0, 10); }
+      if (it.kind !== 'text') { if (it.file) photos.push(it.file); if (it.taken) day ??= it.taken.slice(0, 10); }
       else if (it.text?.trim()) words.push(it.text.trim());
     }
     title ||= String(b.title || '').trim().split('\n')[0].slice(0, 120);
@@ -34,20 +35,30 @@ async function look() {
   if (!batches.length || (box?.isConnected && batches.map((b) => b.id).join() === st.ids.join())) return;
   if (!S.state.token || !S.state.spaceId) return toast('Set up Heartmap first. What you shared will be waiting here.', 4000);
   if (S.presenting()) return toast('Stop presenting to add what you shared.', 4000);
+  if (batches.some((b) => b.items.some((it) => it.kind === 'video'))) toast('Getting your video ready…');
   const ids = batches.map((b) => b.id), all = gather(await native().open(batches));
   if (!all.photos.length && !all.text) { await native().discard(ids); return toast('That couldn’t be read. Try adding it from here.', 4000); }
   close();
-  st = { ...all, ids, photos: all.photos.map((file) => ({ file, preview: URL.createObjectURL(file) })), to: S.state.spaceId, busy: false };
+  st = { ...all, ids, photos: all.photos.map((file) => ({ file, preview: isVideo(file) ? '' : URL.createObjectURL(file) })), to: S.state.spaceId, busy: false };
   box = document.createElement('div');
   box.className = 'space-menu shared-menu';
   box.addEventListener('change', (e) => { if (e.target.name === 'shared-to') { st.to = e.target.value; draw(); } });
   document.body.append(box);
   draw();
   box.querySelector('.btn')?.focus({ preventScroll: true });
+  // A video's still comes a moment later. One that can't be read says so in the form.
+  const mine = st;
+  for (const p of st.photos.filter((x) => isVideo(x.file))) {
+    peek(p.file).then((v) => {
+      if (st !== mine) return URL.revokeObjectURL(v.poster);
+      p.preview = v.poster;
+      draw();
+    }).catch(() => {});
+  }
 }
 
 function close() {
-  st?.photos.forEach((p) => URL.revokeObjectURL(p.preview));
+  st?.photos.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
   box?.remove();
   box = st = null;
 }
@@ -61,7 +72,7 @@ function draw() {
   const show = st.photos.slice(0, 4), words = [st.title, st.text].filter(Boolean).join('\n');
   const html = `<div class="box" role="dialog" aria-modal="true" aria-label="Add to Heartmap">
     <div class="row"><h3 class="grow">Add to Heartmap</h3><button class="icon-btn" data-act="shared-drop" aria-label="Don’t add it" ${off}>${icon('close', 18)}</button></div>
-    ${show.length ? `<div class="photos" role="img" aria-label="${plural(st.photos.length, 'photo')}">${show.map((p, i) => `<span class="ph"><img src="${p.preview}" alt="">${i === 3 && st.photos.length > 4 ? `<b class="more">+${st.photos.length - 4}</b>` : ''}</span>`).join('')}</div>` : ''}
+    ${show.length ? `<div class="photos" role="img" aria-label="${countOf(st.photos.map((p) => p.file))}">${show.map((p, i) => `<span class="ph">${p.preview ? `<img src="${p.preview}" alt="">` : ''}${playBadge({ video: isVideo(p.file) })}${i === 3 && st.photos.length > 4 ? `<b class="more">+${st.photos.length - 4}</b>` : ''}</span>`).join('')}</div>` : ''}
     ${words ? `<p class="words">${esc(words)}</p>` : ''}
     ${S.many() ? `<fieldset class="f"><legend>Into</legend>${S.state.spaces.map((s) => `<label class="radio"><input type="radio" name="shared-to" value="${esc(s.id)}" ${s.id === st.to ? 'checked' : ''} ${off}><span class="grow">${esc(S.spaceName(s.id))}${s.e2e ? ' 🔒' : ''}</span></label>`).join('')}</fieldset>` : ''}
     ${form ? `<button class="btn primary block" data-act="shared-go" data-to="form" ${off}>${icon('edit', 18)} Add to what you’re writing</button>` : ''}

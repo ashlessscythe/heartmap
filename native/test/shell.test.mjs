@@ -159,6 +159,7 @@ test('share sheet: the extension is embedded, writes the Keychain group the app 
   assert.ok(read(ios, 'ShareExtension', 'ShareExtension.entitlements').includes('$(AppIdentifierPrefix)info.tonysapps.heartmap.shared'));
   assert.match(read(ios, 'App', 'Info.plist'), /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>heartmap<\/string>/);
   assert.ok(read(ios, 'ShareExtension', 'ShareViewController.swift').includes('"heartmap://share"'));
+  for (const f of [['App', 'App.entitlements'], ['ShareExtension', 'ShareExtension.entitlements']]) assert.ok(read(ios, ...f).includes('<string>group.info.tonysapps.heartmap</string>'), 'videos wait in the App Group');
   const entry = read(here, 'native-entry.js');
   assert.match(entry, /registerPlugin\('ShareInbox'\)/);
   assert.match(entry, /'heartmap:shared'/);

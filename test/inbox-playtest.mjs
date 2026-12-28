@@ -3,7 +3,10 @@
 // being written and a link into another space, and cancels one; it waits while presenting and while locked.
 // Run: node test/inbox-playtest.mjs [base-url] [screenshot-dir]
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 const { chromium, devices } = createRequire(import.meta.url)('playwright');
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
@@ -21,7 +24,7 @@ await p.addInitScript(() => {
   const list = () => JSON.parse(localStorage.getItem('test-shared') || '[]');
   globalThis.HeartmapNative = { web: location.origin, shared: {
     pending: async () => list(),
-    open: async (b) => b.map((x) => ({ ...x, items: x.items.map((it) => (it.kind === 'photo' ? { ...it, file: new File([Uint8Array.from(atob(it.data), (c) => c.charCodeAt(0))], 'shared.jpg', { type: 'image/png' }) } : it)) })),
+    open: async (b) => b.map((x) => ({ ...x, items: x.items.map((it) => (it.data ? { ...it, file: new File([Uint8Array.from(atob(it.data), (c) => c.charCodeAt(0))], 'shared', { type: it.kind === 'video' ? 'video/mp4' : 'image/png' }) } : it)) })),
     discard: async (ids) => localStorage.setItem('test-shared', JSON.stringify(list().filter((x) => !ids.includes(x.id)))),
   } };
 });
@@ -77,20 +80,39 @@ await shot('4-photos');
 await pick('moment');
 await p.waitForSelector('form[data-form="moment"]');
 ok(await p.inputValue('input[name=day]') === '2026-08-14' && await p.locator('#f-photos .ph').count() === 5, 'all five photos are in a new moment on the day they were taken');
-await p.fill('#f-title', 'Beach evening');
+
+// A video on the wall.
+const clip = path.join(mkdtempSync(path.join(tmpdir(), 'heartmap-inbox-')), 'clip.mp4');
+execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30:duration=2', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', clip]);
+const video = { kind: 'video', data: readFileSync(clip).toString('base64') };
+await go('home');
+await share([video]);
+await p.waitForSelector('.shared-menu .ph .vid');
+await p.waitForSelector('.shared-menu .ph img');
+await shot('5-video');
+await pick('wall');
+await p.waitForSelector('form[data-form="post"] .photos .vid');
+await p.click('form[data-form="post"] button.primary');
+await p.waitForSelector('.wrow .im .vid', { timeout: 40000 });
+ok(await store((S) => S.posts().some((x) => S.photosOfPost(x.id)[0]?.video)), 'a shared video is posted');
 
 // Something else while that is being written.
+await share([photo('icon-512.png'), photo('icon-192.png')]);
+await menu.waitFor();
+await pick('moment');
+await p.waitForSelector('form[data-form="moment"]');
+await p.fill('#f-title', 'Beach evening');
 answer = false;
 await share([text('Remember the sunset')]);
 await menu.waitFor();
 await pick('wall');
 ok(asked.length === 1 && await menu.count() === 1, 'leaving an unsaved moment asks first');
-await shot('5-writing');
+await shot('7-writing');
 await pick('form');
-ok(await p.inputValue('textarea[name=note]') === 'Remember the sunset' && await p.inputValue('#f-title') === 'Beach evening' && await p.locator('#f-photos .ph').count() === 5, 'or it goes into what is being written');
+ok(await p.inputValue('textarea[name=note]') === 'Remember the sunset' && await p.inputValue('#f-title') === 'Beach evening' && await p.locator('#f-photos .ph').count() === 2, 'or it goes into what is being written');
 await p.click('text=Save to our story');
 await p.waitForSelector('#sheet .hero');
-ok(await store((S) => S.moments().find((m) => m.title === 'Beach evening')?.starts_at) === '2026-08-14', 'saved');
+ok(await store((S) => S.moments().find((m) => m.title === 'Beach evening')?.title) === 'Beach evening', 'saved');
 answer = true;
 
 // A web page into another space, as a moment named after it.

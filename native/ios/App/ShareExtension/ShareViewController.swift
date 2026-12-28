@@ -1,8 +1,9 @@
+import AVFoundation
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-/// Heartmap in the share sheet. It posts nothing itself: it leaves what was shared (photos, a link, text) in the
+/// Heartmap in the share sheet. It posts nothing itself: it leaves what was shared (photos, videos, a link, text) in the
 /// Keychain group it shares with the app (App/ShareStore.swift) and opens Heartmap at heartmap://share, which asks where
 /// it goes. If Heartmap can't be opened from here, the person is told to open it: the app looks whenever it comes to the
 /// front. What nobody picks up is forgotten after a day.
@@ -54,21 +55,30 @@ final class ShareViewController: UIViewController {
         ShareStore.sweep()
         let id = UUID().uuidString
         let inputs = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-        var items: [[String: Any]] = [], photos = 0
+        var items: [[String: Any]] = [], count = 0, tooBig = false
         for provider in inputs.flatMap({ $0.attachments ?? [] }).prefix(Self.maxItems) {
-            switch await Shared.take(provider) {
+            switch await Shared.take(provider, id, count) {
             case .text(let text): items.append(["kind": "text", "text": text])
             case .photo(let jpeg, let taken):
-                let name = ShareStore.photoName(id, photos)
+                let name = ShareStore.photoName(id, count)
                 guard ShareStore.write(name, jpeg) else { ShareStore.discard(id); return show("Heartmap couldn’t take this. Open Heartmap and add it from there.") }
                 var item: [String: Any] = ["kind": "photo", "id": name]
                 if let taken { item["taken"] = taken }
                 items.append(item)
-                photos += 1
+                count += 1
+            case .video(let name, let taken):
+                var item: [String: Any] = ["kind": "video", "id": name]
+                if let taken { item["taken"] = taken }
+                items.append(item)
+                count += 1
+            case .tooBig: tooBig = true
             case nil: continue
             }
         }
-        if items.isEmpty { return show("Heartmap can take photos, links and text. This couldn’t be read.") }
+        if items.isEmpty {
+            return show(tooBig ? "That video is too big to share this way. Trim it in Photos first: Heartmap keeps up to a minute."
+                               : "Heartmap can take photos, videos, links and text. This couldn’t be read.")
+        }
         // What the other app calls it, such as a web page's title.
         var share: [String: Any] = ["items": items]
         if let title = inputs.compactMap({ $0.attributedTitle?.string ?? $0.attributedContentText?.string }).first(where: { !$0.isEmpty }) { share["title"] = title }
@@ -104,13 +114,17 @@ final class ShareViewController: UIViewController {
 enum Shared {
     case text(String)
     case photo(Data, taken: String?)
+    case video(String, taken: String?)
+    case tooBig
 
-    static func take(_ p: NSItemProvider) async -> Shared? {
+    static func take(_ p: NSItemProvider, _ share: String, _ n: Int) async -> Shared? {
         let types = p.registeredTypeIdentifiers.compactMap { UTType($0) }
         // A photo first: its provider often offers an address or words as well.
         if let type = types.first(where: { $0.conforms(to: .image) }) { return await photo(p, type) }
+        if let type = types.first(where: { $0.conforms(to: .movie) }) { return await video(p, type, share, n) }
         if types.contains(where: { $0.conforms(to: .url) }), let url = await item(p, .url) as? URL {
             if !url.isFileURL { return .text(url.absoluteString) }
+            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true { return keep(url, share, n) }
             return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap(shrink)
         }
         if types.contains(where: { $0.conforms(to: .plainText) }) {
@@ -138,6 +152,21 @@ enum Shared {
         if let image = raw as? UIImage, let data = image.jpegData(compressionQuality: 0.95) { return CGImageSourceCreateWithData(data as CFData, nil).flatMap(shrink) }
         if let data = raw as? Data { return CGImageSourceCreateWithData(data as CFData, nil).flatMap(shrink) }
         return nil
+    }
+
+    /// Copied as it is: the app cuts it to a minute, makes it smaller and leaves out where it was taken (public/js/video.js).
+    private static func video(_ p: NSItemProvider, _ type: UTType, _ share: String, _ n: Int) async -> Shared? {
+        await withCheckedContinuation { done in
+            p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in done.resume(returning: url.flatMap { keep($0, share, n) }) }
+        }
+    }
+    private static func keep(_ url: URL, _ share: String, _ n: Int) -> Shared? {
+        if ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > ShareStore.maxVideo { return .tooBig }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let taken = AVURLAsset(url: url).creationDate?.dateValue.map(format.string(from:))
+        return ShareStore.addVideo(url, share, n).map { .video($0, taken: taken) }
     }
 
     /// A JPEG at the size Heartmap keeps (shrinkPhoto in public/js/util.js), made without opening the whole photo in memory:
